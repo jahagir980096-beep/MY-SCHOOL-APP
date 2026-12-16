@@ -1,0 +1,6 @@
+{
+  "name": "MY SMART SCHOOL AI",
+  "description": "100% Offline Desktop Digital School Textbook Library & Learning App with PDF.js reader, local OCR, offline textbook tutor, practice exams, Q&A, homework, reading assistant, and local backup.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

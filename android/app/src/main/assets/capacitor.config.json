@@ -1,0 +1,13 @@
+{
+	"appId": "com.jahagir.mysmartschool",
+	"appName": "MY SMART SCHOOL",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https",
+		"cleartext": false
+	},
+	"android": {
+		"allowMixedContent": false,
+		"backgroundColor": "#f8fafc"
+	}
+}

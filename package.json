@@ -1,0 +1,52 @@
+{
+  "name": "my-smart-school-ai-offline",
+  "description": "MY SMART SCHOOL — Nepal CDC Personal Student Book & Offline Study Application",
+  "author": "Developer Jahagir",
+  "private": true,
+  "version": "1.0.10",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "start": "node server.ts",
+    "build": "vite build",
+    "preview": "vite preview",
+    "electron:start": "electron .",
+    "build:installer": "node scripts/build-windows-installer.mjs",
+    "build:exe": "node scripts/build-windows-installer.mjs",
+    "clean": "rm -rf dist release",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@capacitor/android": "7",
+    "@capacitor/cli": "7",
+    "@capacitor/core": "7",
+    "@google/genai": "^3.8.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/express": "^5.0.6",
+    "@vitejs/plugin-react": "^6.1.1",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "react-is": "^19.0.1",
+    "recharts": "^3.11.3",
+    "tesseract.js": "^7.0.0",
+    "vite": "^8.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.28.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2"
+  }
+}

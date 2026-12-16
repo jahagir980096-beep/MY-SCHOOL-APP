@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MY SMART SCHOOL — Nepal CDC Grade 1 Student Book &amp; Study Platform</title>
+    <meta name="description" content="MY SMART SCHOOL — Complete Nepal CDC Grade 1 offline student book reading and study platform with Child Dashboard, Digital Teacher, Writing Studio, PDF Textbooks, Quizzes, Homework Practice, and Parent Dashboard." />
+    <meta property="og:title" content="MY SMART SCHOOL — Nepal CDC Grade 1 Student Book &amp; Study Platform" />
+    <meta property="og:description" content="Joyful offline-first Nepal CDC Grade 1 student study platform with Writing Practice, Digital Teacher, PDF Textbooks, Quizzes, Rewards, and Parent Progress Dashboard." />
+    <meta property="og:type" content="website" />
+    <meta name="theme-color" content="#0284C7" />
+    <link rel="icon" type="image/png" href="./my-smart-school-logo.png" />
+    <link rel="apple-touch-icon" href="./pwa-512x512.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Fredoka:wght@500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Noto+Naskh+Arabic:wght@400;600;700&family=Noto+Nastaliq+Urdu:wght@400;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('smart_school_theme') || 'system';
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = saved === 'dark' || (saved === 'system' && prefersDark);
+          document.documentElement.classList.toggle('dark', isDark);
+
+          var eyeCare = localStorage.getItem('smart_school_eye_protection');
+          if (eyeCare !== '0') {
+            document.documentElement.classList.add('eye-protection');
+          }
+
+          var savedLang = localStorage.getItem('smart_school_lang');
+          if (savedLang === 'ne' || savedLang === 'en' || savedLang === 'ur') {
+            document.documentElement.setAttribute('lang', savedLang);
+          }
+
+          // ES2025/2026 polyfills for older Chrome/Edge/Electron browsers (prevents PDF.js toHex/getOrInsertComputed errors)
+          if (typeof Uint8Array !== 'undefined' && !Uint8Array.prototype.toHex) {
+            Uint8Array.prototype.toHex = function () {
+              var out = '';
+              for (var i = 0; i < this.length; i++) {
+                var h = this[i].toString(16);
+                out += h.length === 1 ? '0' + h : h;
+              }
+              return out;
+            };
+          }
+          if (typeof Uint8Array !== 'undefined' && !Uint8Array.prototype.toBase64) {
+            Uint8Array.prototype.toBase64 = function () {
+              var bin = '';
+              for (var i = 0; i < this.length; i++) bin += String.fromCharCode(this[i]);
+              return btoa(bin);
+            };
+          }
+          if (typeof Uint8Array !== 'undefined' && !Uint8Array.fromBase64) {
+            Uint8Array.fromBase64 = function (b64) {
+              var bin = atob(b64);
+              var arr = new Uint8Array(bin.length);
+              for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+              return arr;
+            };
+          }
+          if (typeof Map !== 'undefined' && !Map.prototype.getOrInsertComputed) {
+            Map.prototype.getOrInsertComputed = function (key, cb) {
+              if (this.has(key)) return this.get(key);
+              var val = cb(key);
+              this.set(key, val);
+              return val;
+            };
+          }
+          if (typeof WeakMap !== 'undefined' && !WeakMap.prototype.getOrInsertComputed) {
+            WeakMap.prototype.getOrInsertComputed = function (key, cb) {
+              if (this.has(key)) return this.get(key);
+              var val = cb(key);
+              this.set(key, val);
+              return val;
+            };
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#F4F9FF] text-slate-900 dark:bg-[#0B1120] dark:text-slate-100 antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

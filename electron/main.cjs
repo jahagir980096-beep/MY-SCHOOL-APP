@@ -1,0 +1,423 @@
+const path = require('path');
+const fs = require('fs');
+const { app, BrowserWindow, session, Menu, ipcMain, dialog, powerMonitor } = require('electron');
+const { ElectronSilentBackupManager } = require('./silentBackup.cjs');
+
+// Dedicated persistent user data directory (completely outside installation directory)
+// so ZIP & EXE updates NEVER overwrite or delete student, parent, teacher, or PDF data.
+const persistentUserDataDir = path.join(
+  app.getPath('appData'),
+  'MY SMART SCHOOL',
+  'PersistentData'
+);
+try {
+  fs.mkdirSync(persistentUserDataDir, { recursive: true });
+  app.setPath('userData', persistentUserDataDir);
+} catch {
+  // Fallback to default Electron userData if restricted
+}
+
+const silentBackup = new ElectronSilentBackupManager(app.getPath('userData'));
+
+// Enforce single instance so local IndexedDB & Local Backup storage stay consistent
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+}
+
+let mainWindow = null;
+let allowImmediateClose = false;
+let shutdownBackupPromise = null;
+let pendingShutdownResolver = null;
+let embeddedServerInstance = null;
+let embeddedBaseUrl = null;
+
+function compareSemverLocal(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
+  }
+  return 0;
+}
+
+function readBundledAppVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    return pkg && pkg.version ? String(pkg.version) : '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+}
+
+function isRuntimeOverlayNewerThanBundle(userDataDir) {
+  const runtimeDir = path.join(userDataDir, 'app-runtime');
+  const distIndex = path.join(runtimeDir, 'dist', 'index.html');
+  if (!fs.existsSync(distIndex)) return false;
+  try {
+    const verFile = path.join(runtimeDir, 'version.json');
+    if (!fs.existsSync(verFile)) return false;
+    const parsed = JSON.parse(fs.readFileSync(verFile, 'utf8'));
+    const runtimeVer = parsed && parsed.version ? String(parsed.version) : '0.0.0';
+    return compareSemverLocal(runtimeVer, readBundledAppVersion()) > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function startEmbeddedOnlineServer() {
+  if (embeddedBaseUrl) return embeddedBaseUrl;
+  const serverBundlePath = path.join(__dirname, 'embeddedServer.cjs');
+  if (!fs.existsSync(serverBundlePath)) {
+    return null;
+  }
+
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.MY_SMART_SCHOOL_PROD = '1';
+    process.env.MY_SMART_SCHOOL_EMBEDDED = '1';
+    process.env.MY_SMART_SCHOOL_HOST = '127.0.0.1';
+    process.env.MY_SMART_SCHOOL_DATA_DIR = app.getPath('userData');
+    const updatedDistDir = path.join(app.getPath('userData'), 'app-runtime', 'dist');
+    const useOverlay = isRuntimeOverlayNewerThanBundle(app.getPath('userData'));
+    process.env.MY_SMART_SCHOOL_DIST_DIR = useOverlay
+      ? updatedDistDir
+      : path.join(__dirname, '..', 'dist');
+
+    const mod = require(serverBundlePath);
+    if (typeof mod.startServer !== 'function') {
+      return null;
+    }
+
+    // Use a deterministic localhost port so Electron keeps the exact same origin
+    // (preserving IndexedDB downloaded PDFs & localStorage across restarts/updates).
+    const preferredPorts = [34789, 34790, 34791, 34792, 34793, 0];
+    let started = null;
+    let lastErr = null;
+    for (const candidatePort of preferredPorts) {
+      try {
+        started = await mod.startServer({ port: candidatePort, host: '127.0.0.1' });
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (err && err.code !== 'EADDRINUSE' && err.code !== 'EACCES') {
+          throw err;
+        }
+      }
+    }
+    if (!started) {
+      throw lastErr || new Error('Unable to bind embedded server port.');
+    }
+    embeddedServerInstance = started.server || null;
+    embeddedBaseUrl = `http://127.0.0.1:${started.port}`;
+    return embeddedBaseUrl;
+  } catch (err) {
+    console.error('[MY SMART SCHOOL] Embedded online server failed to start:', err);
+    return null;
+  }
+}
+
+function stopEmbeddedServer() {
+  if (embeddedServerInstance) {
+    try {
+      embeddedServerInstance.close();
+    } catch {
+      // ignore close error
+    }
+    embeddedServerInstance = null;
+  }
+}
+
+function runGuaranteedShutdownBackup(trigger = 'shutdown') {
+  if (shutdownBackupPromise) return shutdownBackupPromise;
+
+  shutdownBackupPromise = new Promise((resolve) => {
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) {
+      resolve({ ok: true, skipped: true });
+      return;
+    }
+
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      pendingShutdownResolver = null;
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      silentBackup.markPendingRetry(
+        `Silent ${trigger} backup exceeded wait window; scheduled for automatic retry on next start.`
+      );
+      finish({ ok: false, timedOut: true });
+    }, 12000);
+
+    pendingShutdownResolver = (result) => {
+      if (!result || !result.verified) {
+        silentBackup.markPendingRetry(
+          (result && result.error) || `Silent ${trigger} backup incomplete; scheduled for retry.`
+        );
+      }
+      finish(result || { ok: false });
+    };
+
+    try {
+      mainWindow.webContents.send('backup:request-shutdown', { trigger });
+    } catch (err) {
+      silentBackup.markPendingRetry(err instanceof Error ? err.message : 'IPC send failed on shutdown.');
+      finish({ ok: false });
+    }
+  });
+
+  return shutdownBackupPromise;
+}
+
+function createMainWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1366,
+    height: 860,
+    minWidth: 1024,
+    minHeight: 640,
+    show: false,
+    title: 'MY SMART SCHOOL · Online-First Study Platform',
+    icon:
+      isRuntimeOverlayNewerThanBundle(app.getPath('userData')) &&
+      fs.existsSync(path.join(app.getPath('userData'), 'app-runtime', 'public', 'pwa-512x512.png'))
+        ? path.join(app.getPath('userData'), 'app-runtime', 'public', 'pwa-512x512.png')
+        : path.join(__dirname, '..', 'public', 'pwa-512x512.png'),
+    autoHideMenuBar: true,
+    backgroundColor: '#EFF6FF',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+    },
+  });
+
+  // Remove default application menu for a clean full-screen desktop app feel
+  Menu.setApplicationMenu(null);
+
+  // Maximize cleanly on launch for true Full-Screen Desktop/Laptop presentation
+  mainWindow.once('ready-to-show', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.maximize();
+    mainWindow.show();
+  });
+
+  // Prevent opening external popups or untrusted browser windows
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+  // Restrict top-level navigation strictly to our local embedded app origin
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    const allowedLocal =
+      (embeddedBaseUrl && targetUrl.startsWith(embeddedBaseUrl)) || targetUrl.startsWith('file://');
+    if (!allowedLocal) {
+      event.preventDefault();
+    }
+  });
+
+  // Support F11 fullscreen toggle
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && input.key === 'F11') {
+      mainWindow.setFullScreen(!mainWindow.isFullScreen());
+      event.preventDefault();
+    }
+  });
+
+  // Guaranteed automatic silent local backup before closing window (zero popups / zero manual click)
+  mainWindow.on('close', (event) => {
+    if (allowImmediateClose) return;
+    event.preventDefault();
+    try {
+      mainWindow.hide();
+    } catch {
+      // ignore if already hidden
+    }
+    runGuaranteedShutdownBackup('shutdown').finally(() => {
+      stopEmbeddedServer();
+      allowImmediateClose = true;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.destroy();
+      }
+      app.quit();
+    });
+  });
+
+  if (embeddedBaseUrl) {
+    void mainWindow.loadURL(embeddedBaseUrl);
+  } else {
+    const updatedIndex = path.join(app.getPath('userData'), 'app-runtime', 'dist', 'index.html');
+    const indexPath =
+      isRuntimeOverlayNewerThanBundle(app.getPath('userData')) && fs.existsSync(updatedIndex)
+        ? updatedIndex
+        : path.join(__dirname, '..', 'dist', 'index.html');
+    void mainWindow.loadFile(indexPath);
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+// Safe IPC handlers for desktop Update Center & System Paths
+ipcMain.handle('update:getPaths', () => ({
+  appName: 'MY SMART SCHOOL',
+  version: app.getVersion() || '1.0.0',
+  installDir: path.dirname(app.getPath('exe')),
+  persistentDataDir: app.getPath('userData'),
+  platform: process.platform,
+  onlineServerUrl: embeddedBaseUrl,
+}));
+
+// Safe IPC handlers for Automatic Silent Local Backup & One-Time Parental Setup Persistence
+ipcMain.handle('backup:saveSilent', (_event, params) => {
+  const safeParams = params && typeof params === 'object' ? params : {};
+  return silentBackup.saveVerifiedBackup(safeParams.payload, {
+    trigger: safeParams.trigger || 'periodic',
+    skipIfUnchanged: safeParams.skipIfUnchanged !== false,
+  });
+});
+
+ipcMain.handle('backup:getStatus', () => silentBackup.getStatus());
+
+ipcMain.handle('backup:loadLatest', () => silentBackup.loadVerifiedBackup());
+
+ipcMain.handle('backup:loadById', (_event, backupId) =>
+  silentBackup.loadVerifiedBackup(typeof backupId === 'string' ? backupId : undefined)
+);
+
+ipcMain.handle('setup:saveState', (_event, accountRecord) =>
+  silentBackup.saveParentSetupState(accountRecord)
+);
+
+ipcMain.handle('setup:getState', () => silentBackup.readParentSetupState());
+
+ipcMain.on('backup:shutdownDone', (_event, result) => {
+  if (typeof pendingShutdownResolver === 'function') {
+    pendingShutdownResolver(result);
+  }
+});
+
+let lastApprovedUpdateFilePath = null;
+
+ipcMain.handle('update:selectFile', async (_event, kind) => {
+  const isExe = kind === 'exe';
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: isExe
+      ? 'Select MY SMART SCHOOL Update Installer (.exe)'
+      : 'Select MY SMART SCHOOL Update Package (.zip)',
+    properties: ['openFile'],
+    filters: isExe
+      ? [{ name: 'Windows Installer (.exe)', extensions: ['exe'] }]
+      : [{ name: 'Update Package (.zip)', extensions: ['zip'] }],
+  });
+  if (result.canceled || !result.filePaths.length) {
+    return null;
+  }
+  const filePath = result.filePaths[0];
+  lastApprovedUpdateFilePath = filePath;
+  const stat = fs.statSync(filePath);
+  return {
+    filePath,
+    fileName: path.basename(filePath),
+    sizeBytes: stat.size,
+  };
+});
+
+ipcMain.handle('update:readApprovedFile', async () => {
+  if (!lastApprovedUpdateFilePath || !fs.existsSync(lastApprovedUpdateFilePath)) {
+    return null;
+  }
+  const buf = fs.readFileSync(lastApprovedUpdateFilePath);
+  return {
+    fileName: path.basename(lastApprovedUpdateFilePath),
+    sizeBytes: buf.length,
+    base64: buf.toString('base64'),
+  };
+});
+
+ipcMain.handle('app:relaunch', async () => {
+  await runGuaranteedShutdownBackup('shutdown');
+  stopEmbeddedServer();
+  allowImmediateClose = true;
+  app.relaunch();
+  app.exit(0);
+  return true;
+});
+
+app.on('before-quit', (event) => {
+  if (allowImmediateClose) {
+    stopEmbeddedServer();
+    return;
+  }
+  event.preventDefault();
+  runGuaranteedShutdownBackup('shutdown').finally(() => {
+    stopEmbeddedServer();
+    allowImmediateClose = true;
+    app.quit();
+  });
+});
+
+app.whenReady().then(async () => {
+  // Start embedded Online-First Express backend on localhost (127.0.0.1)
+  // Enables CDC/E-Pustakalaya online PDF downloads, Gemini Teacher, Voice TTS, Auth & Local Backup in EXE!
+  await startEmbeddedOnlineServer();
+
+  // Grant microphone & audio permissions cleanly for Voice / Digital Teacher
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    const allowedPermissions = new Set(['media', 'audioCapture', 'fullscreen', 'clipboard-sanitized-write']);
+    callback(allowedPermissions.has(permission));
+  });
+
+  // Allow Blob & PDF downloads (local JSON backup exports, CDC PDFs, A4 reports) smoothly
+  session.defaultSession.on('will-download', (_event, item) => {
+    item.once('done', () => {});
+  });
+
+  createMainWindow();
+
+  // Trigger silent local backup on system sleep/suspend or OS shutdown (power-failure & shutdown protection)
+  try {
+    powerMonitor.on('suspend', () => {
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('backup:request-periodic', { trigger: 'suspend' });
+      }
+    });
+    powerMonitor.on('shutdown', (event) => {
+      if (allowImmediateClose) return;
+      if (event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+      runGuaranteedShutdownBackup('shutdown').finally(() => {
+        stopEmbeddedServer();
+        allowImmediateClose = true;
+        app.quit();
+      });
+    });
+  } catch {
+    // Ignore on platforms where powerMonitor events are unsupported
+  }
+
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createMainWindow();
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  stopEmbeddedServer();
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

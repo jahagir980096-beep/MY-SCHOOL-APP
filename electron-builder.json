@@ -1,0 +1,41 @@
+{
+  "appId": "com.mysmartschool.desktop",
+  "productName": "MY SMART SCHOOL",
+  "copyright": "MY SMART SCHOOL — Created by Developer Jahagir",
+  "asar": true,
+  "compression": "normal",
+  "npmRebuild": false,
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "public/pwa-512x512.png",
+    "public/icon.ico",
+    "package.json",
+    "!node_modules/**/*",
+    "!.env*",
+    "!**/PersistentData/**"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ],
+    "signAndEditExecutable": false,
+    "icon": "public/icon.ico"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "deleteAppDataOnUninstall": false,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "MY SMART SCHOOL",
+    "artifactName": "MY-SMART-SCHOOL-Setup-${version}.${ext}"
+  }
+}

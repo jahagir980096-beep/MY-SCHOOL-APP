@@ -1,0 +1,1557 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Bookmark,
+  BookmarkCheck,
+  BookOpen,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  Globe,
+  History,
+  List,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Moon,
+  Plus,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  Sun,
+  Trash2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  buildDynamicQuranPages,
+  clampNumber,
+  DEFAULT_QURAN_DISPLAY_SETTINGS,
+  loadQuranDisplaySettings,
+  loadQuranReadingProgress,
+  normalizeDigitsToLatin,
+  saveQuranDisplaySettings,
+  saveQuranReadingProgress,
+  searchCompleteQuran,
+  toArabicIndicDigits,
+  type CompleteQuranDataset,
+  type QuranDisplaySettings,
+  type QuranReadingProgress,
+} from '../lib/quranBookPaginator';
+import { useSchool } from '../context/SchoolContext';
+import { toNepaliDigits } from '../lib/classroomLogic';
+
+const QURAN_ARABIC_FONT =
+  "'Amiri', 'Noto Naskh Arabic', 'Traditional Arabic', 'Scheherazade New', 'Geeza Pro', 'Arabic Typesetting', serif";
+const QURAN_URDU_FONT =
+  "'Noto Nastaliq Urdu', 'Noto Naskh Arabic', 'Jameel Noori Nastaleeq', serif";
+
+interface QuranNepaliBookViewProps {
+  onExitReader: () => void;
+}
+
+export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExitReader }) => {
+  const { preferredLanguage } = useSchool();
+  const [dataset, setDataset] = useState<CompleteQuranDataset | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [displaySettings, setDisplaySettings] = useState<QuranDisplaySettings>(() => ({
+    ...loadQuranDisplaySettings(),
+    uiLang: preferredLanguage,
+  }));
+  const [progress, setProgress] = useState<QuranReadingProgress>(() => loadQuranReadingProgress());
+
+  // Always opens in Full Screen Book Reading Mode (fixed full viewport)
+  const [isFullViewportMode, setIsFullViewportMode] = useState<boolean>(true);
+  const [isBrowserFullscreen, setIsBrowserFullscreen] = useState<boolean>(false);
+
+  // Active anchor verse key so resizing/zoom/font changes keep the exact Ayah in view!
+  const [anchorVerseKey, setAnchorVerseKey] = useState<string>(
+    () => loadQuranReadingProgress().lastVerseKey || '1:1'
+  );
+  const [highlightedVerseKey, setHighlightedVerseKey] = useState<string | null>(null);
+  const [currentPageNum, setCurrentPageNum] = useState<number>(1);
+  const [goToPageInput, setGoToPageInput] = useState<string>('');
+
+  // Drawers & Popovers
+  const [activeDrawer, setActiveDrawer] = useState<'none' | 'surahs' | 'search' | 'bookmarks'>('none');
+  const [surahTab, setSurahTab] = useState<'surahs' | 'juz'>('surahs');
+  const [surahFilter, setSurahFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  // Live viewport dimensions for exact dynamic pagination
+  const stageViewportRef = useRef<HTMLDivElement | null>(null);
+  const pageContentRef = useRef<HTMLDivElement | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    height: typeof window !== 'undefined' ? Math.max(360, window.innerHeight - 130) : 640,
+  }));
+
+  // Live DOM fit scale safety guard (guarantees ZERO cut/clipped Ayahs on any screen)
+  const [liveFitScale, setLiveFitScale] = useState<number>(1);
+  const [allowEmergencyScroll, setAllowEmergencyScroll] = useState<boolean>(false);
+
+  const isNe = displaySettings.uiLang === 'ne';
+  const isUr = displaySettings.uiLang === 'ur';
+  const showNepaliTr =
+    displaySettings.translationMode === 'both' || displaySettings.translationMode === 'ne';
+  const showUrduTr =
+    displaySettings.translationMode === 'both' || displaySettings.translationMode === 'ur';
+
+  // Keep Quran reader UI language in sync if app language switches
+  useEffect(() => {
+    setDisplaySettings((prev) =>
+      prev.uiLang === preferredLanguage ? prev : { ...prev, uiLang: preferredLanguage }
+    );
+  }, [preferredLanguage]);
+
+  // Lazy-load the bundled offline Complete Quran JSON (all 114 Surahs · 6,236 Ayahs)
+  useEffect(() => {
+    let cancelled = false;
+    import('../data/completeQuranNepali.json')
+      .then((mod) => {
+        if (cancelled) return;
+        const loaded = (mod.default || mod) as CompleteQuranDataset;
+        setDataset(loaded);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLoadError(err instanceof Error ? err.message : 'Failed to load offline Quran book data.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Track browser Fullscreen state cleanly
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsBrowserFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Measure reading stage responsively on resize, orientation change & Fullscreen ON/OFF
+  useEffect(() => {
+    const el = stageViewportRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.max(260, Math.round(rect.width));
+      const h = Math.max(240, Math.round(rect.height));
+      setStageSize((prev) =>
+        Math.abs(prev.width - w) > 8 || Math.abs(prev.height - h) > 8 ? { width: w, height: h } : prev
+      );
+    };
+
+    measure();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure);
+      ro.observe(el);
+    }
+    window.addEventListener('resize', measure);
+    window.addEventListener('orientationchange', measure);
+    document.addEventListener('fullscreenchange', measure);
+
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('orientationchange', measure);
+      document.removeEventListener('fullscreenchange', measure);
+    };
+  }, [dataset, isFullViewportMode]);
+
+  const updateDisplay = useCallback((patch: Partial<QuranDisplaySettings>) => {
+    setDisplaySettings((prev) => {
+      const next: QuranDisplaySettings = {
+        ...prev,
+        ...patch,
+        arabicFontPx: clampNumber(
+          patch.arabicFontPx ?? prev.arabicFontPx,
+          14,
+          40,
+          prev.arabicFontPx
+        ),
+        nepaliFontPx: clampNumber(
+          patch.nepaliFontPx ?? prev.nepaliFontPx,
+          10,
+          24,
+          prev.nepaliFontPx
+        ),
+        zoomPercent: clampNumber(
+          patch.zoomPercent ?? prev.zoomPercent,
+          70,
+          140,
+          prev.zoomPercent
+        ),
+      };
+      saveQuranDisplaySettings(next);
+      return next;
+    });
+  }, []);
+
+  const updateProgressState = useCallback(
+    (updater: (prev: QuranReadingProgress) => QuranReadingProgress) => {
+      setProgress((prev) => {
+        const next = { ...updater(prev), updatedAt: Date.now() };
+        saveQuranReadingProgress(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  // Build exact dynamic page layout whenever screen size, zoom, font sizes, or translation mode change
+  const pagination = useMemo(() => {
+    if (!dataset) return null;
+    return buildDynamicQuranPages(dataset, {
+      stageWidth: stageSize.width,
+      stageHeight: stageSize.height,
+      arabicFontPx: displaySettings.arabicFontPx,
+      nepaliFontPx: displaySettings.nepaliFontPx,
+      zoomPercent: displaySettings.zoomPercent,
+      translationMode: displaySettings.translationMode,
+    });
+  }, [
+    dataset,
+    stageSize.width,
+    stageSize.height,
+    displaySettings.arabicFontPx,
+    displaySettings.nepaliFontPx,
+    displaySettings.zoomPercent,
+    displaySettings.translationMode,
+  ]);
+
+  const totalPages = pagination?.pages.length || 0;
+
+  // Keep user anchored to the exact same Ayah whenever pages dynamically reflow!
+  useEffect(() => {
+    if (!pagination || pagination.pages.length === 0) return;
+    const mappedPage = pagination.verseKeyToPage.get(anchorVerseKey) || 1;
+    const clamped = Math.max(1, Math.min(pagination.pages.length, mappedPage));
+    setCurrentPageNum(clamped);
+  }, [pagination, anchorVerseKey]);
+
+  const activePage = useMemo(() => {
+    if (!pagination || pagination.pages.length === 0) return null;
+    const idx = Math.max(0, Math.min(pagination.pages.length - 1, currentPageNum - 1));
+    return pagination.pages[idx];
+  }, [pagination, currentPageNum]);
+
+  // Reset scroll to top on every page turn and re-verify exact DOM fit so ZERO text ever clips!
+  useLayoutEffect(() => {
+    const viewport = stageViewportRef.current;
+    const content = pageContentRef.current;
+    if (viewport) viewport.scrollTop = 0;
+    if (!viewport || !content || !activePage) return;
+
+    // Start from 1.0 natural scale and shrink smoothly ONLY if actual rendered font overflows viewport
+    let scale = 1.0;
+    content.style.setProperty('--q-fit', '1');
+    const availableH = viewport.clientHeight - 10;
+
+    if (availableH > 120) {
+      for (let step = 0; step < 4; step++) {
+        const renderedH = content.scrollHeight;
+        if (renderedH <= availableH + 2) break;
+        const ratio = (availableH - 4) / renderedH;
+        scale = Math.max(0.56, Math.min(scale * 0.96, scale * ratio));
+        content.style.setProperty('--q-fit', scale.toFixed(3));
+      }
+      const stillTaller = content.scrollHeight > availableH + 6;
+      setLiveFitScale(Number(scale.toFixed(3)));
+      setAllowEmergencyScroll(stillTaller);
+    } else {
+      setLiveFitScale(1);
+      setAllowEmergencyScroll(true);
+    }
+  }, [
+    activePage,
+    stageSize.width,
+    stageSize.height,
+    displaySettings.arabicFontPx,
+    displaySettings.nepaliFontPx,
+    displaySettings.zoomPercent,
+    displaySettings.translationMode,
+  ]);
+
+  const navigateToPage = useCallback(
+    (targetPage: number, focusVerseKey?: string) => {
+      if (!pagination || pagination.pages.length === 0) return;
+      const clamped = Math.max(1, Math.min(pagination.pages.length, Math.round(targetPage)));
+      const pageObj = pagination.pages[clamped - 1];
+      const firstItem = pageObj?.items[0];
+      const nextKey = focusVerseKey || firstItem?.ayah.k || '1:1';
+
+      setCurrentPageNum(clamped);
+      setAnchorVerseKey(nextKey);
+      setHighlightedVerseKey(focusVerseKey || null);
+      if (stageViewportRef.current) {
+        stageViewportRef.current.scrollTop = 0;
+      }
+
+      if (firstItem) {
+        const [sStr, aStr] = nextKey.split(':');
+        const sNum = Number(sStr) || firstItem.surahNumber;
+        const aNum = Number(aStr) || firstItem.ayah.n;
+        updateProgressState((prev) => ({
+          ...prev,
+          lastSurahNumber: sNum,
+          lastAyahNumber: aNum,
+          lastVerseKey: nextKey,
+          lastPageNumber: clamped,
+          surahsVisited: prev.surahsVisited.includes(sNum)
+            ? prev.surahsVisited
+            : [...prev.surahsVisited, sNum],
+        }));
+      }
+    },
+    [pagination, updateProgressState]
+  );
+
+  const jumpToSurah = useCallback(
+    (surahNumber: number, ayahNumber = 1) => {
+      if (!pagination) return;
+      const key = `${surahNumber}:${ayahNumber}`;
+      const page =
+        pagination.verseKeyToPage.get(key) || pagination.surahToStartPage.get(surahNumber) || 1;
+      navigateToPage(page, key);
+      setActiveDrawer('none');
+    },
+    [pagination, navigateToPage]
+  );
+
+  const jumpToJuz = useCallback(
+    (juzNumber: number) => {
+      if (!pagination) return;
+      const page = pagination.juzToStartPage.get(juzNumber) || 1;
+      navigateToPage(page);
+      setActiveDrawer('none');
+    },
+    [pagination, navigateToPage]
+  );
+
+  // Keyboard navigation: Left/Right arrows, PageUp/PageDown, Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        e.preventDefault();
+        navigateToPage(currentPageNum + 1);
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault();
+        navigateToPage(currentPageNum - 1);
+      } else if (e.key === 'Escape') {
+        if (settingsOpen) {
+          setSettingsOpen(false);
+        } else if (activeDrawer !== 'none') {
+          setActiveDrawer('none');
+        } else if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [currentPageNum, navigateToPage, settingsOpen, activeDrawer]);
+
+  // Mobile Swipe Left / Right page turn
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    touchStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const dt = Date.now() - start.time;
+    // Clear intentional horizontal swipe (width > 48px, mostly horizontal, < 700ms)
+    if (dt < 700 && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      if (dx < 0) {
+        navigateToPage(currentPageNum + 1);
+      } else {
+        navigateToPage(currentPageNum - 1);
+      }
+    }
+  };
+
+  const toggleFullScreenMode = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        setIsFullViewportMode(true);
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // In embedded iframes where Fullscreen API is blocked, toggle Full-Viewport Book Mode cleanly
+      setIsFullViewportMode((prev) => !prev);
+    }
+  };
+
+  const toggleBookmark = (surahNumber: number, ayahNumber: number, verseKey: string, surahNameNe: string, surahNameEn: string) => {
+    updateProgressState((prev) => {
+      const exists = prev.bookmarks.some((b) => b.verseKey === verseKey);
+      return {
+        ...prev,
+        bookmarks: exists
+          ? prev.bookmarks.filter((b) => b.verseKey !== verseKey)
+          : [
+              {
+                verseKey,
+                surahNumber,
+                ayahNumber,
+                surahNameNe,
+                surahNameEn,
+                savedAt: Date.now(),
+              },
+              ...prev.bookmarks,
+            ],
+      };
+    });
+  };
+
+  const filteredSurahs = useMemo(() => {
+    if (!dataset) return [];
+    const q = normalizeDigitsToLatin(surahFilter.trim()).toLowerCase();
+    if (!q) return dataset.surahs;
+    return dataset.surahs.filter((s) =>
+      `${s.number} ${s.nepaliName} ${s.englishName} ${s.englishMeaning} ${s.arabicName} ${s.arabicShortName}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [dataset, surahFilter]);
+
+  const searchResults = useMemo(() => {
+    if (!dataset || !searchQuery.trim()) return [];
+    return searchCompleteQuran(dataset, searchQuery, 60);
+  }, [dataset, searchQuery]);
+
+  const handleGoToPageSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = normalizeDigitsToLatin(goToPageInput.trim());
+    const num = Number(cleaned);
+    if (Number.isFinite(num) && num >= 1 && num <= totalPages) {
+      navigateToPage(num);
+      setGoToPageInput('');
+    }
+  };
+
+  // Visual theme tokens
+  const themeStyles = useMemo(() => {
+    if (displaySettings.readingTheme === 'night') {
+      return {
+        shell: 'bg-[#0B1320] text-slate-100',
+        topBar: 'bg-[#0F1B2D] border-slate-800 text-slate-100',
+        paper: 'bg-[#111D30] border-emerald-900/60 shadow-2xl',
+        ayahCard: 'bg-[#16253C]/85 border-slate-700/70',
+        ayahCardHighlight: 'bg-emerald-950/60 border-emerald-500 ring-2 ring-emerald-500/40',
+        arabicText: 'text-[#F8F3E6]',
+        nepaliText: 'text-slate-200',
+        mutedText: 'text-slate-400',
+        divider: 'border-slate-700/70',
+        surahBanner: 'bg-gradient-to-r from-emerald-950 via-[#122D2B] to-emerald-950 border-emerald-700/70 text-emerald-100',
+        bismillahBox: 'bg-emerald-950/50 border-emerald-800/60 text-emerald-100',
+        bottomBar: 'bg-[#0F1B2D] border-slate-800 text-slate-100',
+      };
+    }
+    if (displaySettings.readingTheme === 'sepia') {
+      return {
+        shell: 'bg-[#EFE6D2] text-[#2C2115]',
+        topBar: 'bg-[#F7F0DF] border-[#DAC9A6] text-[#2C2115]',
+        paper: 'bg-[#FAF4E6] border-[#D6C39A] shadow-xl',
+        ayahCard: 'bg-[#FFFBF0] border-[#E3D3B1]',
+        ayahCardHighlight: 'bg-amber-50 border-emerald-600 ring-2 ring-emerald-500/30',
+        arabicText: 'text-[#1B140C]',
+        nepaliText: 'text-[#3A2D1E]',
+        mutedText: 'text-[#735D43]',
+        divider: 'border-[#E6D7B7]',
+        surahBanner: 'bg-gradient-to-r from-[#134E4A] via-[#0F5C4E] to-[#134E4A] border-[#B8974B] text-amber-50',
+        bismillahBox: 'bg-[#F4EBD3] border-[#D9C598] text-[#2B2012]',
+        bottomBar: 'bg-[#F7F0DF] border-[#DAC9A6] text-[#2C2115]',
+      };
+    }
+    return {
+      shell: 'bg-[#EEF4F2] text-slate-900',
+      topBar: 'bg-white border-emerald-100 text-slate-900',
+      paper: 'bg-[#FFFDF8] border-emerald-200/80 shadow-xl',
+      ayahCard: 'bg-white border-emerald-100/90',
+      ayahCardHighlight: 'bg-emerald-50/70 border-emerald-500 ring-2 ring-emerald-400/40',
+      arabicText: 'text-[#0F172A]',
+      nepaliText: 'text-slate-800',
+      mutedText: 'text-slate-500',
+      divider: 'border-emerald-100',
+      surahBanner: 'bg-gradient-to-r from-emerald-900 via-teal-800 to-emerald-900 border-amber-400/70 text-white',
+      bismillahBox: 'bg-emerald-50/80 border-emerald-200 text-emerald-950',
+      bottomBar: 'bg-white border-emerald-100 text-slate-900',
+    };
+  }, [displaySettings.readingTheme]);
+
+  const zoomFactor = displaySettings.zoomPercent / 100;
+  const effectiveArabicPx = displaySettings.arabicFontPx * zoomFactor;
+  const effectiveNepaliPx = displaySettings.nepaliFontPx * zoomFactor;
+
+  const activeSurah = useMemo(() => {
+    if (!dataset || !activePage) return null;
+    return dataset.surahs[activePage.firstSurahNumber - 1] || null;
+  }, [dataset, activePage]);
+
+  const shellClass = isFullViewportMode
+    ? `fixed inset-0 z-40 flex flex-col overflow-hidden ${themeStyles.shell}`
+    : `relative flex h-[calc(100vh-5.5rem)] min-h-[540px] flex-col overflow-hidden rounded-2xl border border-emerald-200/80 ${themeStyles.shell}`;
+
+  return (
+    <div className={shellClass}>
+      {/* TOP COMPACT READING BAR */}
+      <header
+        className={`shrink-0 border-b px-2.5 py-2 sm:px-4 flex flex-wrap items-center justify-between gap-2 ${themeStyles.topBar}`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={onExitReader}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-emerald-200/80 bg-emerald-50 px-2.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200 shrink-0"
+            title={isNe ? 'ड्यासबोर्डमा फर्कनुहोस्' : 'Back to Dashboard'}
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span className="hidden sm:inline">{isNe ? 'पछाडि' : 'Back'}</span>
+          </button>
+
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <BookOpen className="h-4 w-4 text-emerald-600 shrink-0" />
+              <h1 className="font-display text-xs sm:text-sm font-extrabold truncate">
+                {isUr
+                  ? 'قرآن مجید — نیپالی اور اردو ترجمہ'
+                  : isNe
+                    ? 'पवित्र कुरआन — नेपाली र उर्दू अनुवाद'
+                    : 'HOLY QURAN — Nepali & Urdu Translation'}
+              </h1>
+              {dataset?.verified && (
+                <span
+                  title={isNe ? '११४ सूरह · ६,२३६ आयत सत्यापित अफलाइन डाटाबेस' : '114 Surahs · 6,236 Ayahs Verified Offline'}
+                  className="hidden md:inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800 shrink-0"
+                >
+                  <CheckCircle2 className="h-3 w-3" />
+                  {isUr ? '۱۱۴ سورتیں · آف لائن' : isNe ? '११४ सूरह · अफलाइन' : '114 Surahs · Offline'}
+                </span>
+              )}
+            </div>
+            {activeSurah && activePage && (
+              <p className={`text-[11px] truncate ${themeStyles.mutedText}`}>
+                {isNe
+                  ? `${activeSurah.nepaliName} (${toNepaliDigits(activeSurah.number)}) · पारा ${toNepaliDigits(activePage.juzNumber)} · आयत ${activePage.firstVerseKey}–${activePage.lastVerseKey}`
+                  : `${activeSurah.englishName} (${activeSurah.number}) · Juz ${activePage.juzNumber} · Ayah ${activePage.firstVerseKey}–${activePage.lastVerseKey}`}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Right Controls */}
+        <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
+          {/* Direct 1-Tap Translation Language Toggle: Both (Nepali+Urdu) | Nepali | Urdu */}
+          <div
+            className="inline-flex items-center rounded-xl border border-emerald-200/80 bg-emerald-50/80 p-0.5 dark:border-slate-700 dark:bg-slate-800"
+            role="group"
+            aria-label="Translation language"
+          >
+            {(
+              [
+                { id: 'both' as const, label: 'ने + اردو' },
+                { id: 'ne' as const, label: 'नेपाली' },
+                { id: 'ur' as const, label: 'اردو' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => updateDisplay({ translationMode: opt.id })}
+                className={`h-8 rounded-lg px-2 text-[11px] font-bold transition-colors whitespace-nowrap ${
+                  displaySettings.translationMode === opt.id
+                    ? 'bg-emerald-700 text-white shadow-2xs'
+                    : 'text-emerald-900 hover:bg-emerald-100/80 dark:text-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {/* Go To Surah / Juz */}
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsOpen(false);
+              setActiveDrawer((d) => (d === 'surahs' ? 'none' : 'surahs'));
+            }}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition-colors ${
+              activeDrawer === 'surahs'
+                ? 'border-emerald-700 bg-emerald-700 text-white'
+                : 'border-slate-200/80 bg-white/90 text-slate-800 hover:bg-emerald-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100'
+            }`}
+          >
+            <List className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{isNe ? 'सूरह / पारा' : 'Surah / Juz'}</span>
+          </button>
+
+          {/* Search */}
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsOpen(false);
+              setActiveDrawer((d) => (d === 'search' ? 'none' : 'search'));
+            }}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition-colors ${
+              activeDrawer === 'search'
+                ? 'border-emerald-700 bg-emerald-700 text-white'
+                : 'border-slate-200/80 bg-white/90 text-slate-800 hover:bg-emerald-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100'
+            }`}
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">{isNe ? 'खोज्नुहोस्' : 'Search'}</span>
+          </button>
+
+          {/* Bookmarks */}
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsOpen(false);
+              setActiveDrawer((d) => (d === 'bookmarks' ? 'none' : 'bookmarks'));
+            }}
+            className={`inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-bold transition-colors ${
+              activeDrawer === 'bookmarks'
+                ? 'border-amber-600 bg-amber-600 text-white'
+                : 'border-slate-200/80 bg-white/90 text-slate-800 hover:bg-amber-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100'
+            }`}
+            title={isNe ? 'बुकमार्क र अन्तिम पढाइ' : 'Bookmarks & Last Read'}
+          >
+            <Bookmark className="h-3.5 w-3.5" />
+            {progress.bookmarks.length > 0 && (
+              <span className="font-mono-num text-[11px]">{progress.bookmarks.length}</span>
+            )}
+          </button>
+
+          {/* Quick Zoom Out / In */}
+          <div className="hidden lg:flex items-center rounded-xl border border-slate-200/80 bg-white/90 dark:border-slate-700 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => updateDisplay({ zoomPercent: displaySettings.zoomPercent - 10 })}
+              disabled={displaySettings.zoomPercent <= 80}
+              className="h-9 px-2 text-slate-700 hover:text-emerald-700 disabled:opacity-40 dark:text-slate-200"
+              title={isNe ? 'जुम घटाउनुहोस्' : 'Zoom Out'}
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <span className="px-1 font-mono-num text-[11px] font-bold text-slate-700 dark:text-slate-200">
+              {displaySettings.zoomPercent}%
+            </span>
+            <button
+              type="button"
+              onClick={() => updateDisplay({ zoomPercent: displaySettings.zoomPercent + 10 })}
+              disabled={displaySettings.zoomPercent >= 150}
+              className="h-9 px-2 text-slate-700 hover:text-emerald-700 disabled:opacity-40 dark:text-slate-200"
+              title={isNe ? 'जुम बढाउनुहोस्' : 'Zoom In'}
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* Font & Display Settings */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveDrawer('none');
+                setSettingsOpen((o) => !o);
+              }}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition-colors ${
+                settingsOpen
+                  ? 'border-blue-700 bg-blue-700 text-white'
+                  : 'border-slate-200/80 bg-white/90 text-slate-800 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100'
+              }`}
+              title={isNe ? 'अक्षर साइज र डिस्प्ले सेटिङ' : 'Font & Display Settings'}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{isNe ? 'अक्षर / जुम' : 'Display'}</span>
+            </button>
+
+            {settingsOpen && (
+              <div className="fixed inset-x-3 top-14 z-50 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-80 rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-2xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2 dark:border-slate-800">
+                  <span className="font-display text-xs font-extrabold">
+                    {isNe ? 'पढाइ डिस्प्ले सेटिङ' : 'Reading Display Settings'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(false)}
+                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {/* UI Language: Nepali / English / Urdu */}
+                <div className="mt-3">
+                  <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                    <Globe className="inline h-3 w-3 mr-1" />
+                    {isUr ? 'انٹرفیس زبان' : isNe ? 'इन्टरफेस भाषा' : 'Interface Language'}
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => updateDisplay({ uiLang: 'ne' })}
+                      className={`rounded-lg py-1.5 text-xs font-bold ${
+                        displaySettings.uiLang === 'ne'
+                          ? 'bg-emerald-700 text-white'
+                          : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      नेपाली
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateDisplay({ uiLang: 'en' })}
+                      className={`rounded-lg py-1.5 text-xs font-bold ${
+                        displaySettings.uiLang === 'en'
+                          ? 'bg-emerald-700 text-white'
+                          : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      English
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateDisplay({ uiLang: 'ur' })}
+                      className={`rounded-lg py-1.5 text-xs font-bold ${
+                        displaySettings.uiLang === 'ur'
+                          ? 'bg-emerald-700 text-white'
+                          : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      اردو
+                    </button>
+                  </div>
+                </div>
+
+                {/* Paper Theme */}
+                <div className="mt-3">
+                  <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                    {isNe ? 'किताब पेज रङ' : 'Book Page Theme'}
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'paper', labelNe: 'सफा सेतो', labelEn: 'Paper', icon: Sun },
+                        { id: 'sepia', labelNe: 'मुसहफ', labelEn: 'Sepia', icon: BookOpen },
+                        { id: 'night', labelNe: 'रात्रि', labelEn: 'Night', icon: Moon },
+                      ] as const
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => updateDisplay({ readingTheme: t.id })}
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg py-1.5 text-xs font-bold ${
+                          displaySettings.readingTheme === t.id
+                            ? 'bg-emerald-700 text-white'
+                            : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        <t.icon className="h-3 w-3" />
+                        {isNe ? t.labelNe : t.labelEn}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Zoom Control */}
+                <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center justify-between text-xs mb-1">
+                    <span className="font-bold">{isNe ? 'पेज जुम (Zoom)' : 'Page Zoom'}</span>
+                    <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                      {displaySettings.zoomPercent}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => updateDisplay({ zoomPercent: displaySettings.zoomPercent - 10 })}
+                      className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <input
+                      type="range"
+                      min={70}
+                      max={140}
+                      step={5}
+                      value={displaySettings.zoomPercent}
+                      onChange={(e) => updateDisplay({ zoomPercent: Number(e.target.value) })}
+                      className="flex-1 accent-emerald-700"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => updateDisplay({ zoomPercent: displaySettings.zoomPercent + 10 })}
+                      className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Independent Arabic Font Size */}
+                <div className="mt-3">
+                  <div className="flex items-center justify-between text-xs mb-1">
+                    <span className="font-bold">{isNe ? 'अरबी अक्षर साइज' : 'Arabic Font Size'}</span>
+                    <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                      {displaySettings.arabicFontPx}px
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => updateDisplay({ arabicFontPx: displaySettings.arabicFontPx - 2 })}
+                      className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <input
+                      type="range"
+                      min={14}
+                      max={40}
+                      step={1}
+                      value={displaySettings.arabicFontPx}
+                      onChange={(e) => updateDisplay({ arabicFontPx: Number(e.target.value) })}
+                      className="flex-1 accent-emerald-700"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => updateDisplay({ arabicFontPx: displaySettings.arabicFontPx + 2 })}
+                      className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Independent Nepali Font Size */}
+                <div className="mt-3">
+                  <div className="flex items-center justify-between text-xs mb-1">
+                    <span className="font-bold">{isNe ? 'नेपाली अनुवाद साइज' : 'Nepali Font Size'}</span>
+                    <span className="font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                      {displaySettings.nepaliFontPx}px
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => updateDisplay({ nepaliFontPx: displaySettings.nepaliFontPx - 1 })}
+                      className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <input
+                      type="range"
+                      min={10}
+                      max={24}
+                      step={1}
+                      value={displaySettings.nepaliFontPx}
+                      onChange={(e) => updateDisplay({ nepaliFontPx: Number(e.target.value) })}
+                      className="flex-1 accent-emerald-700"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => updateDisplay({ nepaliFontPx: displaySettings.nepaliFontPx + 1 })}
+                      className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => updateDisplay(DEFAULT_QURAN_DISPLAY_SETTINGS)}
+                  className="mt-3.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {isNe ? 'डिफल्ट रिसेट गर्नुहोस्' : 'Reset to Default'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Full Screen ON/OFF Toggle */}
+          <button
+            type="button"
+            onClick={() => void toggleFullScreenMode()}
+            className="inline-flex h-9 items-center gap-1 rounded-xl border border-emerald-600 bg-emerald-700 px-2.5 text-xs font-bold text-white hover:bg-emerald-800"
+            title={
+              isBrowserFullscreen
+                ? isNe
+                  ? 'फुल स्क्रिन बन्द गर्नुहोस्'
+                  : 'Exit Full Screen'
+                : isNe
+                  ? 'फुल स्क्रिन खोल्नुहोस्'
+                  : 'Enter Full Screen'
+            }
+          >
+            {isBrowserFullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">
+              {isBrowserFullscreen
+                ? isNe
+                  ? 'सामान्य'
+                  : 'Exit Full'
+                : isNe
+                  ? 'फुल स्क्रिन'
+                  : 'Full Screen'}
+            </span>
+          </button>
+        </div>
+      </header>
+
+      {/* MAIN SINGLE-PAGE BOOK STAGE (NO CONTINUOUS SCROLLING!) */}
+      <div className="relative flex-1 min-h-0 flex items-stretch overflow-hidden">
+        {/* Left Navigation Quick Click Zone on Desktop */}
+        <button
+          type="button"
+          onClick={() => navigateToPage(currentPageNum - 1)}
+          disabled={currentPageNum <= 1}
+          aria-label={isNe ? 'अघिल्लो पेज' : 'Previous Page'}
+          className="hidden xl:flex w-12 shrink-0 items-center justify-center text-slate-400 hover:bg-black/5 hover:text-emerald-700 disabled:opacity-20 transition-colors"
+        >
+          <ChevronLeft className="h-7 w-7" />
+        </button>
+
+        {/* Center Measured Reading Viewport */}
+        <div
+          ref={stageViewportRef}
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          className={`flex-1 min-w-0 min-h-0 flex flex-col items-center justify-start px-2 py-2 sm:px-4 sm:py-3 ${
+            allowEmergencyScroll ? 'overflow-y-auto' : 'overflow-hidden'
+          }`}
+        >
+          {loadError ? (
+            <div className="my-auto max-w-md rounded-2xl border border-rose-200 bg-rose-50 p-6 text-center text-rose-900">
+              <p className="font-bold text-sm">{loadError}</p>
+            </div>
+          ) : !dataset || !activePage ? (
+            <div className="my-auto flex flex-col items-center gap-3 text-emerald-700">
+              <Loader2 className="h-8 w-8 animate-spin" />
+              <p className="text-sm font-bold">
+                {isNe
+                  ? 'पूर्ण पवित्र कुरआन (११४ सूरह · ६,२३६ आयत) लोड हुँदैछ...'
+                  : 'Loading Complete Quran (114 Surahs · 6,236 Ayahs)...'}
+              </p>
+            </div>
+          ) : (
+            <article
+              ref={pageContentRef}
+              style={
+                {
+                  '--q-fit': String(liveFitScale),
+                } as React.CSSProperties
+              }
+              className={`w-full max-w-[1080px] rounded-2xl border px-2.5 py-2 sm:px-4 sm:py-2.5 transition-colors ${themeStyles.paper}`}
+            >
+              <div className="space-y-1.5">
+                {activePage.items.map((item) => {
+                  const isBookmarked = progress.bookmarks.some(
+                    (b) => b.verseKey === item.ayah.k
+                  );
+                  const isHighlighted = highlightedVerseKey === item.ayah.k;
+
+                  return (
+                    <React.Fragment key={item.ayah.k}>
+                      {/* Compact Surah Opening Banner */}
+                      {item.showSurahHeader && (
+                        <div
+                          className={`rounded-xl border px-3 py-1.5 text-center shadow-xs ${themeStyles.surahBanner}`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="rounded-md bg-white/15 px-2 py-0.5 text-[10px] font-bold">
+                              {isNe
+                                ? `सूरह ${toNepaliDigits(item.surah.number)}`
+                                : `Surah ${item.surah.number}`}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span
+                                dir="rtl"
+                                lang="ar"
+                                style={{
+                                  fontFamily: QURAN_ARABIC_FONT,
+                                  fontSize: `calc(${Math.round(effectiveArabicPx * 0.95)}px * var(--q-fit, 1))`,
+                                  lineHeight: 1.35,
+                                }}
+                                className="font-bold tracking-wide"
+                              >
+                                {item.surah.arabicName}
+                              </span>
+                              <span className="text-[11px] font-extrabold opacity-95">
+                                {item.surah.nepaliName} · {item.surah.englishName}
+                              </span>
+                            </div>
+                            <span className="rounded-md bg-white/15 px-2 py-0.5 text-[10px] font-bold">
+                              {isNe
+                                ? `${item.surah.revelationPlace} · ${toNepaliDigits(item.surah.ayahCount)} आयत`
+                                : `${item.surah.revelationPlaceEn} · ${item.surah.ayahCount} Ayahs`}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Compact Authentic Bismillah Banner */}
+                      {item.showBismillah && (
+                        <div
+                          className={`rounded-lg border px-2.5 py-1 text-center ${themeStyles.bismillahBox}`}
+                        >
+                          <p
+                            dir="rtl"
+                            lang="ar"
+                            style={{
+                              fontFamily: QURAN_ARABIC_FONT,
+                              fontSize: `calc(${Math.round(effectiveArabicPx * 0.92)}px * var(--q-fit, 1))`,
+                              lineHeight: 1.55,
+                            }}
+                            className="font-bold"
+                          >
+                            {dataset.bismillahArabic}
+                          </p>
+                          {showNepaliTr && (
+                            <p
+                              lang="ne"
+                              style={{
+                                fontSize: `calc(${Math.max(10, Math.round(effectiveNepaliPx * 0.9))}px * var(--q-fit, 1))`,
+                              }}
+                              className="font-medium opacity-85 leading-snug"
+                            >
+                              {dataset.bismillahNepali}
+                            </p>
+                          )}
+                          {showUrduTr && dataset.bismillahUrdu && (
+                            <p
+                              dir="rtl"
+                              lang="ur"
+                              style={{
+                                fontFamily: QURAN_URDU_FONT,
+                                fontSize: `calc(${Math.max(11, Math.round((effectiveNepaliPx + 2) * 0.92))}px * var(--q-fit, 1))`,
+                                lineHeight: 1.75,
+                              }}
+                              className="font-medium opacity-90"
+                            >
+                              {dataset.bismillahUrdu}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* COMPACT ATOMIC AYAH ROW: Original Arabic TOP + Exact Nepali Translation BELOW */}
+                      <section
+                        className={`rounded-lg border px-2.5 py-1.5 sm:px-3 sm:py-1.5 transition-all ${
+                          isHighlighted ? themeStyles.ayahCardHighlight : themeStyles.ayahCard
+                        }`}
+                      >
+                        {/* TOP: Compact inline Verse Badge + Bookmark on Left, Uthmani Arabic RTL on Right */}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex shrink-0 items-center gap-1 pt-0.5">
+                            <span className="inline-flex items-center rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-bold text-white font-mono-num">
+                              {isNe
+                                ? `${toNepaliDigits(item.surahNumber)}:${toNepaliDigits(item.ayah.n)}`
+                                : item.ayah.k}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                toggleBookmark(
+                                  item.surahNumber,
+                                  item.ayah.n,
+                                  item.ayah.k,
+                                  item.surah.nepaliName,
+                                  item.surah.englishName
+                                )
+                              }
+                              className={`rounded p-0.5 transition-colors ${
+                                isBookmarked
+                                  ? 'text-amber-600 bg-amber-50'
+                                  : `${themeStyles.mutedText} hover:text-emerald-700`
+                              }`}
+                              title={isNe ? 'बुकमार्क सेभ गर्नुहोस्' : 'Bookmark Ayah'}
+                            >
+                              {isBookmarked ? (
+                                <BookmarkCheck className="h-3.5 w-3.5" />
+                              ) : (
+                                <Bookmark className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+
+                          <p
+                            dir="rtl"
+                            lang="ar"
+                            style={{
+                              fontFamily: QURAN_ARABIC_FONT,
+                              fontSize: `calc(${effectiveArabicPx.toFixed(1)}px * var(--q-fit, 1))`,
+                              lineHeight: 1.65,
+                            }}
+                            className={`flex-1 text-right font-normal break-words ${themeStyles.arabicText}`}
+                          >
+                            {item.ayah.a}{' '}
+                            <span
+                              className="inline-block px-0.5 text-emerald-700 dark:text-emerald-400 font-bold select-none"
+                              aria-label={`Ayah ${item.ayah.n}`}
+                            >
+                              ﴿{toArabicIndicDigits(item.ayah.n)}﴾
+                            </span>
+                          </p>
+                        </div>
+
+                        {/* BOTTOM: Paired Nepali + Urdu Translations (Both or Single Language) */}
+                        <div className={`mt-1 pt-1 border-t space-y-1 ${themeStyles.divider}`}>
+                          {showNepaliTr && (
+                            <p
+                              lang="ne"
+                              dir="ltr"
+                              style={{
+                                fontSize: `calc(${effectiveNepaliPx.toFixed(1)}px * var(--q-fit, 1))`,
+                                lineHeight: 1.38,
+                              }}
+                              className={`text-left font-medium break-words ${themeStyles.nepaliText}`}
+                            >
+                              <span className="mr-1 font-bold text-emerald-700 dark:text-emerald-400">
+                                {toNepaliDigits(item.ayah.n)}.
+                              </span>
+                              {item.ayah.t}
+                            </p>
+                          )}
+                          {showUrduTr && item.ayah.u && (
+                            <p
+                              lang="ur"
+                              dir="rtl"
+                              style={{
+                                fontFamily: QURAN_URDU_FONT,
+                                fontSize: `calc(${(effectiveNepaliPx + 2).toFixed(1)}px * var(--q-fit, 1))`,
+                                lineHeight: 1.72,
+                              }}
+                              className={`text-right font-normal break-words ${
+                                showNepaliTr ? `pt-0.5 border-t border-dashed ${themeStyles.divider}` : ''
+                              } ${themeStyles.nepaliText}`}
+                            >
+                              <span className="ml-1 font-bold text-emerald-700 dark:text-emerald-400">
+                                {toArabicIndicDigits(item.ayah.n)}.
+                              </span>
+                              {item.ayah.u}
+                            </p>
+                          )}
+                        </div>
+                      </section>
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            </article>
+          )}
+        </div>
+
+        {/* Right Navigation Quick Click Zone on Desktop */}
+        <button
+          type="button"
+          onClick={() => navigateToPage(currentPageNum + 1)}
+          disabled={currentPageNum >= totalPages}
+          aria-label={isNe ? 'अर्को पेज' : 'Next Page'}
+          className="hidden xl:flex w-12 shrink-0 items-center justify-center text-slate-400 hover:bg-black/5 hover:text-emerald-700 disabled:opacity-20 transition-colors"
+        >
+          <ChevronRight className="h-7 w-7" />
+        </button>
+
+        {/* SLIDE-OVER DRAWERS: SURAH/JUZ INDEX · SEARCH · BOOKMARKS */}
+        {activeDrawer !== 'none' && dataset && (
+          <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]">
+            <div
+              className="flex-1"
+              onClick={() => setActiveDrawer('none')}
+              aria-hidden="true"
+            />
+            <aside className="flex h-full w-full max-w-md flex-col bg-white text-slate-900 shadow-2xl dark:bg-slate-900 dark:text-slate-100">
+              {/* Drawer Header */}
+              <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                <h2 className="font-display text-sm font-extrabold flex items-center gap-2">
+                  {activeDrawer === 'surahs' && (
+                    <>
+                      <List className="h-4 w-4 text-emerald-700" />
+                      {isNe ? 'सूरह (१–११४) र पारा (१–३०)' : 'All 114 Surahs & 30 Juz'}
+                    </>
+                  )}
+                  {activeDrawer === 'search' && (
+                    <>
+                      <Search className="h-4 w-4 text-emerald-700" />
+                      {isNe ? 'सूरह, आयत वा नेपाली शब्द खोज्नुहोस्' : 'Search Surah, Ayah or Nepali'}
+                    </>
+                  )}
+                  {activeDrawer === 'bookmarks' && (
+                    <>
+                      <Bookmark className="h-4 w-4 text-amber-600" />
+                      {isNe ? 'अन्तिम पढाइ र बुकमार्कहरू' : 'Last Read & Bookmarks'}
+                    </>
+                  )}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer('none')}
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Drawer Body */}
+              {activeDrawer === 'surahs' && (
+                <div className="flex flex-1 min-h-0 flex-col">
+                  <div className="p-3 border-b border-slate-100 dark:border-slate-800 space-y-2">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSurahTab('surahs')}
+                        className={`rounded-lg py-1.5 text-xs font-bold ${
+                          surahTab === 'surahs'
+                            ? 'bg-emerald-700 text-white'
+                            : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {isNe ? '११४ सूरह सूची' : '114 Surahs'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSurahTab('juz')}
+                        className={`rounded-lg py-1.5 text-xs font-bold ${
+                          surahTab === 'juz'
+                            ? 'bg-emerald-700 text-white'
+                            : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {isNe ? '३० पारा (Juz)' : '30 Juz / Para'}
+                      </button>
+                    </div>
+                    {surahTab === 'surahs' && (
+                      <input
+                        type="text"
+                        value={surahFilter}
+                        onChange={(e) => setSurahFilter(e.target.value)}
+                        placeholder={
+                          isNe
+                            ? 'सूरह नाम वा नम्बर लेख्नुहोस् (उदा. या-सीन, ३६)...'
+                            : 'Filter by Surah name or number (e.g. Yasin, 36)...'
+                        }
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs outline-none focus:border-emerald-600 dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    )}
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+                    {surahTab === 'surahs' ? (
+                      filteredSurahs.map((s) => {
+                        const startPg = pagination?.surahToStartPage.get(s.number) || 1;
+                        const isCurrent = activeSurah?.number === s.number;
+                        return (
+                          <button
+                            key={s.number}
+                            type="button"
+                            onClick={() => jumpToSurah(s.number, 1)}
+                            className={`w-full flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                              isCurrent
+                                ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40'
+                                : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/60'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-700 text-xs font-extrabold text-white">
+                                {isNe ? toNepaliDigits(s.number) : s.number}
+                              </span>
+                              <div className="min-w-0">
+                                <p className="text-xs font-extrabold truncate">
+                                  {s.nepaliName}
+                                </p>
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  {s.englishName} · {isNe ? `${toNepaliDigits(s.ayahCount)} आयत` : `${s.ayahCount} Ayahs`} ·{' '}
+                                  {isNe ? `पेज ${toNepaliDigits(startPg)}` : `Pg ${startPg}`}
+                                </p>
+                              </div>
+                            </div>
+                            <span
+                              dir="rtl"
+                              lang="ar"
+                              style={{ fontFamily: QURAN_ARABIC_FONT }}
+                              className="text-lg font-bold text-emerald-800 dark:text-emerald-300 shrink-0"
+                            >
+                              {s.arabicShortName}
+                            </span>
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2">
+                        {Array.from({ length: 30 }, (_, idx) => idx + 1).map((juz) => {
+                          const startPg = pagination?.juzToStartPage.get(juz) || 1;
+                          return (
+                            <button
+                              key={juz}
+                              type="button"
+                              onClick={() => jumpToJuz(juz)}
+                              className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-center hover:border-emerald-600 hover:bg-emerald-50 dark:border-slate-800 dark:bg-slate-800/60"
+                            >
+                              <p className="text-xs font-extrabold text-emerald-800 dark:text-emerald-300">
+                                {isNe ? `पारा ${toNepaliDigits(juz)}` : `Juz ${juz}`}
+                              </p>
+                              <p className="mt-0.5 text-[10px] text-slate-500">
+                                {isNe ? `पेज ${toNepaliDigits(startPg)}` : `Page ${startPg}`}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {activeDrawer === 'search' && (
+                <div className="flex flex-1 min-h-0 flex-col">
+                  <div className="p-3 border-b border-slate-100 dark:border-slate-800">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={
+                        isNe
+                          ? 'उदा. 2:255, या-सीन, दयालु, नमाज, धैर्य...'
+                          : 'e.g. 2:255, Yasin, दयालु, नमाज...'
+                      }
+                      className="w-full rounded-xl border border-emerald-300 bg-slate-50 px-3 py-2.5 text-xs outline-none focus:border-emerald-600 dark:border-slate-700 dark:bg-slate-800"
+                    />
+                    <p className="mt-1.5 text-[11px] text-slate-500">
+                      {isNe
+                        ? 'सूरह नाम, आयत नम्बर (जस्तै २:२५५) वा नेपाली अनुवादको शब्दबाट तुरुन्त खोज्नुहोस्।'
+                        : 'Instant offline search by Surah name, Ayah number (e.g. 2:255), or Nepali keywords.'}
+                    </p>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                    {!searchQuery.trim() ? (
+                      <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
+                        <Compass className="mx-auto h-6 w-6 text-emerald-600 mb-2" />
+                        {isNe
+                          ? 'खोज्नको लागि माथि शब्द वा आयत नम्बर लेख्नुहोस्'
+                          : 'Type a Surah name, Ayah key, or Nepali word above'}
+                      </div>
+                    ) : searchResults.length === 0 ? (
+                      <div className="rounded-xl border border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
+                        {isNe ? 'कुनै नतिजा भेटिएन।' : 'No matching Surah or Ayah found.'}
+                      </div>
+                    ) : (
+                      searchResults.map((hit) => (
+                        <button
+                          key={`${hit.type}_${hit.verseKey}`}
+                          type="button"
+                          onClick={() => jumpToSurah(hit.surahNumber, hit.ayahNumber)}
+                          className="w-full rounded-xl border border-slate-200 p-3 text-left hover:border-emerald-600 hover:bg-emerald-50/50 dark:border-slate-800 dark:hover:bg-slate-800/60"
+                        >
+                          <div className="flex items-center justify-between text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                            <span>
+                              {hit.surahNameNe} ({hit.verseKey})
+                            </span>
+                            <span>{isNe ? `पारा ${toNepaliDigits(hit.juzNumber)}` : `Juz ${hit.juzNumber}`}</span>
+                          </div>
+                          <p
+                            dir="rtl"
+                            lang="ar"
+                            style={{ fontFamily: QURAN_ARABIC_FONT }}
+                            className="mt-1 text-right text-base line-clamp-2"
+                          >
+                            {hit.arabicSnippet}
+                          </p>
+                          <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                            {hit.nepaliSnippet}
+                          </p>
+                          {hit.urduSnippet && (
+                            <p
+                              dir="rtl"
+                              lang="ur"
+                              style={{ fontFamily: QURAN_URDU_FONT }}
+                              className="mt-0.5 text-right text-xs text-emerald-800 dark:text-emerald-300 line-clamp-2"
+                            >
+                              {hit.urduSnippet}
+                            </p>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {activeDrawer === 'bookmarks' && (
+                <div className="flex-1 overflow-y-auto p-3 space-y-3">
+                  {/* Last Read Card */}
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 dark:border-emerald-800 dark:bg-emerald-950/40">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+                        <History className="h-4 w-4" />
+                        {isNe ? 'अन्तिम पढिएको स्थान' : 'Last Read Position'}
+                      </span>
+                      <span className="text-[11px] font-mono-num font-bold text-emerald-700 dark:text-emerald-300">
+                        {progress.lastVerseKey}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        jumpToSurah(progress.lastSurahNumber, progress.lastAyahNumber)
+                      }
+                      className="mt-2 w-full rounded-lg bg-emerald-700 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+                    >
+                      {isNe
+                        ? `सूरह ${toNepaliDigits(progress.lastSurahNumber)}, आयत ${toNepaliDigits(progress.lastAyahNumber)} बाट निरन्तर पढ्नुहोस्`
+                        : `Continue from Surah ${progress.lastSurahNumber}, Ayah ${progress.lastAyahNumber}`}
+                    </button>
+                  </div>
+
+                  {/* Saved Bookmarks */}
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-600 dark:text-slate-300 mb-2">
+                      {isNe
+                        ? `सेभ गरिएका बुकमार्कहरू (${toNepaliDigits(progress.bookmarks.length)})`
+                        : `Saved Bookmarks (${progress.bookmarks.length})`}
+                    </h3>
+                    {progress.bookmarks.length === 0 ? (
+                      <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500 dark:border-slate-800">
+                        {isNe
+                          ? 'कुनै पनि आयतको माथि बुकमार्क आइकन थिचेर सेभ गर्नुहोस्।'
+                          : 'Tap the bookmark icon on any Ayah to save it here.'}
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {progress.bookmarks.map((bm) => (
+                          <div
+                            key={bm.verseKey}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2 dark:border-slate-800"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => jumpToSurah(bm.surahNumber, bm.ayahNumber)}
+                              className="flex-1 text-left"
+                            >
+                              <p className="text-xs font-bold">{bm.surahNameNe}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {bm.surahNameEn} · Ayah {bm.verseKey}
+                              </p>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                toggleBookmark(
+                                  bm.surahNumber,
+                                  bm.ayahNumber,
+                                  bm.verseKey,
+                                  bm.surahNameNe,
+                                  bm.surahNameEn
+                                )
+                              }
+                              className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                              title={isNe ? 'हटाउनुहोस्' : 'Remove bookmark'}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </aside>
+          </div>
+        )}
+      </div>
+
+      {/* BOTTOM BOOK PAGE-BY-PAGE FOOTER BAR */}
+      <footer
+        className={`shrink-0 border-t px-2.5 py-2 sm:px-5 flex flex-wrap items-center justify-between gap-2 ${themeStyles.bottomBar}`}
+      >
+        <button
+          type="button"
+          onClick={() => navigateToPage(currentPageNum - 1)}
+          disabled={currentPageNum <= 1}
+          className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-35"
+        >
+          <ChevronLeft className="h-4 w-4" />
+          <span>{isNe ? 'अघिल्लो पेज' : 'Previous'}</span>
+        </button>
+
+        {/* Page Counter + Go To Page Input */}
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <span className="text-xs font-extrabold font-mono-num">
+            {isNe
+              ? `पेज ${toNepaliDigits(currentPageNum)} / ${toNepaliDigits(totalPages)}`
+              : `Page ${currentPageNum} / ${totalPages}`}
+          </span>
+
+          <form onSubmit={handleGoToPageSubmit} className="flex items-center gap-1">
+            <input
+              type="text"
+              inputMode="numeric"
+              value={goToPageInput}
+              onChange={(e) => setGoToPageInput(e.target.value)}
+              placeholder={isNe ? 'पेज नं...' : 'Go to...'}
+              className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 outline-none focus:border-emerald-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+            <button
+              type="submit"
+              className="rounded-lg border border-emerald-600 px-2 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300"
+            >
+              {isNe ? 'जानुहोस्' : 'Go'}
+            </button>
+          </form>
+
+          <span className={`hidden md:inline text-[11px] ${themeStyles.mutedText}`}>
+            {isNe
+              ? 'स्वाइप (← / →) वा Arrow Key प्रयोग गर्नुहोस्'
+              : 'Swipe (← / →) or use Arrow Keys'}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => navigateToPage(currentPageNum + 1)}
+          disabled={currentPageNum >= totalPages}
+          className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 text-xs font-extrabold text-white hover:bg-emerald-800 disabled:opacity-35"
+        >
+          <span>{isNe ? 'अर्को पेज' : 'Next'}</span>
+          <ChevronRight className="h-4 w-4" />
+        </button>
+      </footer>
+    </div>
+  );
+};

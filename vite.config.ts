@@ -1,0 +1,121 @@
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { defineConfig } from 'vite';
+
+const rootDir = import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url));
+
+export default defineConfig(() => {
+  let pkgVersion = '1.0.0';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(rootDir, 'package.json'), 'utf8')) as {
+      version?: string;
+    };
+    if (pkg.version) pkgVersion = pkg.version;
+  } catch {
+    // fallback
+  }
+  const [maj = '1', min = '0', pat = '0'] = pkgVersion.split('.');
+  const buildNumber = `${maj}.${min}.${pat}-b${Number(maj) * 1000 + Number(min) * 100 + Number(pat) + 100}`;
+
+  return {
+    base: './',
+    define: {
+      __APP_VERSION__: JSON.stringify(pkgVersion),
+      __APP_BUILD_NUMBER__: JSON.stringify(buildNumber),
+    },
+    plugins: [
+      react(),
+      tailwindcss(),
+      {
+        name: 'copy-unbundled-src-assets',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
+          const distAssets = path.resolve(distDir, 'src/assets');
+          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
+            fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
+          }
+        },
+      },
+    ],
+    resolve: {
+      alias: {
+        '@': path.resolve(rootDir, '.'),
+      },
+    },
+    optimizeDeps: {
+      include: ['pdfjs-dist/legacy/build/pdf.mjs'],
+    },
+    build: {
+      target: 'es2022',
+      sourcemap: false,
+      reportCompressedSize: false,
+      cssCodeSplit: true,
+      assetsInlineLimit: 4096,
+      chunkSizeWarningLimit: 500,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-react',
+                test: /[\\/]node_modules[\\/](react|react-dom|react-is|scheduler)[\\/]/,
+                priority: 40,
+              },
+              {
+                name: 'vendor-pdfjs',
+                test: /[\\/]node_modules[\\/]pdfjs-dist[\\/]/,
+                priority: 35,
+              },
+              {
+                name: 'vendor-recharts',
+                test: /[\\/]node_modules[\\/](recharts|d3-[^\\/]+|victory-vendor|decimal\.js-light|internmap|robust-predicates)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'vendor-tesseract',
+                test: /[\\/]node_modules[\\/](tesseract\.js|tesseract\.js-core)[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'vendor-motion',
+                test: /[\\/]node_modules[\\/](motion|framer-motion)[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'vendor-icons',
+                test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+                priority: 15,
+              },
+              {
+                name: 'vendor-misc',
+                test: /[\\/]node_modules[\\/]/,
+                priority: 10,
+              },
+              {
+                name: 'curriculum-data',
+                test: /[\\/]src[\\/]lib[\\/](nepalCdcGrade1Data|starterCurriculum|dictionaryData|urduQaidaData)\./,
+                priority: 12,
+              },
+              {
+                name: 'pdf-engine',
+                test: /[\\/]src[\\/]lib[\\/](pdfProcessor|pdfGenerator|pdfReportGenerator|smartBookEngine|preetiToUnicode)\./,
+                priority: 11,
+              },
+            ],
+          },
+        },
+      },
+    },
+    server: {
+      hmr: false,
+      ws: false as const,
+      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+    },
+  };
+});

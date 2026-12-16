@@ -1,0 +1,806 @@
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import type { Book, Chapter, DetectedPageText, TextChunk } from '../types';
+import { dbDeleteMany, dbGetAll, dbPut, dbPutMany, generateId } from './localDb';
+import { detectChaptersOffline } from './offlineEngine';
+import {
+  getLocalPdfUploadConfig,
+  savePdfLocally,
+  uploadPdfChunkedToLocalServer,
+} from './offlineStorage';
+import { extractKeywords, findChapterForPage, splitPageIntoChunks } from './rag';
+import { normalizeNepaliPdfText } from './preetiToUnicode';
+
+if (typeof window !== 'undefined' && typeof pdfWorkerUrl === 'string' && pdfWorkerUrl.length > 0) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+}
+
+/** Default configurable ceiling (500 MB); real server cap is queried dynamically via /api/local-pdfs/config */
+export const MAX_PDF_BYTES = 500 * 1024 * 1024;
+export const LARGE_PDF_STREAM_THRESHOLD_BYTES = 48 * 1024 * 1024;
+export const MIN_PDF_BYTES = 64;
+
+export interface PdfValidationResult {
+  valid: boolean;
+  error?: string;
+  sizeBytes: number;
+  pdfVersion?: string;
+}
+
+export interface PdfSearchMatch {
+  pageNumber: number;
+  matchCount: number;
+  snippet: string;
+}
+
+export interface PdfProcessProgress {
+  stage: 'loading' | 'saving' | 'extracting' | 'ocr' | 'chapters' | 'indexing' | 'done';
+  message: string;
+  percent: number;
+  currentPage?: number;
+  totalPages?: number;
+}
+
+/**
+ * Shared PDF.js loading configuration with offline WASM (OpenJPEG JPXDecode, JBIG2, QCMS ICC)
+ * + CMap + Standard Font support so Nepali/Math JPXDecode scanned PDFs render cleanly without blank pages.
+ */
+export function getPdfJsDocumentParams(
+  source: Uint8Array | { url: string; rangeChunkSize?: number }
+) {
+  const base = {
+    cMapUrl: './pdfjs/cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: './pdfjs/standard_fonts/',
+    wasmUrl: './pdfjs/wasm/',
+    useSystemFonts: true,
+    isEvalSupported: false,
+  };
+  if (source instanceof Uint8Array) {
+    return { ...base, data: source };
+  }
+  return {
+    ...base,
+    url: source.url,
+    rangeChunkSize: source.rangeChunkSize ?? 1024 * 1024,
+    disableAutoFetch: true,
+    disableStream: false,
+  };
+}
+
+function validatePdfHeadAndTail(
+  headBytes: Uint8Array,
+  tailBytes: Uint8Array,
+  sizeBytes: number,
+  fileName: string,
+  maxBytes: number
+): PdfValidationResult {
+  if (sizeBytes < MIN_PDF_BYTES) {
+    return {
+      valid: false,
+      sizeBytes,
+      error: `"${fileName}" is empty or too small to be a valid PDF file (फाइल खाली वा अधुरो छ)।`,
+    };
+  }
+  if (sizeBytes > maxBytes) {
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    return {
+      valid: false,
+      sizeBytes,
+      error: `"${fileName}" exceeds the configured ${maxMb} MB PDF limit (PDF फाइल ${maxMb} MB भन्दा सानो हुनुपर्छ)।`,
+    };
+  }
+
+  let headStr = '';
+  for (let i = 0; i < headBytes.byteLength; i++) {
+    headStr += String.fromCharCode(headBytes[i]);
+  }
+  const headerMatch = headStr.match(/%PDF-(\d+\.\d+)/);
+  if (!headerMatch) {
+    return {
+      valid: false,
+      sizeBytes,
+      error: `"${fileName}" is not a valid PDF document (invalid %PDF- header / अमान्य PDF फाइल)।`,
+    };
+  }
+
+  let tailStr = '';
+  for (let i = 0; i < tailBytes.byteLength; i++) {
+    tailStr += String.fromCharCode(tailBytes[i]);
+  }
+  const hasEof = tailStr.includes('%%EOF');
+  const hasStartXref =
+    tailStr.includes('startxref') || tailStr.includes('/Root') || headStr.includes('obj');
+  if (!hasEof || !hasStartXref) {
+    return {
+      valid: false,
+      sizeBytes,
+      error: `"${fileName}" appears to be corrupted or truncated (missing %%EOF / xref structure — फाइल बिग्रेको छ)।`,
+    };
+  }
+
+  return {
+    valid: true,
+    sizeBytes,
+    pdfVersion: headerMatch[1],
+  };
+}
+
+/**
+ * Validates raw PDF bytes for magic header (%PDF-), file size bounds,
+ * and basic structural integrity (%%EOF / xref / obj markers) to detect corrupted PDFs safely.
+ */
+export function validatePdfBytes(
+  bytes: Uint8Array,
+  fileName = 'document.pdf',
+  maxBytes = MAX_PDF_BYTES
+): PdfValidationResult {
+  const sizeBytes = bytes.byteLength;
+  const head = bytes.subarray(0, Math.min(1024, sizeBytes));
+  const tail = bytes.subarray(Math.max(0, sizeBytes - 4096), sizeBytes);
+  return validatePdfHeadAndTail(head, tail, sizeBytes, fileName, maxBytes);
+}
+
+/**
+ * Memory-safe File validation: inspects ONLY the first 1 KB and last 4 KB via File.slice()
+ * so 100-500 MB PDFs validate instantly without allocating full-file RAM buffers.
+ */
+export async function validatePdfFile(
+  file: File,
+  maxBytesOverride?: number
+): Promise<PdfValidationResult> {
+  if (file.type && file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+    return {
+      valid: false,
+      sizeBytes: file.size,
+      error: `"${file.name}" is not a PDF file (.pdf required / कृपया PDF फाइल मात्र छान्नुहोस्)।`,
+    };
+  }
+  const cfg = maxBytesOverride ? null : await getLocalPdfUploadConfig();
+  const maxBytes = maxBytesOverride || cfg?.maxPdfBytes || MAX_PDF_BYTES;
+  if (file.size > maxBytes) {
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    return {
+      valid: false,
+      sizeBytes: file.size,
+      error: `"${file.name}" (${Math.round(file.size / (1024 * 1024))} MB) exceeds the configured ${maxMb} MB server limit.`,
+    };
+  }
+
+  const headBuf = await file.slice(0, Math.min(1024, file.size)).arrayBuffer();
+  const tailBuf = await file.slice(Math.max(0, file.size - 4096), file.size).arrayBuffer();
+  return validatePdfHeadAndTail(
+    new Uint8Array(headBuf),
+    new Uint8Array(tailBuf),
+    file.size,
+    file.name,
+    maxBytes
+  );
+}
+
+/**
+ * Full-document Unicode search (English and Nepali Devanagari) across extracted PDF pages.
+ */
+export function searchPdfPages(
+  pages: Array<{ pageNumber: number; text: string }>,
+  query: string
+): PdfSearchMatch[] {
+  const cleanQuery = query.trim().toLowerCase();
+  if (!cleanQuery) return [];
+
+  const matches: PdfSearchMatch[] = [];
+  for (const page of pages) {
+    const raw = page.text || '';
+    const lower = raw.toLowerCase();
+    let idx = lower.indexOf(cleanQuery);
+    if (idx === -1) continue;
+
+    let count = 0;
+    const firstIdx = idx;
+    while (idx !== -1) {
+      count++;
+      idx = lower.indexOf(cleanQuery, idx + cleanQuery.length);
+    }
+
+    const start = Math.max(0, firstIdx - 40);
+    const end = Math.min(raw.length, firstIdx + cleanQuery.length + 70);
+    const snippet =
+      (start > 0 ? '...' : '') +
+      raw.slice(start, end).replace(/\s+/g, ' ').trim() +
+      (end < raw.length ? '...' : '');
+
+    matches.push({
+      pageNumber: page.pageNumber,
+      matchCount: count,
+      snippet,
+    });
+  }
+  return matches;
+}
+
+const DEVANAGARI_DIGITS: Record<string, string> = {
+  '०': '0',
+  '१': '1',
+  '२': '2',
+  '३': '3',
+  '४': '4',
+  '५': '5',
+  '६': '6',
+  '७': '7',
+  '८': '8',
+  '९': '9',
+};
+
+function normalizeDigits(str: string): string {
+  return str.replace(/[०-९]/g, (d) => DEVANAGARI_DIGITS[d] || d);
+}
+
+/**
+ * Automatically inspects top & bottom lines of a PDF page's text
+ * to detect if a printed page number is written on the page (e.g., "Page 2", "पेज 3", "- 4 -").
+ */
+export function detectPrintedPageNumber(pageText: string): number | null {
+  const lines = pageText
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+
+  const edgeLines = [...lines.slice(0, 2), ...lines.slice(-2)];
+  for (const rawLine of edgeLines) {
+    const line = normalizeDigits(rawLine);
+    const explicitMatch = line.match(
+      /^(?:page|pg|p\.|पेज|पृष्ठ)\s*(?:no\.?|number|नंबर|संख्या)?\s*[:.\-#]?\s*(\d{1,4})(?:\s*(?:of|\/)\s*\d{1,4})?$/i
+    );
+    if (explicitMatch) {
+      const n = Number(explicitMatch[1]);
+      if (n >= 1 && n <= 3000) return n;
+    }
+    const standaloneMatch = line.match(/^[\-–—|[\]()\s]*(\d{1,4})[\-–—|[\]()\s]*$/);
+    if (standaloneMatch) {
+      const n = Number(standaloneMatch[1]);
+      if (n >= 1 && n <= 3000) return n;
+    }
+  }
+  return null;
+}
+
+export function extractPageHeading(pageText: string, pageNumber: number): string {
+  const lines = pageText
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        l.length >= 3 &&
+        !/^(?:page|pg|p\.|पेज|पृष्ठ)?\s*[\-–—]?\s*\d{1,4}\s*[\-–—]?$/i.test(normalizeDigits(l))
+    );
+  if (lines.length === 0) return `Page ${pageNumber}`;
+  return lines[0].slice(0, 90);
+}
+
+function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).filter(Boolean).length;
+}
+
+async function runOfflineTesseractOcr(canvas: HTMLCanvasElement): Promise<string> {
+  try {
+    const { createWorker } = await import('tesseract.js');
+    const worker = await Promise.race([
+      createWorker('eng'),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Offline OCR language data unavailable')), 8000)
+      ),
+    ]);
+    try {
+      const result = await worker.recognize(canvas);
+      return (result.data.text || '').trim();
+    } finally {
+      await worker.terminate();
+    }
+  } catch {
+    return '';
+  }
+}
+
+async function extractTextFromPdfPage(page: pdfjsLib.PDFPageProxy): Promise<string> {
+  const textContent = await page.getTextContent();
+  let rawPageText = '';
+  let lastY: number | null = null;
+  for (const item of textContent.items) {
+    if (!('str' in item)) continue;
+    const y = Array.isArray(item.transform) ? Math.round(item.transform[5]) : null;
+    if (lastY !== null && y !== null && Math.abs(y - lastY) > 6) {
+      rawPageText += '\n';
+    } else if (rawPageText && !rawPageText.endsWith(' ') && !rawPageText.endsWith('\n')) {
+      rawPageText += ' ';
+    }
+    rawPageText += item.str;
+    if ('hasEOL' in item && item.hasEOL && !rawPageText.endsWith('\n')) {
+      rawPageText += '\n';
+    }
+    if (y !== null) lastY = y;
+  }
+  return normalizeNepaliPdfText(rawPageText);
+}
+
+/**
+ * Inspects any PDF file immediately and returns page-by-page detected text
+ * (Page 1, Page 2, Page 3...) without mutating the database yet.
+ */
+export async function inspectPdfPagesOffline(params: {
+  file: File;
+  enableLocalOcr?: boolean;
+  onProgress?: (p: PdfProcessProgress) => void;
+}): Promise<{ totalPages: number; pages: DetectedPageText[] }> {
+  const { file, enableLocalOcr = false, onProgress } = params;
+  onProgress?.({ stage: 'loading', message: 'Validating & reading PDF file...', percent: 6 });
+
+  const rawBuffer = await file.arrayBuffer();
+  const pdfBytes = new Uint8Array(rawBuffer);
+  const validation = validatePdfBytes(pdfBytes, file.name);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'Corrupted or invalid PDF file.');
+  }
+
+  let pdfDoc: pdfjsLib.PDFDocumentProxy;
+  try {
+    pdfDoc = await pdfjsLib.getDocument(getPdfJsDocumentParams(pdfBytes)).promise;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'PDF parser error';
+    throw new Error(
+      `Unable to open "${file.name}". The PDF may be corrupted or password-protected (${detail}).`
+    );
+  }
+
+  const totalPages = pdfDoc.numPages;
+  const pages: DetectedPageText[] = [];
+  let ocrCount = 0;
+
+  for (let p = 1; p <= totalPages; p++) {
+    const pct = 10 + Math.round((p / totalPages) * 85);
+    onProgress?.({
+      stage: 'extracting',
+      message: `Detecting Page ${p} of ${totalPages}...`,
+      percent: pct,
+      currentPage: p,
+      totalPages,
+    });
+
+    const page = await pdfDoc.getPage(p);
+    let text = await extractTextFromPdfPage(page);
+    let sourceType: DetectedPageText['sourceType'] = text.length > 0 ? 'pdf_text' : 'empty';
+
+    if (text.length < 30 && enableLocalOcr && ocrCount < 15) {
+      onProgress?.({
+        stage: 'ocr',
+        message: `Running Offline OCR on Page ${p}...`,
+        percent: pct,
+        currentPage: p,
+        totalPages,
+      });
+      try {
+        const viewport = page.getViewport({ scale: 1.5 });
+        const canvas = document.createElement('canvas');
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+          const ocrText = await runOfflineTesseractOcr(canvas);
+          if (ocrText.length > text.length) {
+            text = ocrText;
+            sourceType = 'ocr_tesseract';
+            ocrCount++;
+          }
+        }
+      } catch {
+        // Continue gracefully
+      }
+    }
+
+    pages.push({
+      pageNumber: p,
+      printedPageNumber: detectPrintedPageNumber(text),
+      heading: extractPageHeading(text, p),
+      text,
+      wordCount: countWords(text),
+      sourceType,
+    });
+  }
+
+  onProgress?.({
+    stage: 'done',
+    message: `Detected all ${totalPages} pages successfully!`,
+    percent: 100,
+    currentPage: totalPages,
+    totalPages,
+  });
+
+  return { totalPages, pages };
+}
+
+export async function processAndIndexBookOffline(params: {
+  file: File;
+  title: string;
+  subjectId: string;
+  subjectName: string;
+  classLevel: string;
+  academicYear: string;
+  author?: string;
+  coverColor?: string;
+  ownerId: string;
+  classroomId?: string;
+  enableLocalOcr?: boolean;
+  resumeUploadId?: string;
+  existingBookId?: string;
+  onUploadSession?: (session: { uploadId: string; bookId: string }) => void;
+  onProgress?: (p: PdfProcessProgress) => void;
+}): Promise<{ book: Book; chapters: Chapter[]; chunks: TextChunk[]; pages: DetectedPageText[] }> {
+  const {
+    file,
+    title,
+    subjectId,
+    subjectName,
+    classLevel,
+    academicYear,
+    author,
+    coverColor,
+    ownerId,
+    classroomId,
+    enableLocalOcr = false,
+    resumeUploadId,
+    existingBookId,
+    onUploadSession,
+    onProgress,
+  } = params;
+
+  onProgress?.({ stage: 'loading', message: 'Validating PDF header & structure...', percent: 4 });
+
+  const validation = await validatePdfFile(file);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'Corrupted or invalid PDF file.');
+  }
+
+  const bookId = existingBookId || generateId('book');
+  const now = Date.now();
+  const isLargeFile = file.size >= LARGE_PDF_STREAM_THRESHOLD_BYTES;
+
+  let pdfDoc: pdfjsLib.PDFDocumentProxy;
+  let storedViaChunkedStream = false;
+
+  if (isLargeFile) {
+    // Large PDF (>48 MB, including >100 MB textbooks): stream via resumable 4 MB chunks to local disk first!
+    onProgress?.({
+      stage: 'saving',
+      message: `Streaming large PDF (${Math.round(file.size / (1024 * 1024))} MB) in 4 MB chunks...`,
+      percent: 6,
+    });
+    const uploaded = await uploadPdfChunkedToLocalServer(bookId, file, {
+      resumeUploadId,
+      onUploadId: (uploadId) => onUploadSession?.({ uploadId, bookId }),
+      onProgress: (p) => {
+        onProgress?.({
+          stage: 'saving',
+          message: `Uploading chunk ${p.chunkIndex}/${p.totalChunks} (${p.percent}%) — safe to resume...`,
+          percent: 6 + Math.round(p.percent * 0.24),
+        });
+      },
+    });
+
+    if (uploaded) {
+      storedViaChunkedStream = true;
+      onProgress?.({
+        stage: 'loading',
+        message: 'Opening streamed PDF via HTTP Range reader...',
+        percent: 32,
+      });
+      try {
+        pdfDoc = await pdfjsLib.getDocument(
+          getPdfJsDocumentParams({ url: uploaded.streamUrl, rangeChunkSize: 1024 * 1024 })
+        ).promise;
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'PDF parser error';
+        throw new Error(
+          `Failed to open streamed "${file.name}". The PDF may be corrupted or password-protected (${detail}).`
+        );
+      }
+    } else {
+      // Fallback when local server is not running (pure browser static host)
+      const rawBuffer = await file.arrayBuffer();
+      const pdfBytes = new Uint8Array(rawBuffer);
+      try {
+        pdfDoc = await pdfjsLib.getDocument(getPdfJsDocumentParams(pdfBytes)).promise;
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'PDF parser error';
+        throw new Error(
+          `Failed to parse "${file.name}". The file may be corrupted or encrypted (${detail}).`
+        );
+      }
+      onProgress?.({ stage: 'saving', message: 'Saving PDF to browser storage...', percent: 18 });
+      await savePdfLocally(bookId, rawBuffer, { fileName: file.name, title });
+    }
+  } else {
+    const rawBuffer = await file.arrayBuffer();
+    const pdfCopyForStorage = rawBuffer.slice(0);
+    const pdfBytes = new Uint8Array(rawBuffer);
+    try {
+      const loadingTask = pdfjsLib.getDocument(getPdfJsDocumentParams(pdfBytes));
+      pdfDoc = await loadingTask.promise;
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'PDF parser error';
+      throw new Error(
+        `Failed to parse "${file.name}". The file may be corrupted or encrypted (${detail}).`
+      );
+    }
+    onProgress?.({ stage: 'saving', message: 'Saving PDF to local computer storage...', percent: 14 });
+    await savePdfLocally(bookId, pdfCopyForStorage, { fileName: file.name, title });
+  }
+
+  const totalPages = pdfDoc.numPages;
+
+  // Render Page 1 cover thumbnail (with white background) so uploaded books display their real cover photo & design
+  let coverImageDataUrl: string | undefined;
+  if (typeof document !== 'undefined' && totalPages >= 1) {
+    try {
+      const coverPage = await pdfDoc.getPage(1);
+      const baseVp = coverPage.getViewport({ scale: 1 });
+      const targetWidth = 420;
+      const scale = Math.max(0.4, Math.min(1.3, targetWidth / Math.max(1, baseVp.width)));
+      const vp = coverPage.getViewport({ scale });
+      const coverCanvas = document.createElement('canvas');
+      coverCanvas.width = Math.round(vp.width);
+      coverCanvas.height = Math.round(vp.height);
+      const coverCtx = coverCanvas.getContext('2d');
+      if (coverCtx) {
+        coverCtx.fillStyle = '#ffffff';
+        coverCtx.fillRect(0, 0, coverCanvas.width, coverCanvas.height);
+        await coverPage.render({ canvasContext: coverCtx, viewport: vp, canvas: coverCanvas }).promise;
+        coverImageDataUrl = coverCanvas.toDataURL('image/jpeg', 0.84);
+      }
+    } catch {
+      // Non-fatal — fall back to default subject cover if canvas unavailable
+    }
+  }
+
+  if (storedViaChunkedStream) {
+    onProgress?.({
+      stage: 'extracting',
+      message: `PDF saved cleanly (${Math.round(file.size / (1024 * 1024))} MB). Indexing ${totalPages} pages...`,
+      percent: 36,
+      totalPages,
+    });
+  }
+
+  const initialBook: Book = {
+    id: bookId,
+    ownerId,
+    classroomId,
+    title: title.trim(),
+    subjectId,
+    subjectName,
+    classLevel: classLevel.trim() || 'कक्षा १',
+    academicYear: academicYear.trim() || String(new Date().getFullYear()),
+    author: author?.trim() || '',
+    coverColor: coverColor || 'blue',
+    coverImageDataUrl,
+    totalPages,
+    fileSizeBytes: file.size,
+    fileName: file.name,
+    indexStatus: 'extracting',
+    indexedPages: 0,
+    ocrPages: 0,
+    chunkCount: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await dbPut('books', initialBook);
+
+  const pageRecords: Array<{
+    pageNumber: number;
+    printedPageNumber: number | null;
+    heading: string;
+    text: string;
+    wordCount: number;
+    sourceType: 'pdf_text' | 'ocr_tesseract';
+  }> = [];
+
+  let ocrPagesCount = 0;
+
+  for (let p = 1; p <= totalPages; p++) {
+    const pct = 18 + Math.round((p / totalPages) * 52);
+    onProgress?.({
+      stage: 'extracting',
+      message: `Detecting & extracting Page ${p} of ${totalPages}...`,
+      percent: pct,
+      currentPage: p,
+      totalPages,
+    });
+
+    const page = await pdfDoc.getPage(p);
+    let extractedText = await extractTextFromPdfPage(page);
+    let sourceType: 'pdf_text' | 'ocr_tesseract' = 'pdf_text';
+
+    if (extractedText.length < 30 && enableLocalOcr && ocrPagesCount < 15) {
+      onProgress?.({
+        stage: 'ocr',
+        message: `Running local OCR on scanned page ${p}...`,
+        percent: pct,
+        currentPage: p,
+        totalPages,
+      });
+      try {
+        const viewport = page.getViewport({ scale: 1.5 });
+        const canvas = document.createElement('canvas');
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+          const ocrText = await runOfflineTesseractOcr(canvas);
+          if (ocrText.length > extractedText.length) {
+            extractedText = ocrText;
+            sourceType = 'ocr_tesseract';
+            ocrPagesCount++;
+          }
+        }
+      } catch {
+        // Continue gracefully if scanned page cannot be OCR'd offline
+      }
+    }
+
+    pageRecords.push({
+      pageNumber: p,
+      printedPageNumber: detectPrintedPageNumber(extractedText),
+      heading: extractPageHeading(extractedText, p),
+      text: extractedText,
+      wordCount: countWords(extractedText),
+      sourceType,
+    });
+  }
+
+  onProgress?.({
+    stage: 'chapters',
+    message: 'Detecting chapters and page sections offline...',
+    percent: 76,
+    totalPages,
+  });
+
+  const chapterDrafts = detectChaptersOffline(pageRecords, totalPages, title.trim());
+  const chapters: Chapter[] = chapterDrafts.map((ch) => ({
+    id: generateId('ch'),
+    bookId,
+    ownerId,
+    title: ch.title,
+    chapterNumber: ch.chapterNumber,
+    startPage: ch.startPage,
+    endPage: ch.endPage,
+    summary: ch.summary,
+    createdAt: now,
+    updatedAt: now,
+  }));
+  await dbPutMany('chapters', chapters);
+
+  onProgress?.({
+    stage: 'indexing',
+    message: 'Indexing Page 1, 2, 3... text for instant Q&A...',
+    percent: 88,
+    totalPages,
+  });
+
+  const chunks: TextChunk[] = [];
+  for (const page of pageRecords) {
+    if (!page.text || page.text.trim().length < 5) continue;
+    const ch = findChapterForPage(page.pageNumber, chapters);
+    const pieces = splitPageIntoChunks(page.text, 850, 120);
+    pieces.forEach((piece, idx) => {
+      chunks.push({
+        id: generateId('chk'),
+        bookId,
+        bookTitle: title.trim(),
+        subjectId,
+        chapterId: ch?.id,
+        chapterTitle: ch?.title || `Page ${page.pageNumber}`,
+        pageNumber: page.pageNumber,
+        printedPageNumber: page.printedPageNumber,
+        chunkIndex: idx,
+        text: piece,
+        sourceType: page.sourceType,
+        keywords: extractKeywords(piece, 22),
+        ownerId,
+        createdAt: now,
+      });
+    });
+  }
+
+  await dbPutMany('chunks', chunks);
+
+  const finalBook: Book = {
+    ...initialBook,
+    indexStatus: 'indexed',
+    indexedPages: pageRecords.filter((p) => p.text.trim().length >= 5).length,
+    ocrPages: ocrPagesCount,
+    chunkCount: chunks.length,
+    updatedAt: Date.now(),
+  };
+  await dbPut('books', finalBook);
+
+  onProgress?.({
+    stage: 'done',
+    message: `Ready! ${totalPages} pages detected & ${chunks.length} passages indexed offline.`,
+    percent: 100,
+    currentPage: totalPages,
+    totalPages,
+  });
+
+  const detectedPages: DetectedPageText[] = pageRecords.map((p) => ({
+    pageNumber: p.pageNumber,
+    printedPageNumber: p.printedPageNumber,
+    heading: p.heading,
+    text: p.text,
+    wordCount: p.wordCount,
+    sourceType: p.text.trim().length > 0 ? p.sourceType : 'empty',
+  }));
+
+  return { book: finalBook, chapters, chunks, pages: detectedPages };
+}
+
+/**
+ * Allows a parent or student to manually add/update text for any scanned page
+ * so offline Digital Teacher, Q&A, and Practice Exams can study that page even
+ * when a scanned PDF has no embedded text layer.
+ */
+export async function saveManualPageTextOffline(params: {
+  book: Book;
+  pageNumber: number;
+  text: string;
+  chapters: Chapter[];
+  ownerId: string;
+}): Promise<TextChunk[]> {
+  const { book, pageNumber, text, chapters, ownerId } = params;
+  const existingChunks = await dbGetAll<TextChunk>('chunks');
+  const toDelete = existingChunks
+    .filter((c) => c.bookId === book.id && c.pageNumber === pageNumber)
+    .map((c) => c.id);
+  if (toDelete.length > 0) {
+    await dbDeleteMany('chunks', toDelete);
+  }
+
+  const ch = findChapterForPage(pageNumber, chapters);
+  const pieces = splitPageIntoChunks(text, 850, 120);
+  const now = Date.now();
+  const newChunks: TextChunk[] = pieces.map((piece, idx) => ({
+    id: generateId('chk'),
+    bookId: book.id,
+    bookTitle: book.title,
+    subjectId: book.subjectId,
+    chapterId: ch?.id,
+    chapterTitle: ch?.title || `Page ${pageNumber}`,
+    pageNumber,
+    chunkIndex: idx,
+    text: piece,
+    sourceType: 'manual_text',
+    keywords: extractKeywords(piece, 22),
+    ownerId,
+    createdAt: now,
+  }));
+
+  await dbPutMany('chunks', newChunks);
+
+  const remainingCount =
+    existingChunks.filter((c) => c.bookId === book.id).length - toDelete.length + newChunks.length;
+  await dbPut('books', {
+    ...book,
+    chunkCount: remainingCount,
+    indexedPages: Math.max(book.indexedPages || 0, pageNumber),
+    indexStatus: 'indexed',
+    updatedAt: now,
+  });
+
+  return newChunks;
+}
