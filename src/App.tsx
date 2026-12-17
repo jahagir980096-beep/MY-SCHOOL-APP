@@ -13,12 +13,11 @@ import {
   Download,
   Eye,
   EyeOff,
-  FileQuestion,
   FileUp,
+  FlaskConical,
+  Gamepad2,
   Globe,
-  GraduationCap,
   HardDrive,
-  HelpCircle,
   Home,
   Info,
   Languages,
@@ -30,7 +29,6 @@ import {
   Minimize2,
   Monitor,
   Moon,
-  RefreshCw,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -45,6 +43,7 @@ import { BrandLogo } from './components/BrandLogo';
 import { ParentAuthLockModal } from './components/ParentAuthLockModal';
 import { SmartCalculatorPanel, type CalculatorMode } from './components/SmartCalculatorPanel';
 import { VoiceControlBar } from './components/VoiceControlBar';
+import type { ComputerWorkspaceTab } from './components/ComputerSubjectView';
 import type { UrduQaidaTab } from './components/UrduQaidaView';
 import { APP_INFO } from './lib/appInfo';
 import { normalizeClassLabelForUi, resolveItemClassroomId } from './lib/classroomLogic';
@@ -59,8 +58,14 @@ const StudentDashboard = lazy(() =>
 const CdcSubjectWorkspace = lazy(() =>
   import('./components/CdcSubjectWorkspace').then((m) => ({ default: m.CdcSubjectWorkspace }))
 );
+const ScienceKnowledgeView = lazy(() =>
+  import('./components/ScienceKnowledgeView').then((m) => ({ default: m.ScienceKnowledgeView }))
+);
 const ComputerSubjectView = lazy(() =>
   import('./components/ComputerSubjectView').then((m) => ({ default: m.ComputerSubjectView }))
+);
+const GamesArcadeView = lazy(() =>
+  import('./components/GamesArcadeView').then((m) => ({ default: m.GamesArcadeView }))
 );
 const DictionaryView = lazy(() =>
   import('./components/DictionaryView').then((m) => ({ default: m.DictionaryView }))
@@ -122,6 +127,7 @@ const AboutAppView = lazy(() =>
 function WorkspaceShell() {
   const {
     user,
+    firebaseUser,
     profile,
     authLoading,
     effectiveRole,
@@ -167,6 +173,7 @@ function WorkspaceShell() {
   const [mobileLangMenuOpen, setMobileLangMenuOpen] = useState(false);
   const [librarySubjectFilter, setLibrarySubjectFilter] = useState<string | undefined>(undefined);
   const [urduTab, setUrduTab] = useState<UrduQaidaTab>('alif-ba');
+  const [computerTab, setComputerTab] = useState<ComputerWorkspaceTab | undefined>(undefined);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [calculatorMode, setCalculatorMode] = useState<CalculatorMode>('normal');
@@ -248,13 +255,13 @@ function WorkspaceShell() {
 
   if (authLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#EFF6FF] dark:bg-[#0B1120]">
+      <div className="flex min-h-screen items-center justify-center bg-[#F6FAF8] dark:bg-[#101413]">
         <div className="text-center">
           <div className="mx-auto flex justify-center">
             <BrandLogo size="xl" framed />
           </div>
-          <p className="mt-3 font-display text-sm font-semibold text-slate-700 dark:text-slate-300">
-            Loading MY SMART SCHOOL · Nepal CDC...
+          <p className="mt-3 font-display text-sm font-semibold text-[#005F56] dark:text-[#7DD6C9]">
+            Loading My Smart School Nepal...
           </p>
         </div>
       </div>
@@ -286,9 +293,24 @@ function WorkspaceShell() {
     parentOnly?: boolean;
   }> = [
     {
+      id: 'games',
+      label: tr('खेलकूद एरिना (Games & Sports)', 'Kids Games & Sports Arena', 'کھیل کود ایرینا (گیمز)'),
+      icon: Gamepad2,
+    },
+    {
       id: 'computer',
-      label: tr('कम्प्युटर विषय (कक्षा १–१०)', 'Computer Subject (Class 1–10)', 'کمپیوٹر مضمون (کلاس ۱–۱۰)'),
+      label: tr('कम्प्युटर, कोडिङ र टाइपिङ (१–१०)', 'Computer, Coding & Typing (1–10)', 'کمپیوٹر، کوڈنگ اور ٹائپنگ'),
       icon: Monitor,
+    },
+    {
+      id: 'quran-nepali',
+      label: tr('पवित्र कुरआन (३० पारा · ११४ सूरह)', 'Holy Quran (30 Paras · 114 Surahs)', 'قرآن مجید (۳۰ پارے · ۱۱۴ سورتیں)'),
+      icon: BookOpen,
+    },
+    {
+      id: 'science-knowledge',
+      label: tr('विज्ञान केन्द्र (कक्षा १–१०)', 'Science Knowledge (1–10)', 'سائنس مرکز (کلاس ۱–۱۰)'),
+      icon: FlaskConical,
     },
     {
       id: 'library',
@@ -309,11 +331,6 @@ function WorkspaceShell() {
       id: 'download-center',
       label: tr('डाउनलोड र अफलाइन केन्द्र', 'Download Everything & Offline Hub', 'ڈاؤن لوڈ اور آف لائن مرکز'),
       icon: HardDrive,
-    },
-    {
-      id: 'quran-nepali',
-      label: tr('पवित्र कुरआन (नेपाली · اردو)', 'QURAN (Nepali & Urdu Translation)', 'قرآن مجید (نیپالی اور اردو ترجمہ)'),
-      icon: BookOpen,
     },
     {
       id: 'amma-para',
@@ -376,6 +393,9 @@ function WorkspaceShell() {
       requestParentUnlock(PARENT_LOCK_MESSAGE_NE, () => setActiveView(id));
       return;
     }
+    if (id === 'computer') {
+      setComputerTab(undefined);
+    }
     setActiveView(id);
     setMobileMenuOpen(false);
   };
@@ -409,10 +429,20 @@ function WorkspaceShell() {
       `${activeCdcMeta.nameEn} — ${activeCdcMeta.officialTextbook}`,
       `${activeCdcMeta.nameEn} — ${activeCdcMeta.officialTextbook}`
     ),
+    'science-knowledge': tr(
+      'विज्ञान केन्द्र (कक्षा १–१० · प्रयोग र क्विज)',
+      'Science Knowledge Center (Grades 1–10)',
+      'سائنس مرکز (کلاس ۱–۱۰)'
+    ),
     computer: tr(
-      'कम्प्युटर विषय (कक्षा १–१० · Offline)',
-      'Computer Subject (Class 1–10 · Offline)',
-      'کمپیوٹر مضمون (کلاس ۱–۱۰ · آف لائن)'
+      'कम्प्युटर, कोडिङ र टाइपिङ स्टुडियो (कक्षा १–१०)',
+      'Computer, Coding & Typing Studio (Class 1–10)',
+      'کمپیوٹر، کوڈنگ اور ٹائپنگ اسٹوڈیو'
+    ),
+    games: tr(
+      `खेलकूद एरिना — ${currentClassLabel} (Games & Sports)`,
+      `Kids Games & Sports Arena — ${currentClassLabel}`,
+      `کھیل کود ایرینا — ${currentClassLabel}`
     ),
     grammar: tr(
       'नेपाली व्याकरण र English–नेपाली ग्रामर',
@@ -430,9 +460,9 @@ function WorkspaceShell() {
       'عمّ پارہ (پارہ ۳۰ · نیپالی اور اردو ترجمہ)'
     ),
     'quran-nepali': tr(
-      'पवित्र कुरआन — नेपाली र उर्दू अनुवाद (११४ सूरह)',
-      'HOLY QURAN — Nepali & Urdu Translation (114 Surahs)',
-      'قرآن مجید — نیپالی اور اردو ترجمہ (۱۱۴ سورتیں)'
+      'पवित्र कुरआन — ३० पारा · ११४ सूरह (नेपाली र उर्दू)',
+      'HOLY QURAN — 30 Paras · 114 Surahs (Nepali & Urdu)',
+      'قرآن مجید — ۳۰ پارے · ۱۱۴ سورتیں'
     ),
     'islamic-education': tr(
       'इस्लामिक शिक्षा — कक्षा १–१० (स्वतन्त्र मोड्युल)',
@@ -476,30 +506,26 @@ function WorkspaceShell() {
         : `${nepalDate.bsFormattedNe} · ${nepalDate.adFormatted}`;
 
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden w-full max-w-full overflow-x-clip bg-[#EFF6FF] text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
-      <div className="flex min-h-screen lg:h-full w-full max-w-full">
-        {/* Desktop Sidebar (260px pinned full-height — zero whole-page scroll clash) */}
-        <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:h-full border-r border-sky-200/80 bg-white dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex h-16 items-center gap-2.5 border-b border-sky-100 px-4 dark:border-slate-800">
+    <div className="min-h-dvh lg:h-dvh lg:overflow-hidden w-full max-w-full overflow-x-clip bg-[#F6FAF8] text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
+      <div className="flex min-h-dvh lg:h-full w-full max-w-full min-w-0">
+        {/* Desktop Sidebar (Stitch Himalayan Emerald Liquid Glass) */}
+        <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:h-full border-r border-[#BDC9C6]/65 bg-white/95 dark:border-[#3E4947]/70 dark:bg-[#181C1B]/95">
+          <div className="flex h-16 items-center gap-2.5 border-b border-[#BDC9C6]/55 px-4 dark:border-[#3E4947]/70">
             <BrandLogo size="md" />
             <div className="min-w-0">
-              <span className="block font-display text-sm font-bold tracking-tight text-slate-900 dark:text-white truncate">
-                MY SMART SCHOOL
+              <span className="block font-display text-sm font-bold tracking-tight text-[#005F56] dark:text-[#7DD6C9] truncate">
+                My Smart School Nepal
               </span>
-              <span className="flex items-center gap-1 text-[11px] font-medium">
+              <span className="flex items-center gap-1 text-[11px] font-medium text-[#45645F] dark:text-[#ABCDC7]">
                 {onlineAiStatus.serverAiReady ? (
                   <>
-                    <Globe className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                    <span className="text-emerald-700 dark:text-emerald-400">
-                      नेपाल पाठ्यक्रम · {currentClassLabel}
-                    </span>
+                    <Globe className="h-3 w-3 shrink-0" />
+                    <span className="truncate">नेपाल CDC · {currentClassLabel}</span>
                   </>
                 ) : (
                   <>
-                    <HardDrive className="h-3 w-3 text-slate-500" />
-                    <span className="text-slate-500 dark:text-slate-400">
-                      Offline · {currentClassLabel}
-                    </span>
+                    <HardDrive className="h-3 w-3 shrink-0" />
+                    <span className="truncate">Offline · {currentClassLabel}</span>
                   </>
                 )}
               </span>
@@ -507,19 +533,19 @@ function WorkspaceShell() {
           </div>
 
           <nav className="flex-1 space-y-4 overflow-y-auto px-3 py-4">
-            {/* Child Home */}
+            {/* Home */}
             <div className="space-y-1">
               <button
                 type="button"
                 onClick={() => handleSelectNav('dashboard')}
                 className={`flex w-full min-h-[42px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-semibold transition-colors whitespace-nowrap ${
                   activeView === 'dashboard'
-                    ? 'bg-blue-700 text-white shadow-xs'
-                    : 'text-slate-700 hover:bg-sky-50 hover:text-blue-800 dark:text-slate-300 dark:hover:bg-slate-800'
+                    ? 'bg-[#005F56] text-white shadow-xs dark:bg-[#7DD6C9] dark:text-[#003732]'
+                    : 'text-[#3E4947] hover:bg-[#EBEFED] hover:text-[#005F56] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A]'
                 }`}
               >
                 <Home className="h-4 w-4 shrink-0" />
-                <span className="truncate">{tr('आजको पढाइ (गृह)', "Today's Study (Home)", 'آج کا مطالعہ (ہوم)')}</span>
+                <span className="truncate">{tr('आजको पढाइ (गृहपृष्ठ)', "Today's Study (Home)", 'آج کا مطالعہ (ہوم)')}</span>
               </button>
             </div>
 
@@ -540,8 +566,8 @@ function WorkspaceShell() {
                         onClick={() => handleOpenClassPdfBook(book)}
                         className={`flex w-full min-h-[44px] items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors ${
                           active
-                            ? 'bg-sky-100 text-blue-800 font-bold dark:bg-blue-950/70 dark:text-blue-300'
-                            : 'text-slate-700 hover:bg-sky-50 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                            ? 'bg-[#005F56]/12 text-[#005F56] font-bold dark:bg-[#005F56]/30 dark:text-[#7DD6C9]'
+                            : 'text-[#3E4947] hover:bg-[#EBEFED] hover:text-[#171D1C] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A]'
                         }`}
                       >
                         <BookIcon className="h-4 w-4 shrink-0" />
@@ -549,7 +575,7 @@ function WorkspaceShell() {
                           <span className="block truncate text-sm font-semibold leading-tight">
                             {book.subjectName}
                           </span>
-                          <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          <span className="block truncate text-[11px] text-[#45645F] dark:text-[#899390]">
                             {book.title}
                           </span>
                         </div>
@@ -560,7 +586,7 @@ function WorkspaceShell() {
                   <button
                     type="button"
                     onClick={() => handleSelectNav('library')}
-                    className="flex w-full min-h-[42px] items-center gap-2.5 rounded-xl border border-dashed border-sky-300 bg-sky-50/60 px-3 py-2 text-left text-xs font-semibold text-blue-700 hover:bg-sky-100 dark:border-slate-700 dark:bg-slate-800/60 dark:text-blue-300"
+                    className="flex w-full min-h-[42px] items-center gap-2.5 rounded-xl border border-dashed border-[#005F56]/40 bg-[#005F56]/8 px-3 py-2 text-left text-xs font-semibold text-[#005F56] hover:bg-[#005F56]/15 dark:border-[#7DD6C9]/40 dark:bg-[#005F56]/20 dark:text-[#7DD6C9]"
                   >
                     <FileUp className="h-4 w-4 shrink-0" />
                     <span className="truncate">
@@ -573,7 +599,7 @@ function WorkspaceShell() {
 
             {/* Learning Tools & Settings */}
             <div>
-              <p className="px-3 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              <p className="px-3 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#6F7977] dark:text-[#899390]">
                 {tr('अध्ययन सामग्री र किताबहरू', 'Study Tools & Books', 'مطالعہ کے اوزار اور کتابیں')}
               </p>
               <div className="space-y-1">
@@ -587,8 +613,8 @@ function WorkspaceShell() {
                       onClick={() => handleSelectNav(item.id)}
                       className={`flex w-full min-h-[40px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
                         active
-                          ? 'bg-blue-50 text-blue-800 font-semibold dark:bg-blue-950/60 dark:text-blue-300'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                          ? 'bg-[#005F56]/12 text-[#005F56] font-semibold dark:bg-[#005F56]/30 dark:text-[#7DD6C9]'
+                          : 'text-[#3E4947] hover:bg-[#EBEFED] hover:text-[#171D1C] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A] dark:hover:text-[#F0F5F3]'
                       }`}
                     >
                       <item.icon className="h-4 w-4 shrink-0" />
@@ -601,10 +627,10 @@ function WorkspaceShell() {
           </nav>
 
           {/* Sidebar Bottom Language Chooser (Upward Popup Menu: Nepali / English / Urdu) */}
-          <div className="relative border-t border-sky-100 px-3 pt-2.5 pb-1 dark:border-slate-800">
+          <div className="relative border-t border-[#BDC9C6]/55 px-3 pt-2.5 pb-1 dark:border-[#3E4947]/70">
             {sidebarLangMenuOpen && (
-              <div className="absolute bottom-full inset-x-3 mb-1.5 z-50 rounded-xl border border-sky-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-800">
-                <p className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+              <div className="absolute bottom-full inset-x-3 mb-1.5 z-50 rounded-xl border border-[#BDC9C6]/70 bg-white p-1.5 shadow-xl dark:border-[#3E4947] dark:bg-[#1C2120]">
+                <p className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6F7977] dark:text-[#899390]">
                   {tr('भाषा छान्नुहोस्', 'Select Language', 'زبان منتخب کریں')}
                 </p>
                 {languageOptions.map((opt) => {
@@ -619,8 +645,8 @@ function WorkspaceShell() {
                       }}
                       className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
                         isActive
-                          ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                          : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700/70'
+                          ? 'bg-[#005F56]/12 text-[#005F56] dark:bg-[#005F56]/35 dark:text-[#7DD6C9]'
+                          : 'text-[#3E4947] hover:bg-[#EBEFED] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A]'
                       }`}
                     >
                       <span className="flex items-center gap-2">
@@ -631,11 +657,11 @@ function WorkspaceShell() {
                         >
                           {opt.nativeLabel}
                         </span>
-                        <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                        <span className="text-[11px] font-normal text-[#6F7977] dark:text-[#899390]">
                           ({opt.subLabel})
                         </span>
                       </span>
-                      {isActive && <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />}
+                      {isActive && <Check className="h-3.5 w-3.5 text-[#005F56] dark:text-[#7DD6C9]" />}
                     </button>
                   );
                 })}
@@ -644,47 +670,67 @@ function WorkspaceShell() {
             <button
               type="button"
               onClick={() => setSidebarLangMenuOpen((open) => !open)}
-              className="flex w-full items-center justify-between gap-2 rounded-xl border border-sky-200/80 bg-sky-50/70 px-3 py-2 text-xs font-bold text-slate-800 hover:bg-sky-100/80 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:hover:bg-slate-800"
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#BDC9C6]/65 bg-[#F0F4F2] px-3 py-2 text-xs font-bold text-[#171D1C] hover:bg-[#E5EBE8] dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#F0F5F3] dark:hover:bg-[#262B2A]"
             >
               <span className="flex items-center gap-2 min-w-0">
-                <Languages className="h-4 w-4 shrink-0 text-blue-700 dark:text-blue-400" />
+                <Languages className="h-4 w-4 shrink-0 text-[#005F56] dark:text-[#7DD6C9]" />
                 <span className="truncate">
                   {tr('भाषा:', 'Language:', 'زبان:')}{' '}
                   <span
                     dir={activeLangOption.isRtl ? 'rtl' : 'ltr'}
-                    className="text-blue-700 dark:text-blue-300"
+                    className="text-[#005F56] dark:text-[#7DD6C9]"
                   >
                     {activeLangOption.nativeLabel}
                   </span>
                 </span>
               </span>
               <ChevronUp
-                className={`h-4 w-4 shrink-0 text-slate-500 transition-transform ${
+                className={`h-4 w-4 shrink-0 text-[#45645F] transition-transform ${
                   sidebarLangMenuOpen ? 'rotate-180' : ''
                 }`}
               />
             </button>
           </div>
 
-          <div className="border-t border-sky-100 p-3.5 dark:border-slate-800">
+          <div className="border-t border-[#BDC9C6]/55 p-3.5 dark:border-[#3E4947]/70">
             <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                  {effectiveRole === 'student' && activeStudent
-                    ? activeStudent.name
-                    : profile?.displayName || user.displayName}
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {effectiveRole === 'parent'
-                    ? tr('अभिभावक मोड', 'Parent Mode', 'والدین موڈ')
-                    : tr(`${currentClassLabel} विद्यार्थी`, `${currentClassLabel} Student`, `${currentClassLabel} طالب علم`)}
-                </p>
+              <div className="flex items-center gap-2.5 min-w-0">
+                {effectiveRole === 'parent' && firebaseUser?.photoURL ? (
+                  <img
+                    src={firebaseUser.photoURL}
+                    alt={firebaseUser.displayName}
+                    referrerPolicy="no-referrer"
+                    className="h-8 w-8 shrink-0 rounded-full object-cover ring-1 ring-[#005F56]/30"
+                  />
+                ) : (
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#005F56] text-xs font-bold text-white dark:bg-[#7DD6C9] dark:text-[#003732]">
+                    {(effectiveRole === 'student' && activeStudent
+                      ? activeStudent.name
+                      : profile?.displayName || user.displayName
+                    )
+                      .trim()
+                      .charAt(0)
+                      .toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#181C1B] dark:text-white truncate">
+                    {effectiveRole === 'student' && activeStudent
+                      ? activeStudent.name
+                      : profile?.displayName || user.displayName}
+                  </p>
+                  <p className="text-[11px] text-[#45645F] dark:text-[#ABCDC7] truncate">
+                    {effectiveRole === 'parent'
+                      ? firebaseUser?.email || tr('अभिभावक मोड', 'Parent Mode', 'والدین موڈ')
+                      : `${currentClassLabel}${activeStudent?.loginId ? ` · @${activeStudent.loginId}` : ''}`}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => void logout()}
                 title={tr('लगआउट गर्नुहोस्', 'Sign out to Login Screen', 'لاگ آؤٹ کریں')}
-                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-rose-600 dark:hover:bg-slate-800"
+                className="rounded-lg p-2 text-[#45645F] hover:bg-[#EBEFED] hover:text-rose-600 dark:text-[#ABCDC7] dark:hover:bg-[#262B2A]"
               >
                 <LogOut className="h-4 w-4" />
               </button>
@@ -699,18 +745,18 @@ function WorkspaceShell() {
               className="fixed inset-0 bg-slate-950/60"
               onClick={() => setMobileMenuOpen(false)}
             />
-            <div className="fixed inset-y-0 left-0 flex w-[min(18rem,86vw)] flex-col bg-white dark:bg-slate-900 shadow-xl">
-              <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4 dark:border-slate-800">
+            <div className="fixed inset-y-0 left-0 flex w-[min(18rem,86vw)] flex-col bg-[#F6FAF8] dark:bg-[#161B1A] shadow-xl">
+              <div className="flex h-14 items-center justify-between border-b border-[#BDC9C6]/65 px-4 dark:border-[#3E4947]">
                 <div className="flex items-center gap-2 min-w-0">
                   <BrandLogo size="xs" />
-                  <span className="font-display text-sm font-bold text-blue-700 dark:text-blue-400 truncate">
+                  <span className="font-display text-sm font-bold text-[#005F56] dark:text-[#7DD6C9] truncate">
                     MY SMART SCHOOL
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="rounded-lg p-1.5 text-slate-500"
+                  className="rounded-lg p-1.5 text-[#45645F] dark:text-[#ABCDC7]"
                 >
                   <X className="h-5 w-5" />
                 </button>
@@ -721,8 +767,8 @@ function WorkspaceShell() {
                   onClick={() => handleSelectNav('dashboard')}
                   className={`flex w-full min-h-[44px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-semibold ${
                     activeView === 'dashboard'
-                      ? 'bg-blue-700 text-white'
-                      : 'text-slate-700 dark:text-slate-300'
+                      ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                      : 'text-[#3E4947] dark:text-[#BDC9C6]'
                   }`}
                 >
                   <Home className="h-4 w-4 shrink-0" />
@@ -730,7 +776,7 @@ function WorkspaceShell() {
                 </button>
 
                 <div>
-                  <p className="px-2 pb-1 text-[11px] font-bold uppercase text-slate-400">
+                  <p className="px-2 pb-1 text-[11px] font-bold uppercase text-[#6F7977]">
                     {tr(`${currentClassLabel} का PDF किताबहरू`, `${currentClassLabel} PDF Books`, `${currentClassLabel} کی کتابیں`)}
                   </p>
                   <div className="space-y-1">
@@ -744,8 +790,8 @@ function WorkspaceShell() {
                             onClick={() => handleOpenClassPdfBook(book)}
                             className={`flex w-full min-h-[44px] items-center gap-3 rounded-xl px-3 py-2 text-left text-sm font-semibold ${
                               activeView === 'reader' && activeBookId === book.id
-                                ? 'bg-sky-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
-                                : 'text-slate-700 dark:text-slate-300'
+                                ? 'bg-[#005F56]/12 text-[#005F56] dark:bg-[#005F56]/30 dark:text-[#7DD6C9]'
+                                : 'text-[#3E4947] dark:text-[#BDC9C6]'
                             }`}
                           >
                             <BookIcon className="h-4 w-4 shrink-0" />
@@ -757,7 +803,7 @@ function WorkspaceShell() {
                       <button
                         type="button"
                         onClick={() => handleSelectNav('library')}
-                        className="flex w-full min-h-[42px] items-center gap-2.5 rounded-xl border border-dashed border-sky-300 bg-sky-50/70 px-3 py-2 text-xs font-semibold text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-blue-300"
+                        className="flex w-full min-h-[42px] items-center gap-2.5 rounded-xl border border-dashed border-[#005F56]/40 bg-[#005F56]/8 px-3 py-2 text-xs font-semibold text-[#005F56] dark:border-[#7DD6C9]/40 dark:bg-[#005F56]/20 dark:text-[#7DD6C9]"
                       >
                         <FileUp className="h-4 w-4 shrink-0" />
                         <span>{tr('PDF किताब लोड गर्नुहोस्', 'Load PDF Textbooks', 'پی ڈی ایف کتابیں کھولیں')}</span>
@@ -767,7 +813,7 @@ function WorkspaceShell() {
                 </div>
 
                 <div>
-                  <p className="px-2 pb-1 text-[11px] font-bold uppercase text-slate-400">
+                  <p className="px-2 pb-1 text-[11px] font-bold uppercase text-[#6F7977]">
                     {tr('अध्ययन सामग्री र किताबहरू', 'Tools & Textbooks', 'مطالعہ کے اوزار اور کتابیں')}
                   </p>
                   <div className="space-y-1">
@@ -778,8 +824,8 @@ function WorkspaceShell() {
                         onClick={() => handleSelectNav(item.id)}
                         className={`flex w-full min-h-[42px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium ${
                           activeView === item.id
-                            ? 'bg-blue-50 text-blue-800 font-semibold dark:bg-blue-950/60 dark:text-blue-300'
-                            : 'text-slate-700 dark:text-slate-300'
+                            ? 'bg-[#005F56]/12 text-[#005F56] font-semibold dark:bg-[#005F56]/30 dark:text-[#7DD6C9]'
+                            : 'text-[#3E4947] dark:text-[#BDC9C6]'
                         }`}
                       >
                         <item.icon className="h-4 w-4 shrink-0" />
@@ -791,10 +837,10 @@ function WorkspaceShell() {
               </nav>
 
               {/* Mobile Drawer Bottom Language Chooser (Upward Popup Menu) */}
-              <div className="relative border-t border-slate-200 px-3 pt-2.5 pb-1 dark:border-slate-800">
+              <div className="relative border-t border-[#BDC9C6]/65 px-3 pt-2.5 pb-1 dark:border-[#3E4947]">
                 {mobileLangMenuOpen && (
-                  <div className="absolute bottom-full inset-x-3 mb-1.5 z-50 rounded-xl border border-sky-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-800">
-                    <p className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <div className="absolute bottom-full inset-x-3 mb-1.5 z-50 rounded-xl border border-[#BDC9C6]/70 bg-white p-1.5 shadow-xl dark:border-[#3E4947] dark:bg-[#1C2120]">
+                    <p className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6F7977]">
                       {tr('भाषा छान्नुहोस्', 'Select Language', 'زبان منتخب کریں')}
                     </p>
                     {languageOptions.map((opt) => {
@@ -809,8 +855,8 @@ function WorkspaceShell() {
                           }}
                           className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left text-xs font-semibold transition-colors ${
                             isActive
-                              ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                              : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700/70'
+                              ? 'bg-[#005F56]/12 text-[#005F56] dark:bg-[#005F56]/35 dark:text-[#7DD6C9]'
+                              : 'text-[#3E4947] hover:bg-[#EBEFED] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A]'
                           }`}
                         >
                           <span className="flex items-center gap-2">
@@ -821,11 +867,11 @@ function WorkspaceShell() {
                             >
                               {opt.nativeLabel}
                             </span>
-                            <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                            <span className="text-[11px] font-normal text-[#6F7977] dark:text-[#899390]">
                               ({opt.subLabel})
                             </span>
                           </span>
-                          {isActive && <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />}
+                          {isActive && <Check className="h-4 w-4 text-[#005F56] dark:text-[#7DD6C9]" />}
                         </button>
                       );
                     })}
@@ -834,17 +880,17 @@ function WorkspaceShell() {
                 <button
                   type="button"
                   onClick={() => setMobileLangMenuOpen((open) => !open)}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl border border-sky-200/80 bg-sky-50/70 px-3 py-2.5 text-xs font-bold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#BDC9C6]/65 bg-[#F0F4F2] px-3 py-2.5 text-xs font-bold text-[#171D1C] dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#F0F5F3]"
                 >
                   <span className="flex items-center gap-2 min-w-0">
-                    <Languages className="h-4 w-4 shrink-0 text-blue-700 dark:text-blue-400" />
+                    <Languages className="h-4 w-4 shrink-0 text-[#005F56] dark:text-[#7DD6C9]" />
                     <span className="truncate">
                       {tr('भाषा:', 'Language:', 'زبان:')}{' '}
-                      <span className="text-blue-700 dark:text-blue-300">{activeLangOption.nativeLabel}</span>
+                      <span className="text-[#005F56] dark:text-[#7DD6C9]">{activeLangOption.nativeLabel}</span>
                     </span>
                   </span>
                   <ChevronUp
-                    className={`h-4 w-4 shrink-0 text-slate-500 transition-transform ${
+                    className={`h-4 w-4 shrink-0 text-[#45645F] transition-transform ${
                       mobileLangMenuOpen ? 'rotate-180' : ''
                     }`}
                   />
@@ -867,9 +913,9 @@ function WorkspaceShell() {
 
         {/* Main Content Area (Desktop Full-Screen Shell: Pinned Header + Single Scrollable Workspace) */}
         <div className="flex min-w-0 w-full max-w-full flex-1 flex-col lg:h-full lg:overflow-hidden">
-          {/* Top Header Bar (Responsive 2-row on Mobile, pinned 1-row on Desktop) */}
-          <header className="sticky top-0 lg:static z-30 shrink-0 w-full border-b border-sky-200/70 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
-            <div className="flex h-13 sm:h-14 items-center justify-between gap-2 px-2.5 sm:px-6">
+          {/* Top Header Bar (Stitch Liquid Glass Bar) */}
+          <header className="mss-glass-bar sticky top-0 lg:static z-30 shrink-0 w-full border-b border-[#BDC9C6]/65 dark:border-[#3E4947]/70">
+            <div className="flex h-13 sm:h-14 items-center justify-between gap-2 px-2.5 sm:px-4 xl:px-6 min-w-0">
               <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
@@ -892,7 +938,7 @@ function WorkspaceShell() {
                     disabled={!canGoBack}
                     title="पछाडि जानुहोस् (Back · Alt+←)"
                     aria-label="Go back"
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-700 transition-colors hover:bg-white hover:text-blue-700 disabled:opacity-35 disabled:hover:bg-transparent dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-blue-300"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[#3E4947] transition-colors hover:bg-white hover:text-[#005F56] disabled:opacity-35 disabled:hover:bg-transparent dark:text-[#BDC9C6] dark:hover:bg-[#262B2A] dark:hover:text-[#7DD6C9]"
                   >
                     <ArrowLeft className="h-4 w-4" />
                   </button>
@@ -902,7 +948,7 @@ function WorkspaceShell() {
                     disabled={!canGoForward}
                     title="अगाडि जानुहोस् (Forward · Alt+→)"
                     aria-label="Go forward"
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-700 transition-colors hover:bg-white hover:text-blue-700 disabled:opacity-35 disabled:hover:bg-transparent dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-blue-300"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[#3E4947] transition-colors hover:bg-white hover:text-[#005F56] disabled:opacity-35 disabled:hover:bg-transparent dark:text-[#BDC9C6] dark:hover:bg-[#262B2A] dark:hover:text-[#7DD6C9]"
                   >
                     <ArrowRight className="h-4 w-4" />
                   </button>
@@ -912,23 +958,23 @@ function WorkspaceShell() {
                   type="button"
                   onClick={() => handleSelectNav('dashboard')}
                   title="MY SMART SCHOOL"
-                  className="flex shrink-0 items-center rounded-lg p-0.5 hover:bg-sky-50 dark:hover:bg-slate-800"
+                  className="flex shrink-0 items-center rounded-lg p-0.5 hover:bg-[#EBEFED] dark:hover:bg-[#262B2A]"
                 >
                   <BrandLogo size="xs" />
                 </button>
 
                 <div className="min-w-0 flex-1">
-                  <p className="font-display text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 truncate">
+                  <p className="font-display text-xs sm:text-sm font-bold text-[#171D1C] dark:text-[#F0F5F3] truncate">
                     {viewTitleMap[activeView]}
                   </p>
-                  <p className="hidden md:flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
-                    <Calendar className="h-3 w-3 shrink-0 text-blue-600 dark:text-blue-400" />
-                    <span>{dateChipText}</span>
+                  <p className="hidden md:flex items-center gap-1.5 text-[11px] font-medium text-[#45645F] dark:text-[#ABCDC7] truncate">
+                    <Calendar className="h-3 w-3 shrink-0 text-[#005F56] dark:text-[#7DD6C9]" />
+                    <span className="truncate">{dateChipText}</span>
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
                 {/* Normal & Scientific Calculator Toggle (Auto-Adjusting Split Display) */}
                 <button
                   type="button"
@@ -937,23 +983,23 @@ function WorkspaceShell() {
                   title={isNe ? 'क्याल्कुलेटर खोल्नुहोस् / बन्द गर्नुहोस् (Normal & Scientific)' : 'Toggle Normal & Scientific Calculator'}
                   className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition-colors whitespace-nowrap ${
                     calculatorOpen
-                      ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
-                      : 'border-sky-200 bg-sky-50/90 text-blue-800 hover:bg-sky-100 dark:border-slate-700 dark:bg-slate-800 dark:text-sky-300 dark:hover:bg-slate-700'
+                      ? 'border-[#005F56] bg-[#005F56] text-white shadow-xs dark:border-[#7DD6C9] dark:bg-[#7DD6C9] dark:text-[#003732]'
+                      : 'border-[#BDC9C6]/80 bg-[#F0F4F2] text-[#005F56] hover:bg-[#E5EBE8] dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#7DD6C9] dark:hover:bg-[#262B2A]'
                   }`}
                 >
                   <Calculator className="h-4 w-4 shrink-0" />
-                  <span className="hidden sm:inline">{isNe ? 'क्याल्कुलेटर' : 'Calculator'}</span>
+                  <span className="hidden xl:inline">{isNe ? 'क्याल्कुलेटर' : 'Calculator'}</span>
                 </button>
 
                 {/* Language Switcher (Desktop row: Nepali / English / Urdu) */}
-                <div className="hidden md:flex items-center gap-0.5 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+                <div className="hidden md:flex items-center gap-0.5 rounded-xl bg-[#EBEFED] p-1 dark:bg-[#1C2120]">
                   <button
                     type="button"
                     onClick={() => setPreferredLanguage('ne')}
                     className={`h-8 rounded-lg px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                       preferredLanguage === 'ne'
-                        ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-white'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                        ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#262B2A] dark:text-[#7DD6C9]'
+                        : 'text-[#3E4947] hover:text-[#171D1C] dark:text-[#BDC9C6]'
                     }`}
                   >
                     नेपाली
@@ -963,8 +1009,8 @@ function WorkspaceShell() {
                     onClick={() => setPreferredLanguage('en')}
                     className={`h-8 rounded-lg px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                       preferredLanguage === 'en'
-                        ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-white'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                        ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#262B2A] dark:text-[#7DD6C9]'
+                        : 'text-[#3E4947] hover:text-[#171D1C] dark:text-[#BDC9C6]'
                     }`}
                   >
                     EN
@@ -974,8 +1020,8 @@ function WorkspaceShell() {
                     onClick={() => setPreferredLanguage('ur')}
                     className={`h-8 rounded-lg px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                       preferredLanguage === 'ur'
-                        ? 'bg-white text-emerald-700 shadow-xs dark:bg-slate-700 dark:text-emerald-300'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                        ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#262B2A] dark:text-[#7DD6C9]'
+                        : 'text-[#3E4947] hover:text-[#171D1C] dark:text-[#BDC9C6]'
                     }`}
                   >
                     اردو
@@ -986,15 +1032,15 @@ function WorkspaceShell() {
                 <VoiceControlBar variant="compact" />
 
                 {/* Desktop Mode Switcher: PARENT CONTROL MODE vs CHILD LEARNING MODE */}
-                <div className="hidden md:flex items-center gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+                <div className="hidden md:flex items-center gap-1 rounded-xl bg-[#EBEFED] p-1 dark:bg-[#1C2120]">
                   <button
                     type="button"
                     onClick={handleTopParentClick}
                     title={effectiveRole === 'parent' ? 'Parent Control Mode Active' : 'Unlock Parent Control Mode'}
                     className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       effectiveRole === 'parent'
-                        ? 'bg-blue-700 text-white shadow-xs'
-                        : 'text-slate-700 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                        ? 'bg-[#844229] text-white shadow-xs dark:bg-[#FFB59C] dark:text-[#4D1F0D]'
+                        : 'text-[#3E4947] hover:text-[#171D1C] dark:text-[#BDC9C6] dark:hover:text-white'
                     }`}
                   >
                     {effectiveRole === 'parent' ? (
@@ -1026,8 +1072,8 @@ function WorkspaceShell() {
                     }
                     className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       effectiveRole === 'student'
-                        ? 'bg-sky-600 text-white shadow-xs'
-                        : 'text-slate-700 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                        ? 'bg-[#005F56] text-white shadow-xs dark:bg-[#7DD6C9] dark:text-[#003732]'
+                        : 'text-[#3E4947] hover:text-[#171D1C] dark:text-[#BDC9C6] dark:hover:text-white'
                     }`}
                   >
                     <UserCheck className="h-3.5 w-3.5" />
@@ -1060,7 +1106,7 @@ function WorkspaceShell() {
                   className={`hidden sm:inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition-colors ${
                     eyeProtection
                       ? 'border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200'
-                      : 'border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+                      : 'border-[#BDC9C6] text-[#3E4947] hover:bg-[#EBEFED] dark:border-[#3E4947] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A]'
                   }`}
                 >
                   {eyeProtection ? <Eye className="h-4 w-4 text-amber-600 dark:text-amber-300" /> : <EyeOff className="h-4 w-4" />}
@@ -1087,12 +1133,12 @@ function WorkspaceShell() {
                           : 'Dark Mode — Click for System Auto'
                   }
                   aria-label="Switch theme mode: System Auto, Light, or Dark"
-                  className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-[#BDC9C6]/80 px-2.5 text-xs font-semibold text-[#171D1C] hover:bg-[#EBEFED] dark:border-[#3E4947] dark:text-[#F0F5F3] dark:hover:bg-[#262B2A]"
                 >
                   {themeMode === 'system' ? (
-                    <Monitor className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                    <Monitor className="h-4 w-4 text-[#005F56] dark:text-[#7DD6C9]" />
                   ) : themeMode === 'dark' ? (
-                    <Moon className="h-4 w-4 text-indigo-400" />
+                    <Moon className="h-4 w-4 text-[#7DD6C9]" />
                   ) : (
                     <Sun className="h-4 w-4 text-amber-500" />
                   )}
@@ -1117,7 +1163,7 @@ function WorkspaceShell() {
                   onClick={() => void toggleFullscreen()}
                   title={isFullscreen ? 'Exit Full Screen (F11)' : 'Full Screen Mode (F11)'}
                   aria-label="Toggle Full Screen"
-                  className="hidden lg:inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-blue-700 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="hidden lg:inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#BDC9C6]/80 text-[#3E4947] hover:bg-[#EBEFED] hover:text-[#005F56] dark:border-[#3E4947] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A] dark:hover:text-[#7DD6C9]"
                 >
                   {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
                 </button>
@@ -1125,16 +1171,16 @@ function WorkspaceShell() {
             </div>
 
             {/* Mobile Utility Row (< md): Language + Kids Eye Care + Parent/Child switcher aligned cleanly without overflow */}
-            <div className="flex md:hidden items-center justify-between gap-1.5 border-t border-sky-100 bg-sky-50/50 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-900/90">
+            <div className="flex md:hidden items-center justify-between gap-1.5 border-t border-[#BDC9C6]/50 bg-[#F0F4F2]/85 px-2.5 py-1.5 dark:border-[#3E4947]/70 dark:bg-[#161B1A]/90">
               <div className="flex items-center gap-1.5">
-                <div className="flex items-center gap-0.5 rounded-lg bg-slate-200/70 p-0.5 dark:bg-slate-800">
+                <div className="flex items-center gap-0.5 rounded-lg bg-[#E5EBE8] p-0.5 dark:bg-[#1C2120]">
                   <button
                     type="button"
                     onClick={() => setPreferredLanguage('ne')}
                     className={`h-7 rounded-md px-2 text-[11px] font-semibold transition-colors ${
                       preferredLanguage === 'ne'
-                        ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-white'
-                        : 'text-slate-600 dark:text-slate-300'
+                        ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#262B2A] dark:text-[#7DD6C9]'
+                        : 'text-[#3E4947] dark:text-[#BDC9C6]'
                     }`}
                   >
                     नेपाली
@@ -1144,8 +1190,8 @@ function WorkspaceShell() {
                     onClick={() => setPreferredLanguage('en')}
                     className={`h-7 rounded-md px-2 text-[11px] font-semibold transition-colors ${
                       preferredLanguage === 'en'
-                        ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-white'
-                        : 'text-slate-600 dark:text-slate-300'
+                        ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#262B2A] dark:text-[#7DD6C9]'
+                        : 'text-[#3E4947] dark:text-[#BDC9C6]'
                     }`}
                   >
                     EN
@@ -1155,8 +1201,8 @@ function WorkspaceShell() {
                     onClick={() => setPreferredLanguage('ur')}
                     className={`h-7 rounded-md px-2 text-[11px] font-semibold transition-colors ${
                       preferredLanguage === 'ur'
-                        ? 'bg-white text-emerald-700 shadow-xs dark:bg-slate-700 dark:text-emerald-300'
-                        : 'text-slate-600 dark:text-slate-300'
+                        ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#262B2A] dark:text-[#7DD6C9]'
+                        : 'text-[#3E4947] dark:text-[#BDC9C6]'
                     }`}
                   >
                     اردو
@@ -1170,7 +1216,7 @@ function WorkspaceShell() {
                   className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition-colors ${
                     eyeProtection
                       ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200'
-                      : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      : 'border-[#BDC9C6] bg-white text-[#3E4947] dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#BDC9C6]'
                   }`}
                 >
                   {eyeProtection ? <Eye className="h-3 w-3 text-amber-600 dark:text-amber-300" /> : <EyeOff className="h-3 w-3" />}
@@ -1178,14 +1224,14 @@ function WorkspaceShell() {
                 </button>
               </div>
 
-              <div className="flex items-center gap-0.5 rounded-lg bg-slate-200/70 p-0.5 dark:bg-slate-800">
+              <div className="flex items-center gap-0.5 rounded-lg bg-[#E5EBE8] p-0.5 dark:bg-[#1C2120]">
                 <button
                   type="button"
                   onClick={handleTopParentClick}
                   className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-semibold transition-colors ${
                     effectiveRole === 'parent'
-                      ? 'bg-blue-700 text-white shadow-xs'
-                      : 'text-slate-700 dark:text-slate-300'
+                      ? 'bg-[#844229] text-white shadow-xs dark:bg-[#FFB59C] dark:text-[#4D1F0D]'
+                      : 'text-[#3E4947] dark:text-[#BDC9C6]'
                   }`}
                 >
                   {effectiveRole === 'parent' ? (
@@ -1200,8 +1246,8 @@ function WorkspaceShell() {
                   onClick={handleTopStudentClick}
                   className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-semibold transition-colors ${
                     effectiveRole === 'student'
-                      ? 'bg-sky-600 text-white shadow-xs'
-                      : 'text-slate-700 dark:text-slate-300'
+                      ? 'bg-[#005F56] text-white shadow-xs dark:bg-[#7DD6C9] dark:text-[#003732]'
+                      : 'text-[#3E4947] dark:text-[#BDC9C6]'
                   }`}
                 >
                   <UserCheck className="h-3 w-3" />
@@ -1217,9 +1263,9 @@ function WorkspaceShell() {
           <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-3 py-4 pb-24 sm:px-6 sm:py-5 lg:pb-6">
             <Suspense
               fallback={
-                <div className="flex min-h-[260px] flex-col items-center justify-center rounded-2xl border border-sky-200/70 bg-white/80 p-8 text-center dark:border-slate-800 dark:bg-slate-900/70">
-                  <div className="h-8 w-8 animate-spin rounded-full border-3 border-blue-600 border-t-transparent" />
-                  <p className="mt-3 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                <div className="mss-glass-card flex min-h-[260px] flex-col items-center justify-center rounded-2xl p-8 text-center">
+                  <div className="h-8 w-8 animate-spin rounded-full border-3 border-[#005F56] border-t-transparent dark:border-[#7DD6C9]" />
+                  <p className="mt-3 text-xs font-semibold text-[#45645F] dark:text-[#ABCDC7]">
                     लोड हुँदैछ... (Loading workspace...)
                   </p>
                 </div>
@@ -1239,10 +1285,16 @@ function WorkspaceShell() {
                     setUrduTab(tab);
                     setActiveView('urdu-qaida');
                   }}
+                  onOpenComputerTab={(tab) => {
+                    setComputerTab(tab);
+                    setActiveView('computer');
+                  }}
                 />
               )}
               {activeView === 'cdc-subject' && <CdcSubjectWorkspace />}
-              {activeView === 'computer' && <ComputerSubjectView />}
+              {activeView === 'science-knowledge' && <ScienceKnowledgeView />}
+              {activeView === 'computer' && <ComputerSubjectView initialTab={computerTab} />}
+              {activeView === 'games' && <GamesArcadeView />}
               {activeView === 'grammar' && <GrammarStudioView />}
               {activeView === 'urdu-qaida' && <UrduQaidaView initialTab={urduTab} />}
               {activeView === 'amma-para' && <AmmaParaView />}
@@ -1325,27 +1377,27 @@ function WorkspaceShell() {
           />
           </div>
 
-          {/* Mobile Bottom Navigation */}
-          <nav className="safe-bottom-nav fixed bottom-0 inset-x-0 z-30 grid w-full grid-cols-5 border-t border-sky-200 bg-white/95 backdrop-blur lg:hidden dark:border-slate-800 dark:bg-slate-900/95">
+          {/* Mobile Bottom Navigation (Stitch 5-Tab Liquid Glass Dock: Home · Books · Quran · Computer · Teacher) */}
+          <nav className="safe-bottom-nav mss-glass-bar fixed bottom-0 inset-x-0 z-30 grid w-full grid-cols-5 border-t border-[#BDC9C6]/70 lg:hidden dark:border-[#3E4947]/70">
             <button
               type="button"
               onClick={() => setActiveView('dashboard')}
               className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] sm:text-[11px] font-semibold ${
                 activeView === 'dashboard'
-                  ? 'text-blue-700 dark:text-blue-400'
-                  : 'text-slate-500 dark:text-slate-400'
+                  ? 'text-[#005F56] dark:text-[#7DD6C9]'
+                  : 'text-[#45645F] dark:text-[#889390]'
               }`}
             >
               <Home className="h-4 w-4 shrink-0" />
-              <span className="max-w-full truncate">{tr('गृह', 'Home', 'ہوم')}</span>
+              <span className="max-w-full truncate">{tr('गृहपृष्ठ', 'Home', 'ہوم')}</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveView('library')}
               className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] sm:text-[11px] font-semibold ${
                 activeView === 'library' || activeView === 'reader'
-                  ? 'text-blue-700 dark:text-blue-400'
-                  : 'text-slate-500 dark:text-slate-400'
+                  ? 'text-[#005F56] dark:text-[#7DD6C9]'
+                  : 'text-[#45645F] dark:text-[#889390]'
               }`}
             >
               <BookOpen className="h-4 w-4 shrink-0" />
@@ -1353,39 +1405,42 @@ function WorkspaceShell() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('grammar')}
+              onClick={() => setActiveView('quran-nepali')}
               className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] sm:text-[11px] font-semibold ${
-                activeView === 'grammar'
-                  ? 'text-indigo-600 dark:text-indigo-400'
-                  : 'text-slate-500 dark:text-slate-400'
+                activeView === 'quran-nepali' || activeView === 'islamic-education' || activeView === 'amma-para'
+                  ? 'text-[#005F56] dark:text-[#7DD6C9]'
+                  : 'text-[#45645F] dark:text-[#889390]'
               }`}
             >
-              <BookText className="h-4 w-4 shrink-0" />
-              <span className="max-w-full truncate">{tr('ग्रामर', 'Grammar', 'گرامر')}</span>
+              <Sparkles className="h-4 w-4 shrink-0" />
+              <span className="max-w-full truncate">{tr('कुरआन', 'Quran', 'قرآن')}</span>
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('exams')}
+              onClick={() => {
+                setComputerTab(undefined);
+                setActiveView('computer');
+              }}
               className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] sm:text-[11px] font-semibold ${
-                activeView === 'exams'
-                  ? 'text-amber-600 dark:text-amber-400'
-                  : 'text-slate-500 dark:text-slate-400'
+                activeView === 'computer' || activeView === 'science-knowledge'
+                  ? 'text-[#005F56] dark:text-[#7DD6C9]'
+                  : 'text-[#45645F] dark:text-[#889390]'
               }`}
             >
-              <Trophy className="h-4 w-4 shrink-0" />
-              <span className="max-w-full truncate">{tr('क्विज', 'Quiz', 'کوئز')}</span>
+              <Monitor className="h-4 w-4 shrink-0" />
+              <span className="max-w-full truncate">{tr('कोडिङ', 'Coding', 'کوڈنگ')}</span>
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('ai-teacher')}
+              onClick={() => setActiveView('games')}
               className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] sm:text-[11px] font-semibold ${
-                activeView === 'ai-teacher'
-                  ? 'text-blue-700 dark:text-blue-400'
-                  : 'text-slate-500 dark:text-slate-400'
+                activeView === 'games'
+                  ? 'text-[#005F56] dark:text-[#7DD6C9]'
+                  : 'text-[#45645F] dark:text-[#889390]'
               }`}
             >
-              <MessageSquareText className="h-4 w-4 shrink-0" />
-              <span className="max-w-full truncate">{tr('शिक्षक', 'Teacher', 'استاد')}</span>
+              <Gamepad2 className="h-4 w-4 shrink-0" />
+              <span className="max-w-full truncate">{tr('खेलकूद', 'Games', 'کھیل')}</span>
             </button>
           </nav>
         </div>

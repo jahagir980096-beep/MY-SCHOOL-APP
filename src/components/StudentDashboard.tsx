@@ -6,18 +6,24 @@ import {
   BookText,
   Calculator,
   Calendar,
+  CheckCircle2,
   ClipboardCheck,
+  Code2,
   Download,
+  Flame,
+  FlaskConical,
+  Gamepad2,
+  Keyboard,
   MessageSquareText,
   Monitor,
   Play,
+  Sparkles,
   Square,
   Trophy,
   Volume2,
 } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import {
-  canStudentAccessClassroom,
   normalizeClassLabelForUi,
   resolveItemClassroomId,
 } from '../lib/classroomLogic';
@@ -38,16 +44,24 @@ import {
   subscribeComputerProgress,
   type ComputerProgressState,
 } from '../lib/computerProgressStore';
+import type { ComputerWorkspaceTab } from './ComputerSubjectView';
 import type { UrduQaidaTab } from './UrduQaidaView';
 import type { Book, StudyLanguage } from '../types';
 
 interface StudentDashboardProps {
   onSelectSubject?: (subjectId: string) => void;
   onOpenUrduSection?: (tab: UrduQaidaTab) => void;
+  onOpenComputerTab?: (tab: ComputerWorkspaceTab) => void;
 }
 
-export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSection }) => {
+export const StudentDashboard: React.FC<StudentDashboardProps> = ({
+  onOpenUrduSection,
+  onOpenComputerTab,
+}) => {
   const {
+    user,
+    firebaseUser,
+    cloudProfile,
     profile,
     effectiveRole,
     classrooms,
@@ -57,6 +71,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
     books,
     readingProgress,
     assignments,
+    examAttempts,
     cdcState,
     openBookReader,
     setActiveView,
@@ -64,7 +79,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
   } = useSchool();
 
   const isNe = preferredLanguage === 'ne';
+  const isUr = preferredLanguage === 'ur';
+  const tr = (ne: string, en: string, ur: string) => (isUr ? ur : isNe ? ne : en);
   const isParentView = effectiveRole === 'parent';
+
   const [computerProgress, setComputerProgress] = useState<ComputerProgressState>(() =>
     loadComputerProgress()
   );
@@ -90,19 +108,20 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
   }, [preferredLanguage]);
 
   const nepalDate = useMemo(() => getNepalDateSnapshot(), []);
-  const displayName = activeStudent?.name || profile?.displayName || (isNe ? 'नानी / बाबु' : 'Student');
+  const displayName = isParentView
+    ? firebaseUser?.displayName || user?.displayName || profile?.displayName || (isNe ? 'अभिभावक' : 'Parent')
+    : activeStudent?.name ||
+      user?.displayName ||
+      profile?.displayName ||
+      (isNe ? 'अभिभावक' : 'Parent');
   const effectiveGrade = activeClassroom?.gradeNumber || cdcState.nepalSettings.gradeLevel || 1;
   const gradeLabel = normalizeClassLabelForUi(activeClassroom?.name, effectiveGrade);
 
-  // Classrooms user can switch between right from Home
   const visibleClassrooms = useMemo(() => {
-    const list = isParentView
-      ? classrooms
-      : classrooms.filter((c) => canStudentAccessClassroom(c));
-    return [...list].sort((a, b) => a.gradeNumber - b.gradeNumber);
+    if (!isParentView) return [];
+    return [...classrooms].sort((a, b) => a.gradeNumber - b.gradeNumber);
   }, [classrooms, isParentView]);
 
-  // ONLY real loaded/downloaded PDF textbooks for the active class (zero dummy books!)
   const activeClassBooks = useMemo(() => {
     const realBooks = books.filter(
       (b) => b.status !== 'archived' && !b.id.startsWith('book_starter_')
@@ -124,7 +143,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
     return [...scoped].sort((a, b) => priorityScore(a) - priorityScore(b));
   }, [books, activeClassroom]);
 
-  // Pick the most recently read book (or first book) for the 1-tap Continue Studying CTA
   const primaryBook = useMemo(() => {
     if (activeClassBooks.length === 0) return null;
     const withProgress = activeClassBooks
@@ -136,10 +154,22 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
     return withProgress[0];
   }, [activeClassBooks, readingProgress]);
 
+  const primaryPct = useMemo(() => {
+    if (!primaryBook || primaryBook.book.totalPages <= 0) return 0;
+    const last = primaryBook.prog?.lastPage || 1;
+    return Math.min(100, Math.round((last / primaryBook.book.totalPages) * 100));
+  }, [primaryBook]);
+
   const pendingHomeworkCount = useMemo(
     () => assignments.filter((a) => a.status === 'assigned').length,
     [assignments]
   );
+
+  const avgQuizScore = useMemo(() => {
+    if (examAttempts.length === 0) return 0;
+    const sum = examAttempts.reduce((acc, a) => acc + (a.percentage || 0), 0);
+    return Math.round(sum / examAttempts.length);
+  }, [examAttempts]);
 
   const activeTable = useMemo(
     () => MATH_TABLES_2_TO_20.find((t) => t.base === selectedTableBase) || MATH_TABLES_2_TO_20[0],
@@ -174,185 +204,378 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
   };
 
   return (
-    <div className="space-y-6 w-full min-w-0">
+    <div className="space-y-6 w-full min-w-0 animate-fade-slide">
       {/* ===================================================================== */}
-      {/* 1. CLEAN, SIMPLE GREETING HEADER                                      */}
+      {/* 1. STITCH LIQUID GLASS GREETING + HERO RESUME SPLIT                   */}
       {/* ===================================================================== */}
-      <section className="rounded-3xl border border-sky-200 bg-white p-5 sm:p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <BrandLogo size="lg" framed />
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-blue-700 dark:text-blue-400">
-                {isNe ? `नमस्ते ${displayName}! · ${gradeLabel}` : `Namaste ${displayName}! · ${gradeLabel}`}
+      <section className="grid gap-4 lg:grid-cols-12 items-stretch">
+        {/* Left Greeting + Date + Streak + Class Selector */}
+        <div className="mss-glass-card flex flex-col justify-between rounded-3xl p-5 sm:p-6 lg:col-span-7">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              {isParentView && firebaseUser?.photoURL ? (
+                <img
+                  src={firebaseUser.photoURL}
+                  alt={displayName}
+                  referrerPolicy="no-referrer"
+                  className="h-14 w-14 shrink-0 rounded-2xl object-cover ring-2 ring-[#005F56]/25 dark:ring-[#7DD6C9]/30"
+                />
+              ) : (
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-[#005F56] font-display text-2xl font-bold text-white shadow-xs dark:bg-[#7DD6C9] dark:text-[#003732]">
+                  {displayName.trim().charAt(0).toUpperCase() || <BrandLogo size="md" />}
+                </div>
+              )}
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[#005F56] dark:text-[#7DD6C9]">
+                  {tr('माई स्मार्ट स्कुल नेपाल', 'My Smart School Nepal', 'مائی سمارٹ اسکول نیپال')} · {gradeLabel}
+                </p>
+                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#181C1B] dark:text-white truncate">
+                  {tr(`नमस्ते, ${displayName}`, `Namaste, ${displayName}`, `السلام علیکم، ${displayName}`)}
+                </h1>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                  <span className="inline-flex items-center gap-1 font-mono-num">
+                    <Calendar className="h-3.5 w-3.5 text-[#005F56] dark:text-[#7DD6C9]" />
+                    {nepalDate.bsFormattedNe}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono-num">{nepalDate.adFormatted}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#844229] dark:text-[#FFB59C]">
+                    <Flame className="h-3.5 w-3.5" />
+                    <span className="font-mono-num">{cloudProfile?.streakDays || 1}</span>{' '}
+                    {tr('दिन स्ट्रिक', 'day streak', 'دن تسلسل')}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 3 Clean Numeric Metrics (Tabular Nums) */}
+          <div className="mt-5 grid grid-cols-3 gap-3 border-t border-[#BDC9C6]/50 pt-4 dark:border-[#3E4947]">
+            <div>
+              <p className="text-[11px] font-medium text-[#3E4947] dark:text-[#BDC9C6]">
+                {tr('लोड किताबहरू', 'Loaded Books', 'کتابیں')}
               </p>
-              <h1 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white truncate">
-                {isNe ? 'आज कुन किताब पढ्ने?' : 'Which textbook shall we read today?'}
-              </h1>
-              <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400">
-                <span className="inline-flex items-center gap-1">
-                  <Calendar className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                  {nepalDate.bsFormattedNe}
-                </span>
-                <span>·</span>
-                <span>{nepalDate.adFormatted}</span>
+              <p className="font-mono-num text-xl sm:text-2xl font-bold text-[#181C1B] dark:text-white">
+                {activeClassBooks.length}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-medium text-[#3E4947] dark:text-[#BDC9C6]">
+                {tr('क्विज औसत', 'Quiz Avg', 'کوئز اوسط')}
+              </p>
+              <p className="font-mono-num text-xl sm:text-2xl font-bold text-[#005F56] dark:text-[#7DD6C9]">
+                {avgQuizScore > 0 ? `${avgQuizScore}%` : '—'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-medium text-[#3E4947] dark:text-[#BDC9C6]">
+                {tr('अर्जित तारा', 'Stars', 'ستارے')}
+              </p>
+              <p className="font-mono-num text-xl sm:text-2xl font-bold text-[#844229] dark:text-[#FFB59C]">
+                {cdcState.stars || 0}
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* 1-Tap Class Switcher */}
+          {visibleClassrooms.length > 1 && (
+            <div className="mt-4 flex items-center gap-1.5 overflow-x-auto border-t border-[#BDC9C6]/50 pt-3 dark:border-[#3E4947]">
+              <span className="text-[11px] font-semibold text-[#3E4947] shrink-0 mr-1 dark:text-[#BDC9C6]">
+                {tr('कक्षा:', 'Class:', 'کلاس:')}
+              </span>
+              {visibleClassrooms.map((cls) => {
+                const active = activeClassroom?.id === cls.id;
+                return (
+                  <button
+                    key={cls.id}
+                    type="button"
+                    onClick={() => setActiveClassroom(cls.id)}
+                    className={`min-h-[34px] rounded-xl px-3 py-1 text-xs font-semibold transition whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                        : 'bg-[#EBEFED] text-[#3E4947] hover:bg-[#DFE3E1] dark:bg-[#262B2A] dark:text-[#BDC9C6]'
+                    }`}
+                  >
+                    {normalizeClassLabelForUi(cls.name, cls.gradeNumber)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Right Primary Continue Studying Emerald Hero Card */}
+        <div className="mss-emerald-hero flex flex-col justify-between rounded-3xl p-5 sm:p-6 text-white shadow-sm lg:col-span-5">
+          <div>
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-[#ACFFF2]">
+              <span>{tr('पढाइ जारी राख्नुहोस्', 'Continue Studying', 'مطالعہ جاری رکھیں')}</span>
+              {primaryBook && <span className="font-mono-num font-bold">{primaryPct}%</span>}
+            </div>
+
+            {primaryBook ? (
+              <>
+                <h2 className="mt-2 font-display text-2xl font-bold leading-snug text-white line-clamp-2">
+                  {primaryBook.book.title}
+                </h2>
+                <p className="mt-1 text-xs text-[#C7EAE3]">
+                  {primaryBook.book.subjectName} · {gradeLabel} ·{' '}
+                  {isNe
+                    ? `पेज ${toNepaliDigits(primaryBook.prog?.lastPage || 1)} / ${toNepaliDigits(primaryBook.book.totalPages)}`
+                    : `Page ${primaryBook.prog?.lastPage || 1} / ${primaryBook.book.totalPages}`}
+                </p>
+
+                <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-white/20">
+                  <div
+                    className="h-full rounded-full bg-[#ACFFF2] transition-all"
+                    style={{ width: `${Math.max(primaryPct, 8)}%` }}
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <h2 className="mt-2 font-display text-2xl font-bold text-white">
+                  {tr('कक्षा १–१० पाठ्यपुस्तक खोल्नुहोस्', 'Explore Grades 1–10 Textbooks', 'کلاس ۱ تا ۱۰ کتابیں کھولیں')}
+                </h2>
+                <p className="mt-1 text-xs text-[#C7EAE3]">
+                  {tr(
+                    'नेपाल CDC किताब, कुरआन शरीफ, विज्ञान ल्याब र कम्प्युटर एकेडेमी सबै एकै ठाउँमा।',
+                    'Access Nepal CDC PDFs, Holy Quran, Science Lab, and Computer Academy in one workspace.',
+                    'نیپال سی ڈی سی کتابیں، قرآن، سائنس لیب اور کمپیوٹر اکیڈمی۔'
+                  )}
+                </p>
+              </>
+            )}
+          </div>
+
+          <div className="mt-5 flex flex-wrap items-center gap-2.5">
             {primaryBook ? (
               <button
                 type="button"
                 onClick={() =>
                   openBookReader(primaryBook.book.id, primaryBook.prog?.lastPage || 1)
                 }
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-blue-700 px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-xs hover:bg-blue-800 transition-colors"
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl bg-white px-4 py-2.5 text-sm font-bold text-[#005F56] shadow-xs transition hover:bg-[#F1F4F2]"
               >
                 <Play className="h-4 w-4 fill-current shrink-0" />
-                <span className="truncate max-w-[220px]">
-                  {isNe
-                    ? `पढ्न सुरु: ${primaryBook.book.subjectName}`
-                    : `Read: ${primaryBook.book.subjectName}`}
-                </span>
+                <span>{tr('पाठ खोल्नुहोस्', 'Resume Lesson', 'سبق کھولیں')}</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => setActiveView('library')}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-blue-700 px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-xs hover:bg-blue-800 transition-colors"
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl bg-white px-4 py-2.5 text-sm font-bold text-[#005F56] shadow-xs transition hover:bg-[#F1F4F2]"
               >
-                <Download className="h-4 w-4 shrink-0" />
-                <span>{isNe ? 'PDF किताब लोड गर्नुहोस्' : 'Load PDF Textbooks'}</span>
+                <BookOpen className="h-4 w-4 shrink-0" />
+                <span>{tr('किताब पुस्तकालय खोल्नुहोस्', 'Open Library', 'کتب خانہ کھولیں')}</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setActiveView('ai-teacher')}
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-white/25 bg-white/10 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white transition hover:bg-white/20 whitespace-nowrap"
+            >
+              <MessageSquareText className="h-4 w-4 shrink-0" />
+              <span>{tr('डिजिटल शिक्षक', 'Digital Teacher', 'ڈیجیٹل استاد')}</span>
+            </button>
           </div>
         </div>
-
-        {/* Simple 1-tap Class Switcher if multiple classes exist */}
-        {visibleClassrooms.length > 1 && (
-          <div className="mt-4 flex items-center gap-1.5 overflow-x-auto border-t border-slate-100 pt-3 dark:border-slate-800">
-            <span className="text-[11px] font-bold text-slate-500 shrink-0 mr-1 dark:text-slate-400">
-              {isNe ? 'कक्षा:' : 'Class:'}
-            </span>
-            {visibleClassrooms.map((cls) => {
-              const active = activeClassroom?.id === cls.id;
-              return (
-                <button
-                  key={cls.id}
-                  type="button"
-                  onClick={() => setActiveClassroom(cls.id)}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-blue-700 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
-                  }`}
-                >
-                  {normalizeClassLabelForUi(cls.name, cls.gradeNumber)}
-                </button>
-              );
-            })}
-          </div>
-        )}
       </section>
 
       {/* ===================================================================== */}
-      {/* 1B. TWO INDEPENDENT EDUCATION MODULES + DIRECT OFFLINE DOWNLOAD HUB   */}
+      {/* 2. SIX CORE LEARNING ACADEMIES (TEXTBOOKS, 30-PARA QURAN, GAMES, CODING, SCIENCE, ISLAMIC) */}
       {/* ===================================================================== */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <button
-          type="button"
-          onClick={() => setActiveView('library')}
-          className="text-left rounded-2xl border border-sky-200 dark:border-sky-800 bg-gradient-to-br from-sky-50 to-blue-50 dark:from-sky-950/50 dark:to-slate-900 p-4 hover:shadow-md transition"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="px-2 py-0.5 rounded-md bg-sky-600 text-white text-[10px] font-extrabold uppercase">
-              Module A
-            </span>
-            <BookOpen className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-          </div>
-          <h2 className="font-display text-base font-extrabold text-slate-900 dark:text-white mt-2">
-            SCHOOL EDUCATION
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-xl font-bold text-[#181C1B] dark:text-white">
+            {tr('सिकाइ र खेलकूदका मुख्य केन्द्रहरू', 'Core Learning & Games Academies', 'تعلیم اور کھیل کے بنیادی شعبے')}
           </h2>
-          <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-            {isNe
-              ? 'नेपाल CDC कक्षा १–१० किताब, PDF रिडर, अभ्यास, परीक्षा र प्रगति (पूर्ण रूपमा सुरक्षित)'
-              : 'Nepal CDC Class 1–10 textbooks, chapters, PDF reader, exercises, exams & progress'}
-          </p>
-        </button>
+          <span className="text-xs font-medium text-[#3E4947] dark:text-[#BDC9C6]">
+            {tr('कक्षा १–१० · १००% अफलाइन तैयार', 'Grades 1–10 · Offline Ready', 'کلاس ۱–۱۰ · آف لائن تیار')}
+          </span>
+        </div>
 
-        <button
-          type="button"
-          onClick={() => setActiveView('islamic-education')}
-          className="text-left rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-950/50 dark:to-slate-900 p-4 hover:shadow-md transition"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold uppercase">
-              Module B · Independent
-            </span>
-            <BookMarked className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-          </div>
-          <h2 className="font-display text-base font-extrabold text-slate-900 dark:text-white mt-2 flex items-center justify-between gap-2">
-            <span>ISLAMIC EDUCATION</span>
-            <span
-              dir="rtl"
-              className="text-sm font-bold text-emerald-700 dark:text-emerald-300"
-              style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}
-            >
-              تعلیمِ اسلام
-            </span>
-          </h2>
-          <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-            {isNe
-              ? 'इस्लामिक कक्षा १–१० · १८ विषय (कुरआन, अम्मा पारा, नूरानी कायदा, उर्दू/अरबी RTL, स्वतन्त्र प्रगति)'
-              : 'Islamic Class 1–10 · 18 categories (Quran, Amma Para, Noorani Qaida, Arabic/Urdu RTL)'}
-          </p>
-        </button>
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+          {/* Pillar 1: School Textbooks */}
+          <button
+            type="button"
+            onClick={() => setActiveView('library')}
+            className="mss-glass-card group flex flex-col justify-between rounded-2xl p-5 text-left transition hover:-translate-y-0.5 hover:border-[#005F56] dark:hover:border-[#7DD6C9]"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#C7EAE3] text-[#005F56] dark:bg-[#2F4F4A] dark:text-[#7DD6C9]">
+                <BookOpen className="h-5 w-5" />
+              </div>
+              <ArrowRight className="h-4 w-4 text-[#6E7977] transition group-hover:translate-x-0.5 group-hover:text-[#005F56] dark:group-hover:text-[#7DD6C9]" />
+            </div>
+            <div className="mt-4">
+              <h3 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+                {tr('स्कुल किताब', 'School Textbooks', 'اسکول کتابیں')}
+              </h3>
+              <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                {tr('कक्षा १–१० नेपाल CDC PDF रिडर', 'Nepal CDC Grades 1–10 PDF Reader', 'نیپال سی ڈی سی کلاس ۱–۱۰')}
+              </p>
+            </div>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveView('download-center')}
-          className="text-left rounded-2xl border border-amber-200 dark:border-amber-800 bg-gradient-to-br from-amber-50 to-orange-50 dark:from-amber-950/40 dark:to-slate-900 p-4 hover:shadow-md transition"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-extrabold uppercase">
-              Online + 100% Offline
-            </span>
-            <Download className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-          </div>
-          <h2 className="font-display text-base font-extrabold text-slate-900 dark:text-white mt-2">
-            DOWNLOAD EVERYTHING
-          </h2>
-          <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-            {isNe
-              ? 'School र Islamic सबै किताब सिधै एपभित्र डाउनलोड, Pause/Resume, Storage र Updates'
-              : 'Direct in-app downloads for School & Islamic books · Resumable Queue, Storage & Updates'}
-          </p>
-        </button>
+          {/* Pillar 2: 30-Para Holy Quran Mushaf */}
+          <button
+            type="button"
+            onClick={() => setActiveView('quran-nepali')}
+            className="mss-glass-card group flex flex-col justify-between rounded-2xl border-emerald-500/35 p-5 text-left transition hover:-translate-y-0.5 hover:border-emerald-600 dark:border-emerald-700/50 dark:hover:border-emerald-400"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-[#064E3B] to-[#047857] text-[#FDE68A] font-bold text-sm shadow-xs">
+                قرآن
+              </div>
+              <span
+                dir="rtl"
+                className="text-sm font-bold text-[#005F56] dark:text-[#7DD6C9]"
+                style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}
+              >
+                ۳۰ پارے · ۱۱۴ سورتیں
+              </span>
+            </div>
+            <div className="mt-4">
+              <h3 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+                {tr('पवित्र कुरआन (३० पारा)', 'Holy Quran (30 Paras)', 'قرآن مجید (۳۰ پارے)')}
+              </h3>
+              <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                {tr('पारा अनुसार सजावट · नेपाली र उर्दू अनुवाद', 'Para-by-Para Mushaf · Nepali & Urdu', 'پارہ وار قرآن · نیپالی اور اردو ترجمہ')}
+              </p>
+            </div>
+          </button>
+
+          {/* Pillar 3: Kids Games & Sports Arena */}
+          <button
+            type="button"
+            onClick={() => setActiveView('games')}
+            className="mss-glass-card group flex flex-col justify-between rounded-2xl border-amber-500/35 p-5 text-left transition hover:-translate-y-0.5 hover:border-amber-600 dark:border-amber-700/50 dark:hover:border-amber-400"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                <Gamepad2 className="h-5 w-5" />
+              </div>
+              <span className="font-mono-num text-xs font-bold text-amber-700 dark:text-amber-300">
+                {tr('५ खेलहरू', '5 Games', '۵ گیمز')}
+              </span>
+            </div>
+            <div className="mt-4">
+              <h3 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+                {tr('खेलकूद एरिना', 'Kids Games & Sports', 'کھیل کود ایرینا')}
+              </h3>
+              <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                {tr('Math Rocket, Typing Meteor, Memory र Sports GK', 'Math Rocket, Typing Sprint, Memory & Sports GK', 'ریاضی راکٹ، ٹائپنگ، میموری اور اسپورٹس')}
+              </p>
+            </div>
+          </button>
+
+          {/* Pillar 4: Computer Coding & Typing Studio */}
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenComputerTab) {
+                onOpenComputerTab('coding');
+              } else {
+                setActiveView('computer');
+              }
+            }}
+            className="mss-glass-card group flex flex-col justify-between rounded-2xl border-indigo-500/30 p-5 text-left transition hover:-translate-y-0.5 hover:border-indigo-600 dark:border-indigo-700/50 dark:hover:border-indigo-400"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
+                <Code2 className="h-5 w-5" />
+              </div>
+              <span className="font-mono-num text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                {activeGradeComputer.completedLessons}/{activeGradeComputer.totalLessons}
+              </span>
+            </div>
+            <div className="mt-4">
+              <h3 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+                {tr('कोडिङ र कम्प्युटर स्टुडियो', 'Coding & Computer Studio', 'کوڈنگ اور کمپیوٹر اسٹوڈیو')}
+              </h3>
+              <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                {tr('Block Turtle, HTML/CSS, Python र Typing Master', 'Block Turtle, HTML/CSS, Python & Typing Master', 'بلاک کوڈنگ، ایچ ٹی ایم ایل، پائتھن اور ٹائپنگ')}
+              </p>
+            </div>
+          </button>
+
+          {/* Pillar 5: Science Knowledge */}
+          <button
+            type="button"
+            onClick={() => setActiveView('science-knowledge')}
+            className="mss-glass-card group flex flex-col justify-between rounded-2xl p-5 text-left transition hover:-translate-y-0.5 hover:border-[#844229] dark:hover:border-[#FFB59C]"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#FFECE6] text-[#844229] dark:bg-[#844229]/30 dark:text-[#FFB59C]">
+                <FlaskConical className="h-5 w-5" />
+              </div>
+              <ArrowRight className="h-4 w-4 text-[#6E7977] transition group-hover:translate-x-0.5 group-hover:text-[#844229] dark:group-hover:text-[#FFB59C]" />
+            </div>
+            <div className="mt-4">
+              <h3 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+                {tr('विज्ञान केन्द्र', 'Science Knowledge', 'سائنس مرکز')}
+              </h3>
+              <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                {tr('कक्षा १–१० · अवधारणा, प्रयोग र क्विज', 'Grades 1–10 · Concepts, Labs & Quiz', 'کلاس ۱–۱۰ · تجربات اور کوئز')}
+              </p>
+            </div>
+          </button>
+
+          {/* Pillar 6: Islamic Education */}
+          <button
+            type="button"
+            onClick={() => setActiveView('islamic-education')}
+            className="mss-glass-card group flex flex-col justify-between rounded-2xl p-5 text-left transition hover:-translate-y-0.5 hover:border-[#005F56] dark:hover:border-[#7DD6C9]"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#EBEFED] text-[#005F56] dark:bg-[#262B2A] dark:text-[#7DD6C9]">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <span
+                dir="rtl"
+                className="text-sm font-bold text-[#005F56] dark:text-[#7DD6C9]"
+                style={{ fontFamily: "'Amiri', 'Noto Naskh Arabic', serif" }}
+              >
+                تعلیمِ اسلام
+              </span>
+            </div>
+            <div className="mt-4">
+              <h3 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+                {tr('इस्लामिक शिक्षा', 'Islamic Education', 'اسلامی تعلیم')}
+              </h3>
+              <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                {tr('कक्षा १–१० · २६ किताब, दुआ र सीरत', 'Grades 1–10 · 26 Books, Duas & Seerat', 'کلاس ۱–۱۰ · ۲۶ کتابیں اور دعائیں')}
+              </p>
+            </div>
+          </button>
+        </div>
       </section>
 
       {/* ===================================================================== */}
-      {/* 2. TOP MAIN SECTION: REAL LOADED PDF TEXTBOOKS FOR THIS CLASS         */}
+      {/* 3. REAL LOADED PDF TEXTBOOKS FOR THIS CLASS                           */}
       {/* ===================================================================== */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">
-              {gradeLabel} · {isNe ? 'तपाईंले लोड गरेका वास्तविक PDF किताबहरू' : 'Your Loaded PDF Textbooks'}
-            </p>
-            <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
-              {isNe ? `${gradeLabel} का किताबहरू` : `${gradeLabel} Textbooks`}
+            <h2 className="font-display text-xl font-bold text-[#181C1B] dark:text-white">
+              {tr(`${gradeLabel} का वास्तविक PDF किताबहरू`, `${gradeLabel} PDF Textbooks`, `${gradeLabel} کی کتابیں`)}
             </h2>
+            <p className="text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+              {tr('तुरुन्तै पढ्न कुनै पनि किताबमा थिच्नुहोस्', 'Tap any textbook to open the offline PDF reader', 'پڑھنے کے لیے کتاب منتخب کریں')}
+            </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setActiveView('library')}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>{isNe ? '+ PDF किताब लोड / थप्नुहोस्' : '+ Download / Add PDF Books'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveView('download-center')}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#BDC9C6] bg-white px-3.5 py-2 text-xs font-semibold text-[#181C1B] hover:bg-[#F1F4F2] dark:border-[#3E4947] dark:bg-[#1C201F] dark:text-[#DFE3E1]"
+            >
+              <Download className="h-3.5 w-3.5 text-[#005F56] dark:text-[#7DD6C9]" />
+              <span>{tr('डाउनलोड केन्द्र', 'Download Hub', 'ڈاؤن لوڈ مرکز')}</span>
+            </button>
+          </div>
         </div>
 
         {activeClassBooks.length > 0 ? (
@@ -368,33 +591,34 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
                   key={book.id}
                   type="button"
                   onClick={() => handleOpenBook(book)}
-                  className="group flex flex-col overflow-hidden rounded-3xl border-2 border-white bg-white text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-blue-500 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-blue-500"
+                  className="mss-glass-card group flex flex-col overflow-hidden rounded-2xl text-left transition hover:-translate-y-0.5 hover:border-[#005F56] dark:hover:border-[#7DD6C9]"
                 >
-                  <div className="relative h-36 w-full overflow-hidden bg-sky-100 dark:bg-slate-800">
+                  <div className="relative h-36 w-full overflow-hidden bg-[#EBEFED] dark:bg-[#262B2A]">
                     <img
                       src={getBookCoverImage(book)}
                       alt={book.title}
+                      referrerPolicy="no-referrer"
                       className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                     />
-                    <span className="absolute top-2.5 left-2.5 rounded-lg bg-slate-900/80 px-2.5 py-1 text-[11px] font-bold text-white backdrop-blur-xs">
-                      {book.subjectName}
-                    </span>
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/35 to-transparent p-3">
+                      <span className="text-xs font-semibold text-white">{book.subjectName}</span>
+                    </div>
                   </div>
 
                   <div className="flex flex-1 flex-col justify-between p-4">
                     <div>
-                      <h3 className="font-display text-base sm:text-lg font-extrabold text-slate-900 dark:text-white line-clamp-2 leading-snug">
+                      <h3 className="font-display text-base font-bold text-[#181C1B] dark:text-white line-clamp-2 leading-snug">
                         {book.title}
                       </h3>
-                      <p className="mt-1 text-xs font-medium text-slate-500 dark:text-slate-400">
+                      <p className="mt-1 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
                         {isNe
-                          ? `${toNepaliDigits(book.totalPages)} पेज · PDF किताब`
-                          : `${book.totalPages} pages · PDF Textbook`}
+                          ? `${toNepaliDigits(book.totalPages)} पेज · अफलाइन PDF`
+                          : `${book.totalPages} pages · Offline PDF`}
                       </p>
                     </div>
 
-                    <div className="mt-4 space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800">
-                      <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    <div className="mt-4 space-y-2 border-t border-[#BDC9C6]/50 pt-3 dark:border-[#3E4947]">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-[#3E4947] dark:text-[#BDC9C6]">
                         <span>
                           {isNe
                             ? `पेज ${toNepaliDigits(lastPage)} / ${toNepaliDigits(book.totalPages)}`
@@ -402,15 +626,11 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
                         </span>
                         <span className="font-mono-num">{pct}%</span>
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EBEFED] dark:bg-[#262B2A]">
                         <div
-                          className="h-full rounded-full bg-blue-600 transition-all"
+                          className="h-full rounded-full bg-[#005F56] dark:bg-[#7DD6C9]"
                           style={{ width: `${Math.max(pct, 6)}%` }}
                         />
-                      </div>
-                      <div className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-700 py-2 text-xs sm:text-sm font-bold text-white transition-colors group-hover:bg-blue-800">
-                        <span>{isNe ? 'किताब खोल्नुहोस्' : 'Open PDF Book'}</span>
-                        <ArrowRight className="h-4 w-4" />
                       </div>
                     </div>
                   </div>
@@ -419,271 +639,117 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
             })}
           </div>
         ) : (
-          <div className="rounded-3xl border-2 border-dashed border-sky-300 bg-white p-7 text-center shadow-xs dark:border-slate-700 dark:bg-slate-900">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
-              <BookOpen className="h-7 w-7" />
-            </div>
-            <h3 className="mt-3 font-display text-lg font-extrabold text-slate-900 dark:text-white">
-              {isNe
-                ? `${gradeLabel} मा अहिलेसम्म PDF किताब लोड गरिएको छैन`
-                : `No PDF Textbooks Loaded in ${gradeLabel} Yet`}
+          <div className="mss-glass-card rounded-3xl border-dashed p-7 text-center">
+            <BookOpen className="mx-auto h-8 w-8 text-[#005F56] dark:text-[#7DD6C9]" />
+            <h3 className="mt-3 font-display text-lg font-bold text-[#181C1B] dark:text-white">
+              {tr(`${gradeLabel} मा PDF किताब लोड गर्नुहोस्`, `Load PDF Textbooks for ${gradeLabel}`, 'پی ڈی ایف کتابیں لوڈ کریں')}
             </h3>
-            <p className="mx-auto mt-1.5 max-w-md text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-              {isNe
-                ? 'यहाँ तपाईंले लोड गरेका वास्तविक PDF किताबहरू (नेपाली, English, गणित, हाम्रो सेरोफेरो) मात्र देखिनेछन्। तलको बटन थिचेर नेपाल सरकारको आधिकारिक PDF किताब १ क्लिकमा लोड गर्नुहोस्।'
-                : 'Only the real PDF textbooks you load (Nepali, English, Math, Science, etc.) will appear right here. Tap below to download official Nepal Government Class 1–10 PDFs or upload your own.'}
+            <p className="mx-auto mt-1 max-w-md text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+              {tr(
+                'नेपाल सरकारको कक्षा १–१० आधिकारिक किताब पुस्तकालयबाट १ क्लिकमा लोड गर्नुहोस्।',
+                'Open the library to download or access official Nepal CDC Grade 1–10 textbooks.',
+                'کتب خانے سے کتابیں کھولیں۔'
+              )}
             </p>
             <button
               type="button"
               onClick={() => setActiveView('library')}
-              className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-blue-700 px-5 py-2.5 text-sm font-bold text-white shadow-xs hover:bg-blue-800 transition-colors"
+              className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#005F56] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#004E47] dark:bg-[#7DD6C9] dark:text-[#003732]"
             >
               <Download className="h-4 w-4" />
-              <span>
-                {isNe ? 'कक्षा १–१० PDF किताब लोड गर्नुहोस्' : 'Download / Load Class 1–10 PDFs'}
-              </span>
+              <span>{tr('किताब पुस्तकालय खोल्नुहोस्', 'Open Book Library', 'کتب خانہ کھولیں')}</span>
             </button>
           </div>
         )}
       </section>
 
       {/* ===================================================================== */}
-      {/* 3. EASY STUDY TOOLS (SIMPLE, CLEAR, NO JARGON)                        */}
+      {/* 4. STUDY TOOLS & PRACTICE DECK (CLEAN GRID)                           */}
       {/* ===================================================================== */}
       <section className="space-y-3">
-        <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
-          {isNe ? 'अध्ययन सुविधाहरू (Easy Study Tools)' : 'Easy Study Tools'}
+        <h2 className="font-display text-xl font-bold text-[#181C1B] dark:text-white">
+          {tr('अध्ययन उपकरण र अभ्यास', 'Study Tools & Practice', 'مطالعہ کے اوزار')}
         </h2>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {/* Computer Subject (Class 1–10) */}
-          <button
-            type="button"
-            onClick={() => setActiveView('computer')}
-            className="col-span-2 flex flex-col justify-between rounded-2xl border-2 border-blue-300 bg-gradient-to-br from-blue-50 via-white to-indigo-50 p-4 text-left shadow-xs transition-all hover:border-blue-500 hover:shadow-md dark:border-blue-800 dark:from-slate-900 dark:via-slate-900 dark:to-indigo-950/60"
-          >
-            <div className="flex w-full items-start justify-between gap-2">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white shadow-xs">
-                <Monitor className="h-5 w-5" />
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          {[
+            {
+              title: tr('टाइपिङ मास्टर', 'Typing Master', 'ٹائپنگ ماسٹر'),
+              sub: tr('WPM गति र किबोर्ड अभ्यास', 'Speed, Accuracy & Drills', 'اسپیڈ اور کی بورڈ مشق'),
+              icon: Keyboard,
+              action: () =>
+                onOpenComputerTab ? onOpenComputerTab('typing') : setActiveView('computer'),
+            },
+            {
+              title: tr('कम्प्युटर पाठ (कक्षा १–१०)', 'Computer Lessons (1–10)', 'کمپیوٹر اسباق (۱–۱۰)'),
+              sub: `${activeGradeComputer.completedLessons}/${activeGradeComputer.totalLessons} ${tr('पाठ पूरा', 'completed', 'مکمل')}`,
+              icon: Monitor,
+              action: () =>
+                onOpenComputerTab ? onOpenComputerTab('lessons') : setActiveView('computer'),
+            },
+            {
+              title: tr('अम्मा पारा (३०औँ पारा)', 'Amma Para (Juz 30)', 'عمّ پارہ (پارہ ۳۰)'),
+              sub: tr('३७ सूरह · अडियो र अर्थ', '37 Surahs · Offline', '۳۷ سورتیں · آف لائن'),
+              icon: BookMarked,
+              action: () => setActiveView('amma-para'),
+            },
+            {
+              title: tr('अलिफ बा र कायदा', 'Alif Ba & Qaida', 'الف با اور نورانی قاعدہ'),
+              sub: tr('नुरानी कायदा · दुआहरू', 'Noorani Qaida · Duas', 'نورانی قاعدہ اور دعائیں'),
+              icon: BookOpen,
+              action: () => handleOpenUrduCard('alif-ba'),
+            },
+            {
+              title: tr('नेपाली र English ग्रामर', 'Nepali & English Grammar', 'نیپالی اور انگلش گرامر'),
+              sub: tr('व्याकरण, Tense र अभ्यास', 'Grammar, Tenses & Quiz', 'گرامر اور مشق'),
+              icon: BookText,
+              action: () => setActiveView('grammar'),
+            },
+            {
+              title: tr('क्विज र गृहकार्य', 'Practice Quiz & Homework', 'کوئز اور ہوم ورک'),
+              sub:
+                pendingHomeworkCount > 0
+                  ? `${pendingHomeworkCount} ${tr('गृहकार्य बाँकी', 'homework pending', 'ہوم ورک باقی')}`
+                  : tr('अध्याय अनुसार प्रश्नोत्तरी', 'Chapter-wise Practice', 'سبق وار کوئز'),
+              icon: pendingHomeworkCount > 0 ? ClipboardCheck : Trophy,
+              action: () => setActiveView(pendingHomeworkCount > 0 ? 'homework' : 'exams'),
+            },
+            {
+              title: tr('शब्दकोश (Dictionary)', 'Offline Dictionary', 'آف لائن لغت'),
+              sub: 'English · नेपाली · اردو',
+              icon: BookMarked,
+              action: () => setActiveView('dictionary'),
+            },
+            {
+              title: tr('गुणा तालिका २–२०', 'Math Tables 2–20', 'پہاڑے ۲ تا ۲۰'),
+              sub: tr('आवाजसहित पहाड़ा', 'Audio Multiplication Tables', 'آڈیو پہاڑے'),
+              icon: Calculator,
+              action: () => setMathTableOpen((v) => !v),
+              active: mathTableOpen,
+            },
+          ].map((tool) => (
+            <button
+              key={tool.title}
+              type="button"
+              onClick={tool.action}
+              className={`mss-glass-card flex flex-col justify-between rounded-2xl p-4 text-left transition hover:-translate-y-0.5 hover:border-[#005F56] dark:hover:border-[#7DD6C9] ${
+                tool.active ? 'ring-2 ring-[#005F56] dark:ring-[#7DD6C9]' : ''
+              }`}
+            >
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#EBEFED] text-[#005F56] dark:bg-[#262B2A] dark:text-[#7DD6C9]">
+                <tool.icon className="h-5 w-5" />
               </div>
-              <span className="rounded-lg bg-blue-100 px-2 py-0.5 text-[11px] font-extrabold text-blue-800 dark:bg-blue-950/70 dark:text-blue-300">
-                {isNe ? 'कक्षा १–१० · Offline' : 'Class 1–10 · Offline'}
-              </span>
-            </div>
-            <div className="mt-3">
-              <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
-                {isNe ? 'कम्प्युटर विषय (Computer Subject)' : 'Computer Subject (Class 1–10)'}
-              </h3>
-              <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                {isNe
-                  ? '१० अध्याय • ५० पाठ • ११ प्रयोगात्मक ल्याब • Typing Master'
-                  : '10 Chapters • 50 Lessons • 11 Practical Labs • Typing Master'}
-              </p>
-              <div className="mt-2 flex flex-wrap gap-2 text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
-                <span>
-                  {isNe
-                    ? `पाठ: ${toNepaliDigits(activeGradeComputer.completedLessons)}/${toNepaliDigits(activeGradeComputer.totalLessons)}`
-                    : `Lessons: ${activeGradeComputer.completedLessons}/${activeGradeComputer.totalLessons}`}
-                </span>
-                <span>·</span>
-                <span>
-                  {isNe
-                    ? `ल्याब: ${toNepaliDigits(computerSummary.completedLabsCount)}/११`
-                    : `Labs: ${computerSummary.completedLabsCount}/11`}
-                </span>
-                {computerSummary.bestWpm > 0 && (
-                  <>
-                    <span>·</span>
-                    <span>{computerSummary.bestWpm} WPM</span>
-                  </>
-                )}
+              <div className="mt-3">
+                <h3 className="font-display text-sm sm:text-base font-bold text-[#181C1B] dark:text-white">
+                  {tool.title}
+                </h3>
+                <p className="mt-0.5 text-[11px] text-[#3E4947] dark:text-[#BDC9C6]">{tool.sub}</p>
               </div>
-            </div>
-          </button>
-
-          {/* Nepali & English Grammar */}
-          <button
-            type="button"
-            onClick={() => setActiveView('grammar')}
-            className="flex flex-col items-start justify-between rounded-2xl border border-indigo-200 bg-white p-4 text-left shadow-xs transition-all hover:border-indigo-500 hover:shadow-sm dark:border-slate-800 dark:bg-slate-900"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
-              <BookText className="h-5 w-5" />
-            </div>
-            <div className="mt-3">
-              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {isNe ? 'नेपाली र English ग्रामर' : 'Nepali & English Grammar'}
-              </h3>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {isNe ? 'व्याकरण, Tense र क्विज' : 'Lessons, Tenses & Quiz'}
-              </p>
-            </div>
-          </button>
-
-          {/* Complete Digital Quran with Nepali Translation */}
-          <button
-            type="button"
-            onClick={() => setActiveView('quran-nepali')}
-            className="flex flex-col items-start justify-between rounded-2xl border border-teal-300 bg-gradient-to-br from-emerald-50/90 to-white p-4 text-left shadow-xs transition-all hover:border-emerald-600 hover:shadow-sm dark:border-emerald-800 dark:from-emerald-950/40 dark:to-slate-900"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-700 text-white font-bold text-base shadow-xs">
-              قرآن
-            </div>
-            <div className="mt-3">
-              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {isNe ? 'पवित्र कुरआन (नेपाली अनुवाद)' : 'QURAN WITH NEPALI TRANSLATION'}
-              </h3>
-              <p className="mt-0.5 text-[11px] text-emerald-800 dark:text-emerald-300 font-semibold">
-                {isNe ? '११४ सूरह · ६,२३६ आयत · Full Screen' : '114 Surahs · 6,236 Ayahs · Offline'}
-              </p>
-            </div>
-          </button>
-
-          {/* Amma Para */}
-          <button
-            type="button"
-            onClick={() => setActiveView('amma-para')}
-            className="flex flex-col items-start justify-between rounded-2xl border border-emerald-200 bg-white p-4 text-left shadow-xs transition-all hover:border-emerald-500 hover:shadow-sm dark:border-slate-800 dark:bg-slate-900"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 font-bold text-sm dark:bg-emerald-950/60 dark:text-emerald-300">
-              عمّ
-            </div>
-            <div className="mt-3">
-              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {isNe ? 'अम्मा पारा (३०औँ पारा)' : 'Amma Para (Juz 30)'}
-              </h3>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {isNe ? '३७ सूरह · १००% Offline' : '37 Surahs · 100% Offline'}
-              </p>
-            </div>
-          </button>
-
-          {/* Digital Teacher */}
-          <button
-            type="button"
-            onClick={() => setActiveView('ai-teacher')}
-            className="flex flex-col items-start justify-between rounded-2xl border border-sky-200 bg-white p-4 text-left shadow-xs transition-all hover:border-blue-500 hover:shadow-sm dark:border-slate-800 dark:bg-slate-900"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
-              <MessageSquareText className="h-5 w-5" />
-            </div>
-            <div className="mt-3">
-              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {isNe ? 'डिजिटल शिक्षक' : 'Digital Teacher'}
-              </h3>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {isNe ? 'किताबको प्रश्न सोध्नुहोस्' : 'Ask from your books'}
-              </p>
-            </div>
-          </button>
-
-          {/* Practice Quiz */}
-          <button
-            type="button"
-            onClick={() => setActiveView('exams')}
-            className="flex flex-col items-start justify-between rounded-2xl border border-amber-200 bg-white p-4 text-left shadow-xs transition-all hover:border-amber-500 hover:shadow-sm dark:border-slate-800 dark:bg-slate-900"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
-              <Trophy className="h-5 w-5" />
-            </div>
-            <div className="mt-3">
-              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {isNe ? 'क्विज र परीक्षा' : 'Practice & Quiz'}
-              </h3>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {isNe ? 'अभ्यास प्रश्नोत्तरी' : 'Fun textbook quiz'}
-              </p>
-            </div>
-          </button>
-
-          {/* Homework */}
-          <button
-            type="button"
-            onClick={() => setActiveView('homework')}
-            className="flex flex-col items-start justify-between rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs transition-all hover:border-emerald-500 hover:shadow-sm dark:border-slate-800 dark:bg-slate-900"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-              <ClipboardCheck className="h-5 w-5" />
-            </div>
-            <div className="mt-3">
-              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {isNe ? 'गृहकार्य' : 'Homework'}
-              </h3>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {pendingHomeworkCount > 0
-                  ? isNe
-                    ? `${toNepaliDigits(pendingHomeworkCount)} बाँकी`
-                    : `${pendingHomeworkCount} pending`
-                  : isNe
-                    ? 'गृहकार्य हेर्नुहोस्'
-                    : 'View tasks'}
-              </p>
-            </div>
-          </button>
-
-          {/* Math Tables 2-20 */}
-          <button
-            type="button"
-            onClick={() => setMathTableOpen((v) => !v)}
-            className={`flex flex-col items-start justify-between rounded-2xl border p-4 text-left shadow-xs transition-all hover:border-amber-500 hover:shadow-sm ${
-              mathTableOpen
-                ? 'border-amber-400 bg-amber-50/70 dark:border-amber-700 dark:bg-amber-950/30'
-                : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
-            }`}
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
-              <Calculator className="h-5 w-5" />
-            </div>
-            <div className="mt-3">
-              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {isNe ? 'गुणा तालिका २–२०' : 'Math Tables 2–20'}
-              </h3>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {isNe ? 'आवाजसहित पहाड़ा' : 'Audio tables 2 to 20'}
-              </p>
-            </div>
-          </button>
-
-          {/* Dictionary */}
-          <button
-            type="button"
-            onClick={() => setActiveView('dictionary')}
-            className="flex flex-col items-start justify-between rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs transition-all hover:border-blue-500 hover:shadow-sm dark:border-slate-800 dark:bg-slate-900"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
-              <BookMarked className="h-5 w-5" />
-            </div>
-            <div className="mt-3">
-              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {isNe ? 'शब्दकोश' : 'Dictionary'}
-              </h3>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                English · नेपाली · اردو
-              </p>
-            </div>
-          </button>
-
-          {/* Urdu Qaida */}
-          <button
-            type="button"
-            onClick={() => handleOpenUrduCard('alif-ba')}
-            className="flex flex-col items-start justify-between rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs transition-all hover:border-teal-500 hover:shadow-sm dark:border-slate-800 dark:bg-slate-900"
-          >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-100 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300">
-              <BookOpen className="h-5 w-5" />
-            </div>
-            <div className="mt-3">
-              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {isNe ? 'उर्दू · कायदा' : 'Urdu & Qaida'}
-              </h3>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {isNe ? 'अलिफ बा · नूरानी कायदा' : 'Alif Ba · Noorani Qaida'}
-              </p>
-            </div>
-          </button>
+            </button>
+          ))}
         </div>
 
-        {/* Inline Math Tables 2 to 20 Drawer (opens on tap) */}
+        {/* Inline Math Tables 2 to 20 Drawer */}
         {mathTableOpen && (() => {
           const tableSeqId = `table_seq_${activeTable.base}_${tableLang}`;
           const isTablePlaying =
@@ -705,28 +771,26 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
           };
 
           return (
-            <div className="rounded-3xl border border-amber-200 bg-amber-50/60 p-4 sm:p-5 space-y-4 dark:border-amber-900/60 dark:bg-amber-950/20">
+            <div className="mss-glass-card rounded-3xl p-4 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  <h3 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
                     {tableLang === 'ne' ? activeTable.titleNe : activeTable.titleEn}
                   </h3>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    {isNe
-                      ? 'कुनै पनि लाइन थिच्दा लगातार पढेर सुनाउँछ'
-                      : 'Tap any line to listen continuously'}
+                  <p className="text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                    {isNe ? 'कुनै पनि लाइन थिच्दा लगातार पढेर सुनाउँछ' : 'Tap any row to listen aloud'}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex rounded-xl bg-white p-1 border border-slate-200 dark:border-slate-700 dark:bg-slate-900">
+                  <div className="inline-flex rounded-xl bg-[#EBEFED] p-1 dark:bg-[#262B2A]">
                     <button
                       type="button"
                       onClick={() => {
                         stopSpeaking();
                         setTableLang('en');
                       }}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
-                        tableLang === 'en' ? 'bg-blue-700 text-white' : 'text-slate-600 dark:text-slate-300'
+                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                        tableLang === 'en' ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#181C1B] dark:text-[#7DD6C9]' : 'text-[#3E4947] dark:text-[#BDC9C6]'
                       }`}
                     >
                       English
@@ -737,8 +801,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
                         stopSpeaking();
                         setTableLang('ne');
                       }}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
-                        tableLang === 'ne' ? 'bg-blue-700 text-white' : 'text-slate-600 dark:text-slate-300'
+                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                        tableLang === 'ne' ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#181C1B] dark:text-[#7DD6C9]' : 'text-[#3E4947] dark:text-[#BDC9C6]'
                       }`}
                     >
                       नेपाली
@@ -750,22 +814,12 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
                       if (isTablePlaying) stopSpeaking();
                       else startTableSequence(0);
                     }}
-                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold text-white transition-colors ${
-                      isTablePlaying
-                        ? 'bg-rose-600 hover:bg-rose-700'
-                        : 'bg-blue-700 hover:bg-blue-800'
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white transition ${
+                      isTablePlaying ? 'bg-rose-600 hover:bg-rose-700' : 'bg-[#005F56] hover:bg-[#004E47]'
                     }`}
                   >
                     {isTablePlaying ? <Square className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-                    <span>
-                      {isTablePlaying
-                        ? isNe
-                          ? 'रोक्नुहोस्'
-                          : 'Stop'
-                        : isNe
-                          ? 'पूरा पहाड़ा सुन्नुहोस्'
-                          : 'Listen Full Table'}
-                    </span>
+                    <span>{isTablePlaying ? (isNe ? 'रोक्नुहोस्' : 'Stop') : (isNe ? 'पूरा सुन्नुहोस्' : 'Listen All')}</span>
                   </button>
                 </div>
               </div>
@@ -779,10 +833,10 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
                       stopSpeaking();
                       setSelectedTableBase(t.base);
                     }}
-                    className={`h-9 min-w-[38px] rounded-xl font-mono-num text-xs font-bold ${
+                    className={`h-9 min-w-[38px] rounded-xl font-mono-num text-xs font-bold transition ${
                       selectedTableBase === t.base
-                        ? 'bg-blue-700 text-white'
-                        : 'border border-slate-200 bg-white text-slate-700 hover:border-blue-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                        ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                        : 'border border-[#BDC9C6] bg-white text-[#181C1B] hover:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F] dark:text-[#DFE3E1]'
                     }`}
                   >
                     {t.base}
@@ -801,25 +855,17 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
                       key={row.multiplier}
                       type="button"
                       onClick={() => startTableSequence(rowIdx)}
-                      className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition-all ${
+                      className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
                         isActiveRow
-                          ? 'border-blue-600 bg-blue-600 text-white shadow-md'
-                          : 'border-amber-200/70 bg-white hover:border-blue-500 dark:border-slate-700 dark:bg-slate-900'
+                          ? 'border-[#005F56] bg-[#005F56] text-white'
+                          : 'border-[#BDC9C6]/60 bg-white hover:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]'
                       }`}
                     >
-                      <span
-                        className={`font-mono-num text-sm font-bold ${
-                          isActiveRow ? 'text-white' : 'text-slate-900 dark:text-white'
-                        }`}
-                      >
+                      <span className={`font-mono-num text-sm font-bold ${isActiveRow ? 'text-white' : 'text-[#181C1B] dark:text-white'}`}>
                         {tableLang === 'ne' ? row.eqNe : row.eqEn}
                       </span>
-                      <span
-                        className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-                          isActiveRow ? 'text-blue-50' : 'text-blue-700 dark:text-blue-400'
-                        }`}
-                      >
-                        {isActiveRow && <Volume2 className="h-3.5 w-3.5 animate-pulse" />}
+                      <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${isActiveRow ? 'text-[#ACFFF2]' : 'text-[#005F56] dark:text-[#7DD6C9]'}`}>
+                        {isActiveRow && <Volume2 className="h-3.5 w-3.5" />}
                         {tableLang === 'ne' ? row.spokenNe : row.spokenEn}
                       </span>
                     </button>
@@ -829,6 +875,75 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({ onOpenUrduSe
             </div>
           );
         })()}
+      </section>
+
+      {/* ===================================================================== */}
+      {/* 5. TODAY'S STUDY PLAN (STITCH DAILY GOAL CHECKLIST)                   */}
+      {/* ===================================================================== */}
+      <section className="mss-glass-card rounded-3xl p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#BDC9C6]/50 dark:border-[#3E4947]">
+          <div>
+            <h2 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+              {tr('आजको अध्ययन योजना', "Today's Study Plan", 'آج کا مطالعہ منصوبہ')}
+            </h2>
+            <p className="text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+              {tr('दैनिक लक्ष्य पूरा गर्न तलका पाठ छान्नुहोस्', 'Pick a daily focus module to stay on track', 'روزانہ ہدف پورا کریں')}
+            </p>
+          </div>
+          <span className="font-mono-num text-xs font-semibold text-[#005F56] dark:text-[#7DD6C9]">
+            {activeStudent?.dailyGoalMinutes || 45} min/day
+          </span>
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          <button
+            type="button"
+            onClick={() => setActiveView('library')}
+            className="flex items-start gap-3 rounded-2xl border border-[#BDC9C6]/60 bg-[#F1F4F2] p-4 text-left transition hover:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+          >
+            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[#005F56] dark:text-[#7DD6C9]" />
+            <div>
+              <p className="text-sm font-bold text-[#181C1B] dark:text-white">
+                {tr('नेपाल CDC पाठ्यपुस्तक', 'Nepal CDC Textbook', 'سی ڈی سی نصابی کتاب')}
+              </p>
+              <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                {cdcState.dailyPlan.nepaliMinutes + cdcState.dailyPlan.englishMinutes} min · {gradeLabel}
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveView('science-knowledge')}
+            className="flex items-start gap-3 rounded-2xl border border-[#BDC9C6]/60 bg-[#F1F4F2] p-4 text-left transition hover:border-[#844229] dark:border-[#3E4947] dark:bg-[#1C201F]"
+          >
+            <FlaskConical className="mt-0.5 h-5 w-5 shrink-0 text-[#844229] dark:text-[#FFB59C]" />
+            <div>
+              <p className="text-sm font-bold text-[#181C1B] dark:text-white">
+                {tr('विज्ञान प्रयोग र क्विज', 'Science Lab & Quiz', 'سائنس لیب اور کوئز')}
+              </p>
+              <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                {cdcState.dailyPlan.seroferoMinutes} min · {tr('जीव, भौतिक र रसायन', 'Bio, Physics & Chem', 'حیاتیات و طبیعیات')}
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveView('quran-nepali')}
+            className="flex items-start gap-3 rounded-2xl border border-[#BDC9C6]/60 bg-[#F1F4F2] p-4 text-left transition hover:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+          >
+            <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-[#005F56] dark:text-[#7DD6C9]" />
+            <div>
+              <p className="text-sm font-bold text-[#181C1B] dark:text-white">
+                {tr('पवित्र कुरआन र दुआ', 'Quran & Daily Duas', 'قرآن اور روزانہ دعائیں')}
+              </p>
+              <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                15 min · {tr('नेपाली र उर्दू अनुवाद', 'Nepali & Urdu Translation', 'نیپالی اور اردو ترجمہ')}
+              </p>
+            </div>
+          </button>
+        </div>
       </section>
     </div>
   );

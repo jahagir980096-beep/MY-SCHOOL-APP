@@ -60,10 +60,12 @@ function getDesktopBridge(): DesktopSilentBackupBridge | null {
 }
 
 function canReachHttpServer(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    (window.location.protocol === 'http:' || window.location.protocol === 'https:')
-  );
+  if (typeof window === 'undefined') return false;
+  if (getDesktopBridge()?.saveSilentBackup) return true;
+  const isHttp = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+  const host = (window.location.hostname || '').toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  return isHttp && isLoopback;
 }
 
 function setPendingRetryFlag(pending: boolean): void {

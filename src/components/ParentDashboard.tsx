@@ -75,6 +75,7 @@ import { ParentClassroomStudio } from './ParentClassroomStudio';
 import { PdfReportsPanel } from './PdfReportsPanel';
 import { SmartBookStudioPanel } from './SmartBookStudioPanel';
 import { ParentBookManagerView } from './ParentBookManagerView';
+import { ParentChildrenManager } from './ParentChildrenManager';
 import type {
   DailyLearningPlan,
   NepalSchoolSettings,
@@ -131,6 +132,7 @@ export const ParentDashboard: React.FC = () => {
     restoreBackup,
     showToast,
     preferredLanguage,
+    firebaseUser,
   } = useSchool();
   const isNe = preferredLanguage === 'ne';
 
@@ -151,6 +153,7 @@ export const ParentDashboard: React.FC = () => {
   const [chapterPresetBookId, setChapterPresetBookId] = useState<string | undefined>(undefined);
 
   const [studentModalOpen, setStudentModalOpen] = useState(false);
+  const [openCreateChildTrigger, setOpenCreateChildTrigger] = useState(false);
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
   const [securityInitialTab, setSecurityInitialTab] = useState<'password' | 'autolock'>('password');
   const [backupBusy, setBackupBusy] = useState(false);
@@ -519,72 +522,79 @@ export const ParentDashboard: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-3.5 min-w-0">
-          <BrandLogo size="lg" framed />
-          <div className="min-w-0">
-            <p className="text-xs font-bold text-blue-700 dark:text-blue-400 flex items-center gap-1.5">
-              <Calendar className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{nepalDate.bsFormattedNe} · {nepalDate.adFormatted} · {cdcState.nepalSettings.schoolName}</span>
-            </p>
-            <h1 className="mt-0.5 font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
-              {isNe ? 'अभिभावक कन्ट्रोल ड्यासबोर्ड' : 'Parent Control Center'}
-            </h1>
-            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              {isNe ? (
-                <>
-                  चालू कक्षा: <strong>{normalizeClassLabelForUi(activeClassroom?.name, activeClassroom?.gradeNumber || cdcState.nepalSettings.gradeLevel)}</strong> ·{' '}
-                  {activeStudent?.name || 'विद्यार्थी'} · व्यक्तिगत अध्ययन र किताब नियन्त्रण
-                </>
-              ) : (
-                <>
-                  Active Class: <strong>{normalizeClassLabelForUi(activeClassroom?.name, activeClassroom?.gradeNumber || cdcState.nepalSettings.gradeLevel)}</strong> ·{' '}
-                  {activeStudent?.name || 'Student'} · Personal Study &amp; Book Control
-                </>
-              )}
-            </p>
+      {/* Header — Stitch Liquid Glass Parent Control Banner */}
+      <div className="mss-glass-card rounded-3xl p-5 sm:p-6">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <BrandLogo size="lg" framed />
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[#005F56] dark:text-[#7DD6C9] flex items-center gap-1.5">
+                <Calendar className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{nepalDate.bsFormattedNe} · {nepalDate.adFormatted} · {cdcState.nepalSettings.schoolName}</span>
+              </p>
+              <h1 className="mt-0.5 font-display text-xl sm:text-2xl font-extrabold text-[#171D1C] dark:text-[#F0F5F3]">
+                {isNe ? 'अभिभावक कन्ट्रोल ड्यासबोर्ड' : 'Parent Control Center'}
+              </h1>
+              <p className="mt-1 text-sm text-[#45645F] dark:text-[#ABCDC7]">
+                {isNe ? (
+                  <>
+                    चालू कक्षा: <strong className="text-[#171D1C] dark:text-white">{normalizeClassLabelForUi(activeClassroom?.name, activeClassroom?.gradeNumber || cdcState.nepalSettings.gradeLevel)}</strong> ·{' '}
+                    {activeStudent?.name || 'बच्चा ID बनाइएको छैन'}
+                    {firebaseUser?.email ? ` · Gmail: ${firebaseUser.email}` : ' · 100% Offline Local Mode'}
+                  </>
+                ) : (
+                  <>
+                    Active Class: <strong className="text-[#171D1C] dark:text-white">{normalizeClassLabelForUi(activeClassroom?.name, activeClassroom?.gradeNumber || cdcState.nepalSettings.gradeLevel)}</strong> ·{' '}
+                    {activeStudent?.name || 'No Child ID Yet'}
+                    {firebaseUser?.email ? ` · Gmail: ${firebaseUser.email}` : ' · 100% Offline Local Mode'}
+                  </>
+                )}
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveSection('pdf-conversion')}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
-          >
-            <Upload className="h-4 w-4" />
-            <span>{isNe ? 'स्मार्ट PDF अपलोड' : 'Smart PDF Upload'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveView('update-center')}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm font-semibold text-indigo-800 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300 whitespace-nowrap"
-          >
-            <RefreshCw className="h-4 w-4" />
-            <span>{isNe ? 'अपडेट सेन्टर' : 'Update Center'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setStudentModalOpen(true)}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
-          >
-            <UserCog className="h-4 w-4" />
-            <span>{isNe ? 'विद्यार्थी प्रोफाइल' : 'Student Profile'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={enterStudentView}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 whitespace-nowrap"
-          >
-            <UserCheck className="h-4 w-4" />
-            <span>{isNe ? 'विद्यार्थी दृश्य' : 'Child View'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveSection('pdf-conversion')}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#005F56] px-4 py-2 text-sm font-semibold text-white hover:bg-[#004A43] dark:bg-[#7DD6C9] dark:text-[#003732] whitespace-nowrap"
+            >
+              <Upload className="h-4 w-4" />
+              <span>{isNe ? 'स्मार्ट PDF अपलोड' : 'Smart PDF Upload'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('update-center')}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#844229]/30 bg-[#844229]/10 px-4 py-2 text-sm font-semibold text-[#844229] hover:bg-[#844229]/15 dark:border-[#FFB59C]/35 dark:bg-[#FFB59C]/15 dark:text-[#FFB59C] whitespace-nowrap"
+            >
+              <RefreshCw className="h-4 w-4" />
+              <span>{isNe ? 'अपडेट सेन्टर' : 'Update Center'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSection('my-child');
+                setOpenCreateChildTrigger(true);
+              }}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#BDC9C6]/80 bg-white/80 px-4 py-2 text-sm font-medium text-[#171D1C] hover:bg-[#EBEFED] dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#F0F5F3] dark:hover:bg-[#262B2A] whitespace-nowrap"
+            >
+              <UserCog className="h-4 w-4" />
+              <span>{isNe ? '+ बच्चा ID बनाउनुहोस्' : '+ Child IDs'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={enterStudentView}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#005F56]/30 bg-[#005F56]/10 px-4 py-2 text-sm font-semibold text-[#005F56] hover:bg-[#005F56]/15 dark:border-[#7DD6C9]/35 dark:bg-[#005F56]/25 dark:text-[#7DD6C9] whitespace-nowrap"
+            >
+              <UserCheck className="h-4 w-4" />
+              <span>{isNe ? 'विद्यार्थी दृश्य' : 'Child View'}</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* 15-Section Parent Control Navigation */}
-      <div className="rounded-2xl border border-sky-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+      {/* 16-Section Parent Control Navigation */}
+      <div className="mss-glass-card rounded-2xl p-3">
         <div className="flex flex-wrap gap-1.5">
           {navSections.map((item) => {
             const Icon = item.icon;
@@ -596,8 +606,8 @@ export const ParentDashboard: React.FC = () => {
                 onClick={() => setActiveSection(item.id)}
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
                   active
-                    ? 'bg-blue-700 text-white shadow-xs'
-                    : 'bg-slate-50 text-slate-700 hover:bg-blue-50 hover:text-blue-800 dark:bg-slate-800/70 dark:text-slate-200 dark:hover:bg-slate-800'
+                    ? 'bg-[#005F56] text-white shadow-xs dark:bg-[#7DD6C9] dark:text-[#003732]'
+                    : 'bg-[#F0F4F2] text-[#3E4947] hover:bg-[#005F56]/10 hover:text-[#005F56] dark:bg-[#1C2120] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A] dark:hover:text-[#7DD6C9]'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -606,10 +616,10 @@ export const ParentDashboard: React.FC = () => {
                   <span
                     className={`rounded-md px-1.5 py-0.5 font-mono-num text-[10px] font-bold ${
                       active
-                        ? 'bg-white/20 text-white'
+                        ? 'bg-white/20 text-white dark:bg-[#003732]/20 dark:text-[#003732]'
                         : item.id === 'qa-approval' || item.id === 'pdf-conversion'
                           ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300'
-                          : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                          : 'bg-[#E1E7E4] text-[#3E4947] dark:bg-[#2E3634] dark:text-[#BDC9C6]'
                     }`}
                   >
                     {item.badge}
@@ -679,9 +689,15 @@ export const ParentDashboard: React.FC = () => {
         />
       )}
 
-      {/* SECTION 1: MY CHILD — Overview KPIs, Active Class Summary & Nepali Recommendations */}
+      {/* SECTION 1: MY CHILD — Multi-Child IDs Manager, Overview KPIs & Nepali Recommendations */}
       {activeSection === 'my-child' && (
         <div className="space-y-6">
+          {/* Multi-Child IDs, Classes & Individual Passwords Manager */}
+          <ParentChildrenManager
+            externalOpenCreate={openCreateChildTrigger}
+            onExternalCreateHandled={() => setOpenCreateChildTrigger(false)}
+          />
+
           {/* Active Class Quick Summary Banner */}
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-blue-200 bg-blue-50/70 p-4 dark:border-blue-900/50 dark:bg-blue-950/30">
             <div className="space-y-0.5">
@@ -689,7 +705,11 @@ export const ParentDashboard: React.FC = () => {
                 सक्रिय कक्षा र विद्यार्थी (Active Student &amp; Class)
               </p>
               <p className="font-display text-base font-extrabold text-slate-900 dark:text-white">
-                {activeStudent?.name || 'विद्यार्थी'} · {normalizeClassLabelForUi(activeClassroom?.name, activeClassroom?.gradeNumber || 1)}
+                {activeStudent
+                  ? `${activeStudent.name} · ${normalizeClassLabelForUi(activeClassroom?.name, activeClassroom?.gradeNumber || 1)}`
+                  : isNe
+                    ? `अहिलेसम्म बच्चाको ID बनाइएको छैन · ${normalizeClassLabelForUi(activeClassroom?.name, activeClassroom?.gradeNumber || 1)}`
+                    : `No Child ID created yet · ${normalizeClassLabelForUi(activeClassroom?.name, activeClassroom?.gradeNumber || 1)}`}
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-300">
                 Academic Year: {activeClassroom?.academicYear || cdcState.nepalSettings.academicYearBs} · Total Classes: {classrooms.length} · Pending Q&amp;A Approvals: {pendingApprovalsCount}

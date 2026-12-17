@@ -27,6 +27,7 @@ export const ParentAuthLockModal: React.FC = () => {
     parentLockReason,
     closeParentLockModal,
     exitStudentView,
+    unlockParentWithGmail,
     upgradeLegacyParentSecurity,
     openParentRecoveryOnLogin,
     needsSecurityUpgrade,
@@ -37,6 +38,7 @@ export const ParentAuthLockModal: React.FC = () => {
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [gmailSubmitting, setGmailSubmitting] = useState(false);
   const [unlockedOk, setUnlockedOk] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [shakeKey, setShakeKey] = useState(0);
@@ -57,9 +59,10 @@ export const ParentAuthLockModal: React.FC = () => {
       setPasswordInput('');
       setShowPassword(false);
       setSubmitting(false);
+      setGmailSubmitting(false);
       setUnlockedOk(false);
       setErrorMsg(null);
-      setShowLegacyUpgradeForm(needsSecurityUpgrade);
+      setShowLegacyUpgradeForm(false);
       setUpgradeParentName(account?.parentName || 'Parent');
       setUpgradePassword('');
       setUpgradePasswordConfirm('');
@@ -79,6 +82,23 @@ export const ParentAuthLockModal: React.FC = () => {
   if (!parentLockModalOpen) return null;
 
   const isLockedOut = lockoutRemainingSeconds > 0;
+
+  const handleGmailUnlock = async () => {
+    if (gmailSubmitting || submitting) return;
+    setGmailSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await unlockParentWithGmail();
+      if (res.ok) {
+        setUnlockedOk(true);
+      } else {
+        setErrorMsg(res.error || 'Gmail प्रमाणिकरण असफल भयो।');
+        setShakeKey((k) => k + 1);
+      }
+    } finally {
+      setGmailSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -382,14 +402,14 @@ export const ParentAuthLockModal: React.FC = () => {
         ) : (
           <>
             {/* Exact Required Nepali Lock Banner */}
-            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 dark:border-amber-900/60 dark:bg-amber-950/30">
+            <div className="mt-4 rounded-xl border border-[#844229]/25 bg-[#FFECE6]/60 p-3.5 dark:border-[#FFB59C]/25 dark:bg-[#844229]/20">
               <div className="flex items-start gap-2.5">
-                <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700 dark:text-amber-400" />
+                <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[#844229] dark:text-[#FFB59C]" />
                 <div>
-                  <p className="text-sm font-bold text-slate-900 dark:text-amber-100">
+                  <p className="text-sm font-bold text-[#181C1B] dark:text-[#DFE3E1]">
                     {PARENT_LOCK_MESSAGE_NE}
                   </p>
-                  <p className="mt-0.5 text-xs text-slate-600 dark:text-amber-200/80">
+                  <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
                     {parentLockReason && parentLockReason !== PARENT_LOCK_MESSAGE_NE
                       ? parentLockReason
                       : PARENT_LOCK_MESSAGE_EN}
@@ -398,9 +418,33 @@ export const ParentAuthLockModal: React.FC = () => {
               </div>
             </div>
 
+            {/* 1-Tap Google / Gmail Parent Verification */}
+            <div className="mt-4">
+              <button
+                type="button"
+                disabled={gmailSubmitting || submitting}
+                onClick={() => void handleGmailUnlock()}
+                className="flex w-full min-h-[44px] items-center justify-center gap-2.5 rounded-xl bg-[#005F56] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-xs transition hover:bg-[#004E47] disabled:opacity-60 dark:bg-[#7DD6C9] dark:text-[#003732] dark:hover:bg-[#64C6B8]"
+              >
+                {gmailSubmitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="currentColor" d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.47-1.71 4.31-5.27 4.31-3.17 0-5.76-2.63-5.76-5.89s2.59-5.89 5.76-5.89c1.81 0 3.01.77 3.7 1.43l2.52-2.43C16.77 4.1 14.69 3.2 12.17 3.2 7.21 3.2 3.2 7.21 3.2 12.5s4.01 9.3 8.97 9.3c5.18 0 8.61-3.64 8.61-8.77 0-.59-.07-1.05-.15-1.93z" />
+                  </svg>
+                )}
+                <span>Gmail (Google) बाट अभिभावक अनलक गर्नुहोस्</span>
+              </button>
+              <div className="my-3.5 flex items-center gap-3 text-[11px] font-medium text-[#6E7977] dark:text-[#889390]">
+                <span className="h-px flex-1 bg-[#BDC9C6]/70 dark:bg-[#3E4947]" />
+                <span>वा अफलाइन पासवर्ड (OR OFFLINE PASSWORD)</span>
+                <span className="h-px flex-1 bg-[#BDC9C6]/70 dark:bg-[#3E4947]" />
+              </div>
+            </div>
+
             {/* Brute-Force Lockout Notice */}
             {isLockedOut && (
-              <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+              <div className="mt-3 flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 <span>
                   सुरक्षा लक सक्रिय छ: कृपया{' '}
@@ -410,7 +454,7 @@ export const ParentAuthLockModal: React.FC = () => {
             )}
 
             {/* Password-Only Verification Form */}
-            <form onSubmit={(e) => void handleSubmit(e)} autoComplete="off" className="mt-4 space-y-3.5">
+            <form onSubmit={(e) => void handleSubmit(e)} autoComplete="off" className="space-y-3.5">
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                   अभिभावक लगइन पासवर्ड (Enter Parent Password)

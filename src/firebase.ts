@@ -1,0 +1,708 @@
+import { initializeApp, type FirebaseApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type Auth,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocFromServer,
+  getDocs,
+  getFirestore,
+  limit,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  type Firestore,
+} from 'firebase/firestore';
+import firebaseConfig from '../firebase-applet-config.json';
+
+export const firebaseApp: FirebaseApp = initializeApp(firebaseConfig);
+export const db: Firestore = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+export const auth: Auth = getAuth(firebaseApp);
+
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+// Startup connectivity test (mandatory per Firebase SDK validation pattern)
+async function testConnection(): Promise<void> {
+  if (typeof window === 'undefined' || !navigator.onLine) return;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+void testConnection();
+
+export interface CloudUserProfile {
+  ownerId: string;
+  email: string;
+  displayName: string;
+  photoURL?: string;
+  studentName: string;
+  activeGrade: number;
+  preferredLanguage: 'ne' | 'en' | 'ur';
+  themeMode: 'system' | 'light' | 'dark';
+  dailyGoalMinutes: number;
+  stars: number;
+  streakDays: number;
+  accountType: 'student' | 'parent';
+}
+
+export interface CloudScienceProgress {
+  ownerId: string;
+  grade: number;
+  branch: 'biology' | 'physics' | 'chemistry' | 'earth_space';
+  topicTitle: string;
+  experimentDone: boolean;
+  quizScore: number;
+  quizTotal: number;
+}
+
+export interface CloudChildProfile {
+  id: string;
+  ownerId: string;
+  name: string;
+  loginId: string;
+  gradeNumber: number;
+  academicYear: string;
+  dailyGoalMinutes: number;
+  passcodeHash?: string;
+  avatarColor?: string;
+}
+
+export interface CloudReadingProgressRecord {
+  id: string;
+  ownerId: string;
+  bookId: string;
+  bookTitle: string;
+  subjectName: string;
+  lastPage: number;
+  totalPages: number;
+  totalReadingMinutes: number;
+  bookmarksCount: number;
+}
+
+export interface CloudStudySessionRecord {
+  id: string;
+  ownerId: string;
+  subjectName: string;
+  activityType: 'reading' | 'ai_teacher' | 'practice_qa' | 'exam' | 'homework' | 'science_lab' | 'computer_lab' | 'quran';
+  durationMinutes: number;
+  dateKey: string;
+  summary: string;
+}
+
+const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function sanitizeDocId(raw: string, fallback = 'item'): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  if (cleaned && VALID_ID_RE.test(cleaned)) return cleaned;
+  return `${fallback}_${Date.now()}`.slice(0, 120);
+}
+
+function clampString(val: string | undefined | null, maxLen: number, fallback = ''): string {
+  const trimmed = (val || '').trim();
+  if (!trimmed) return fallback.slice(0, maxLen);
+  return trimmed.slice(0, maxLen);
+}
+
+function clampInt(val: number, min: number, max: number): number {
+  const n = Math.round(Number.isFinite(val) ? val : min);
+  return Math.max(min, Math.min(max, n));
+}
+
+function sanitizeLanguage(val: string | undefined): 'ne' | 'en' | 'ur' {
+  if (val === 'en' || val === 'ur') return val;
+  return 'ne';
+}
+
+function sanitizeTheme(val: string | undefined): 'system' | 'light' | 'dark' {
+  if (val === 'light' || val === 'dark') return val;
+  return 'system';
+}
+
+function sanitizeAccountType(val: string | undefined): 'student' | 'parent' {
+  return val === 'parent' ? 'parent' : 'student';
+}
+
+export async function signInWithGmailPopup(): Promise<FirebaseUser> {
+  const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+}
+
+export async function signOutFirebase(): Promise<void> {
+  await signOut(auth);
+}
+
+export function subscribeFirebaseAuth(
+  callback: (user: FirebaseUser | null) => void
+): () => void {
+  return onAuthStateChanged(auth, callback);
+}
+
+// Per-UID in-flight deduplication prevents concurrent create/setDoc races
+// when onAuthStateChanged and loginWithGmail fire back-to-back on sign-in.
+const inFlightProfileSyncs = new Map<string, Promise<CloudUserProfile | null>>();
+
+/**
+ * Atomically ensures the signed-in Google user has a validated `/users/{uid}` document
+ * in Firestore and returns its latest cloud values. Gracefully returns null when offline.
+ */
+export async function syncOrCreateCloudUserProfile(
+  fbUser: FirebaseUser,
+  defaults: {
+    studentName: string;
+    activeGrade: number;
+    preferredLanguage: 'ne' | 'en' | 'ur';
+    themeMode: 'system' | 'light' | 'dark';
+    dailyGoalMinutes: number;
+    stars: number;
+    streakDays: number;
+    accountType: 'student' | 'parent';
+  }
+): Promise<CloudUserProfile | null> {
+  if (!fbUser.uid || !fbUser.email || !fbUser.emailVerified) return null;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+
+  const uid = fbUser.uid;
+  const existingInFlight = inFlightProfileSyncs.get(uid);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const run = (async (): Promise<CloudUserProfile | null> => {
+    const userPath = `users/${uid}`;
+    const userRef = doc(db, 'users', uid);
+
+    const safeLang = sanitizeLanguage(defaults.preferredLanguage);
+    const safeTheme = sanitizeTheme(defaults.themeMode);
+    const safeAccountType = sanitizeAccountType(defaults.accountType);
+    const safeDisplayName = clampString(
+      fbUser.displayName || fbUser.email!.split('@')[0],
+      120,
+      'User'
+    );
+    const safeStudentName = clampString(defaults.studentName, 120, safeDisplayName);
+    const safeGrade = clampInt(defaults.activeGrade, 1, 10);
+    const safeGoal = clampInt(defaults.dailyGoalMinutes, 5, 300);
+    const safeStars = clampInt(defaults.stars, 0, 1000000);
+    const safeStreak = clampInt(defaults.streakDays, 0, 3650);
+    const safePhoto = fbUser.photoURL ? clampString(fbUser.photoURL, 512) : '';
+
+    try {
+      return await runTransaction(db, async (tx) => {
+        const snap = await tx.get(userRef);
+        if (snap.exists()) {
+          const data = snap.data() as Partial<CloudUserProfile>;
+          return {
+            ownerId: uid,
+            email: fbUser.email!,
+            displayName: clampString(data.displayName || fbUser.displayName, 120, 'Student'),
+            photoURL: data.photoURL || fbUser.photoURL || undefined,
+            studentName: clampString(data.studentName, 120, safeStudentName),
+            activeGrade: clampInt(data.activeGrade ?? safeGrade, 1, 10),
+            preferredLanguage: sanitizeLanguage(data.preferredLanguage),
+            themeMode: sanitizeTheme(data.themeMode),
+            dailyGoalMinutes: clampInt(data.dailyGoalMinutes ?? safeGoal, 5, 300),
+            stars: clampInt(data.stars ?? safeStars, 0, 1000000),
+            streakDays: clampInt(data.streakDays ?? safeStreak, 0, 3650),
+            accountType: sanitizeAccountType(data.accountType),
+          };
+        }
+
+        const newDoc: Record<string, unknown> = {
+          ownerId: uid,
+          email: clampString(fbUser.email, 254),
+          displayName: safeDisplayName,
+          studentName: safeStudentName,
+          activeGrade: safeGrade,
+          preferredLanguage: safeLang,
+          themeMode: safeTheme,
+          dailyGoalMinutes: safeGoal,
+          stars: safeStars,
+          streakDays: safeStreak,
+          accountType: safeAccountType,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+
+        if (safePhoto) {
+          newDoc.photoURL = safePhoto;
+        }
+
+        tx.set(userRef, newDoc);
+
+        return {
+          ownerId: uid,
+          email: fbUser.email!,
+          displayName: safeDisplayName,
+          photoURL: safePhoto || undefined,
+          studentName: safeStudentName,
+          activeGrade: safeGrade,
+          preferredLanguage: safeLang,
+          themeMode: safeTheme,
+          dailyGoalMinutes: safeGoal,
+          stars: safeStars,
+          streakDays: safeStreak,
+          accountType: safeAccountType,
+        };
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message.toLowerCase().includes('offline')) {
+        return null;
+      }
+      handleFirestoreError(error, OperationType.WRITE, userPath);
+    }
+  })();
+
+  inFlightProfileSyncs.set(uid, run);
+  try {
+    return await run;
+  } finally {
+    if (inFlightProfileSyncs.get(uid) === run) {
+      inFlightProfileSyncs.delete(uid);
+    }
+  }
+}
+
+export async function updateCloudUserProfile(
+  updates: Partial<
+    Pick<
+      CloudUserProfile,
+      | 'displayName'
+      | 'studentName'
+      | 'activeGrade'
+      | 'preferredLanguage'
+      | 'themeMode'
+      | 'dailyGoalMinutes'
+      | 'stars'
+      | 'streakDays'
+      | 'accountType'
+    >
+  >
+): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser?.uid || !fbUser.emailVerified) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (updates.displayName !== undefined) payload.displayName = clampString(updates.displayName, 120, 'User');
+  if (updates.studentName !== undefined) payload.studentName = clampString(updates.studentName, 120, 'Student');
+  if (updates.activeGrade !== undefined) payload.activeGrade = clampInt(updates.activeGrade, 1, 10);
+  if (updates.preferredLanguage !== undefined) payload.preferredLanguage = sanitizeLanguage(updates.preferredLanguage);
+  if (updates.themeMode !== undefined) payload.themeMode = sanitizeTheme(updates.themeMode);
+  if (updates.dailyGoalMinutes !== undefined) payload.dailyGoalMinutes = clampInt(updates.dailyGoalMinutes, 5, 300);
+  if (updates.stars !== undefined) payload.stars = clampInt(updates.stars, 0, 1000000);
+  if (updates.streakDays !== undefined) payload.streakDays = clampInt(updates.streakDays, 0, 3650);
+  if (updates.accountType !== undefined) payload.accountType = sanitizeAccountType(updates.accountType);
+
+  const userPath = `users/${fbUser.uid}`;
+  try {
+    await updateDoc(doc(db, 'users', fbUser.uid), payload);
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return;
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  }
+}
+
+export async function syncCloudReadingProgress(params: {
+  bookId: string;
+  bookTitle: string;
+  subjectName: string;
+  lastPage: number;
+  totalPages: number;
+  totalReadingMinutes: number;
+  bookmarksCount: number;
+}): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser?.uid || !fbUser.emailVerified) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const uid = fbUser.uid;
+  const progressId = sanitizeDocId(params.bookId, 'book');
+  const path = `users/${uid}/readingProgress/${progressId}`;
+  const ref = doc(db, 'users', uid, 'readingProgress', progressId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const existingSnap = await tx.get(ref);
+      const bookTitle = clampString(params.bookTitle, 200, 'Textbook');
+      const subjectName = clampString(params.subjectName, 100, 'Subject');
+      const lastPage = clampInt(params.lastPage, 1, 5000);
+      const totalPages = clampInt(Math.max(params.totalPages, params.lastPage), 1, 5000);
+      const totalReadingMinutes = clampInt(params.totalReadingMinutes, 0, 100000);
+      const bookmarksCount = clampInt(params.bookmarksCount, 0, 500);
+
+      if (existingSnap.exists()) {
+        tx.update(ref, {
+          bookTitle,
+          subjectName,
+          lastPage,
+          totalPages,
+          totalReadingMinutes,
+          bookmarksCount,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(ref, {
+          ownerId: uid,
+          bookId: progressId,
+          bookTitle,
+          subjectName,
+          lastPage,
+          totalPages,
+          totalReadingMinutes,
+          bookmarksCount,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return;
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncCloudStudySession(params: {
+  sessionId: string;
+  subjectName: string;
+  activityType: 'reading' | 'ai_teacher' | 'practice_qa' | 'exam' | 'homework' | 'science_lab' | 'computer_lab' | 'quran';
+  durationMinutes: number;
+  dateKey: string;
+  summary: string;
+}): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser?.uid || !fbUser.emailVerified) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const uid = fbUser.uid;
+  const sid = sanitizeDocId(params.sessionId, 'session');
+  const path = `users/${uid}/studySessions/${sid}`;
+  const validDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(params.dateKey)
+    ? params.dateKey
+    : new Date().toISOString().slice(0, 10);
+
+  try {
+    await setDoc(doc(db, 'users', uid, 'studySessions', sid), {
+      ownerId: uid,
+      subjectName: clampString(params.subjectName, 100, 'Study'),
+      activityType: params.activityType,
+      durationMinutes: clampInt(params.durationMinutes, 1, 600),
+      dateKey: validDate,
+      summary: clampString(params.summary, 300, 'Study session'),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return;
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function loadCloudScienceProgress(): Promise<Record<string, CloudScienceProgress>> {
+  const fbUser = auth.currentUser;
+  if (!fbUser?.uid || !fbUser.emailVerified) return {};
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return {};
+
+  const uid = fbUser.uid;
+  const colPath = `users/${uid}/scienceProgress`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'scienceProgress'),
+      where('ownerId', '==', uid),
+      limit(60)
+    );
+    const snap = await getDocs(q);
+    const map: Record<string, CloudScienceProgress> = {};
+    snap.forEach((docSnap) => {
+      map[docSnap.id] = docSnap.data() as CloudScienceProgress;
+    });
+    return map;
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return {};
+    handleFirestoreError(error, OperationType.LIST, colPath);
+  }
+}
+
+export async function saveCloudScienceProgress(
+  topicId: string,
+  payload: Omit<CloudScienceProgress, 'ownerId'>
+): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser?.uid || !fbUser.emailVerified) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const uid = fbUser.uid;
+  const safeId = sanitizeDocId(topicId, 'sci');
+  const path = `users/${uid}/scienceProgress/${safeId}`;
+  const ref = doc(db, 'users', uid, 'scienceProgress', safeId);
+  const quizTotal = clampInt(payload.quizTotal, 0, 100);
+  const quizScore = clampInt(payload.quizScore, 0, quizTotal);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      const topicTitle = clampString(payload.topicTitle, 160, 'Science Topic');
+      const experimentDone = Boolean(payload.experimentDone);
+
+      if (snap.exists()) {
+        tx.update(ref, {
+          topicTitle,
+          experimentDone,
+          quizScore,
+          quizTotal,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(ref, {
+          ownerId: uid,
+          grade: clampInt(payload.grade, 1, 10),
+          branch: payload.branch,
+          topicTitle,
+          experimentDone,
+          quizScore,
+          quizTotal,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return;
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function sanitizeChildLoginId(raw: string, fallback = 'child'): string {
+  const cleaned = (raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_')
+    .replace(/[^a-z0-9_.-]/g, '')
+    .slice(0, 40);
+  if (cleaned.length >= 2) return cleaned;
+  return `${fallback}_${Math.floor(100 + Math.random() * 900)}`;
+}
+
+export async function loadCloudChildren(): Promise<CloudChildProfile[]> {
+  const fbUser = auth.currentUser;
+  if (!fbUser?.uid || !fbUser.emailVerified) return [];
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
+
+  const uid = fbUser.uid;
+  const colPath = `users/${uid}/children`;
+  try {
+    const colRef = collection(db, 'users', uid, 'children');
+    const snap = await getDocs(
+      query(colRef, where('ownerId', '==', uid), limit(50))
+    );
+    const list: CloudChildProfile[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as CloudChildProfile;
+      if (data.ownerId === uid) {
+        list.push({
+          ...data,
+          id: docSnap.id,
+        });
+      }
+    });
+    return list;
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return [];
+    handleFirestoreError(error, OperationType.LIST, colPath);
+  }
+}
+
+export async function loadCloudReadingProgress(): Promise<CloudReadingProgressRecord[]> {
+  const fbUser = auth.currentUser;
+  if (!fbUser?.uid || !fbUser.emailVerified) return [];
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
+
+  const uid = fbUser.uid;
+  const colPath = `users/${uid}/readingProgress`;
+  try {
+    const colRef = collection(db, 'users', uid, 'readingProgress');
+    const snap = await getDocs(
+      query(colRef, where('ownerId', '==', uid), limit(100))
+    );
+    const list: CloudReadingProgressRecord[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as CloudReadingProgressRecord;
+      if (data.ownerId === uid) {
+        list.push({ ...data, id: docSnap.id });
+      }
+    });
+    return list;
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return [];
+    handleFirestoreError(error, OperationType.LIST, colPath);
+  }
+}
+
+export async function loadCloudStudySessions(): Promise<CloudStudySessionRecord[]> {
+  const fbUser = auth.currentUser;
+  if (!fbUser?.uid || !fbUser.emailVerified) return [];
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
+
+  const uid = fbUser.uid;
+  const colPath = `users/${uid}/studySessions`;
+  try {
+    const colRef = collection(db, 'users', uid, 'studySessions');
+    const snap = await getDocs(
+      query(colRef, where('ownerId', '==', uid), limit(100))
+    );
+    const list: CloudStudySessionRecord[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as CloudStudySessionRecord;
+      if (data.ownerId === uid) {
+        list.push({ ...data, id: docSnap.id });
+      }
+    });
+    return list;
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return [];
+    handleFirestoreError(error, OperationType.LIST, colPath);
+  }
+}
+
+export async function saveCloudChild(
+  childId: string,
+  payload: Omit<CloudChildProfile, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser?.uid || !fbUser.emailVerified) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const uid = fbUser.uid;
+  const safeId = sanitizeDocId(childId, 'child');
+  const path = `users/${uid}/children/${safeId}`;
+  const ref = doc(db, 'users', uid, 'children', safeId);
+
+  const safeName = clampString(payload.name, 80, 'Student');
+  const safeLoginId = sanitizeChildLoginId(payload.loginId, 'student');
+  const safeGrade = clampInt(payload.gradeNumber, 1, 10);
+  const safeYear = clampString(payload.academicYear, 40, '2083 BS (2026-2027)');
+  const safeGoal = clampInt(payload.dailyGoalMinutes, 5, 360);
+  const safePassHash = clampString(payload.passcodeHash, 256, '');
+  const safeAvatar = clampString(payload.avatarColor || 'emerald', 32, 'emerald');
+
+  if (!safePassHash) return;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists()) {
+        tx.update(ref, {
+          name: safeName,
+          loginId: safeLoginId,
+          gradeNumber: safeGrade,
+          academicYear: safeYear,
+          dailyGoalMinutes: safeGoal,
+          passcodeHash: safePassHash,
+          avatarColor: safeAvatar,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(ref, {
+          ownerId: uid,
+          name: safeName,
+          loginId: safeLoginId,
+          gradeNumber: safeGrade,
+          academicYear: safeYear,
+          dailyGoalMinutes: safeGoal,
+          passcodeHash: safePassHash,
+          avatarColor: safeAvatar,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return;
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudChild(childId: string): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!fbUser?.uid || !fbUser.emailVerified) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const uid = fbUser.uid;
+  const safeId = sanitizeDocId(childId, 'child');
+  const path = `users/${uid}/children/${safeId}`;
+  const ref = doc(db, 'users', uid, 'children', safeId);
+
+  try {
+    await deleteDoc(ref);
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return;
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

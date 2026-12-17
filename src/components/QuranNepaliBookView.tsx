@@ -4,18 +4,19 @@ import {
   Bookmark,
   BookmarkCheck,
   BookOpen,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Compass,
   Globe,
   History,
+  LayoutGrid,
   List,
   Loader2,
   Maximize2,
   Minimize2,
   Minus,
   Moon,
+  Play,
   Plus,
   RotateCcw,
   Search,
@@ -41,6 +42,7 @@ import {
   type QuranDisplaySettings,
   type QuranReadingProgress,
 } from '../lib/quranBookPaginator';
+import { getQuranParaInfo, QURAN_30_PARAS } from '../lib/quranParaCatalog';
 import { useSchool } from '../context/SchoolContext';
 import { toNepaliDigits } from '../lib/classroomLogic';
 
@@ -64,6 +66,11 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
   }));
   const [progress, setProgress] = useState<QuranReadingProgress>(() => loadQuranReadingProgress());
 
+  // 30-Para Mushaf Hub first -> 1-click opens Full-Viewport Auto-Fit Mushaf Reader
+  const [viewMode, setViewMode] = useState<'para-hub' | 'reader'>('para-hub');
+  const [hubTab, setHubTab] = useState<'paras' | 'surahs'>('paras');
+  const [hubFilter, setHubFilter] = useState('');
+
   // Always opens in Full Screen Book Reading Mode (fixed full viewport)
   const [isFullViewportMode, setIsFullViewportMode] = useState<boolean>(true);
   const [isBrowserFullscreen, setIsBrowserFullscreen] = useState<boolean>(false);
@@ -78,7 +85,7 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
 
   // Drawers & Popovers
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'surahs' | 'search' | 'bookmarks'>('none');
-  const [surahTab, setSurahTab] = useState<'surahs' | 'juz'>('surahs');
+  const [surahTab, setSurahTab] = useState<'surahs' | 'juz'>('juz');
   const [surahFilter, setSurahFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -325,6 +332,7 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
       const page =
         pagination.verseKeyToPage.get(key) || pagination.surahToStartPage.get(surahNumber) || 1;
       navigateToPage(page, key);
+      setViewMode('reader');
       setActiveDrawer('none');
     },
     [pagination, navigateToPage]
@@ -333,8 +341,13 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
   const jumpToJuz = useCallback(
     (juzNumber: number) => {
       if (!pagination) return;
-      const page = pagination.juzToStartPage.get(juzNumber) || 1;
-      navigateToPage(page);
+      const paraMeta = getQuranParaInfo(juzNumber);
+      const page =
+        pagination.verseKeyToPage.get(paraMeta.startVerseKey) ||
+        pagination.juzToStartPage.get(juzNumber) ||
+        1;
+      navigateToPage(page, paraMeta.startVerseKey);
+      setViewMode('reader');
       setActiveDrawer('none');
     },
     [pagination, navigateToPage]
@@ -516,9 +529,273 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
     return dataset.surahs[activePage.firstSurahNumber - 1] || null;
   }, [dataset, activePage]);
 
+  const activeParaInfo = useMemo(
+    () => getQuranParaInfo(activePage?.juzNumber || 1),
+    [activePage?.juzNumber]
+  );
+
+  const filteredParas = useMemo(() => {
+    const q = normalizeDigitsToLatin(hubFilter.trim()).toLowerCase();
+    if (!q) return QURAN_30_PARAS;
+    return QURAN_30_PARAS.filter((p) =>
+      `${p.para} ${p.nepaliName} ${p.englishName} ${p.arabicName} ${p.urduName} ${p.rangeLabelNe} ${p.rangeLabelEn}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [hubFilter]);
+
+  const filteredHubSurahs = useMemo(() => {
+    if (!dataset) return [];
+    const q = normalizeDigitsToLatin(hubFilter.trim()).toLowerCase();
+    if (!q) return dataset.surahs;
+    return dataset.surahs.filter((s) =>
+      `${s.number} ${s.nepaliName} ${s.englishName} ${s.englishMeaning} ${s.arabicName} ${s.arabicShortName}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [dataset, hubFilter]);
+
+  // =========================================================================
+  // 30-PARA MUSHAF HUB VIEW (Ornate Emerald & Gold Para-Wise Landing)
+  // =========================================================================
+  if (viewMode === 'para-hub') {
+    const lastReadPara = getQuranParaInfo(
+      dataset?.surahs[progress.lastSurahNumber - 1]?.ayahs[progress.lastAyahNumber - 1]?.j || 1
+    );
+    const lastReadSurah = dataset?.surahs[progress.lastSurahNumber - 1];
+
+    return (
+      <div className="mx-auto w-full max-w-6xl min-w-0 space-y-5 animate-fade-slide">
+        {/* Ornate Emerald & Gold Mushaf Hero Banner */}
+        <section className="relative overflow-hidden rounded-3xl border border-amber-400/40 bg-gradient-to-br from-[#064E46] via-[#0A5F55] to-[#083B35] p-5 sm:p-7 text-white shadow-md">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-amber-200">
+                <BookOpen className="h-4 w-4 shrink-0" />
+                <span>
+                  {isUr
+                    ? 'قرآن مجید · ۳۰ پارے · ۱۱۴ سورتیں · مکمل آف لائن'
+                    : isNe
+                      ? 'पवित्र कुरआन शरीफ · ३० पारा · ११४ सूरह · १००% अफलाइन'
+                      : 'HOLY QURAN · 30 Paras (Juz) · 114 Surahs · 100% Offline'}
+                </span>
+              </div>
+              <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                {isUr
+                  ? 'قرآن مجید — پارہ وار مطالعہ'
+                  : isNe
+                    ? 'पवित्र कुरआन — ३० पारा (पारा अनुसार पढाइ)'
+                    : 'Holy Quran — Read by 30 Paras (Juz 1–30)'}
+              </h1>
+              <p className="text-xs sm:text-sm text-[#C7EAE3] max-w-2xl">
+                {isUr
+                  ? 'کسی بھی پارہ یا سورہ پر کلک کریں اور عربی متن کے ساتھ نیپالی اور اردو ترجمہ ایک ہی اسکرین میں پڑھیں۔'
+                  : isNe
+                    ? 'कुनै पनि पारा (१–३०) वा सूरह छान्नुहोस् र अरबी पाठसँगै नेपाली तथा उर्दू अनुवाद एउटै सफा मुसहफ स्क्रिनमा पढ्नुहोस्।'
+                    : 'Choose any Para (1–30) or Surah to open the auto-fitting Mushaf reader with Arabic script, Nepali & Urdu translations.'}
+              </p>
+            </div>
+
+            <div className="flex flex-col items-end gap-2 shrink-0">
+              <p
+                dir="rtl"
+                lang="ar"
+                style={{ fontFamily: QURAN_ARABIC_FONT }}
+                className="text-2xl sm:text-3xl font-bold text-amber-300"
+              >
+                بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
+              </p>
+              <button
+                type="button"
+                disabled={!dataset}
+                onClick={() => jumpToSurah(progress.lastSurahNumber, progress.lastAyahNumber)}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-amber-400 px-4 py-2 text-xs sm:text-sm font-extrabold text-[#063631] shadow-sm transition hover:bg-amber-300 disabled:opacity-60"
+              >
+                <Play className="h-4 w-4 fill-current shrink-0" />
+                <span>
+                  {isUr
+                    ? `جاری رکھیں: پارہ ${toArabicIndicDigits(lastReadPara.para)} · ${progress.lastVerseKey}`
+                    : isNe
+                      ? `अन्तिम पढाइ: पारा ${toNepaliDigits(lastReadPara.para)}${lastReadSurah ? ` (${lastReadSurah.nepaliName})` : ''} · ${progress.lastVerseKey}`
+                      : `Continue Para ${lastReadPara.para}${lastReadSurah ? ` · ${lastReadSurah.englishName}` : ''} (${progress.lastVerseKey})`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Controls Bar: 30 Paras vs 114 Surahs + Instant Search + Translation Mode */}
+        <section className="mss-glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-3 sm:p-4">
+          <div className="inline-flex rounded-xl bg-[#EBEFED] p-1 dark:bg-[#262B2A]">
+            <button
+              type="button"
+              onClick={() => setHubTab('paras')}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-bold transition ${
+                hubTab === 'paras'
+                  ? 'bg-[#005F56] text-white shadow-xs dark:bg-[#7DD6C9] dark:text-[#003732]'
+                  : 'text-[#3E4947] dark:text-[#BDC9C6]'
+              }`}
+            >
+              <LayoutGrid className="h-4 w-4" />
+              <span>{isUr ? '۳۰ پارے (Para)' : isNe ? '३० पारा (Para 1–30)' : '30 Paras (Juz 1–30)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setHubTab('surahs')}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-bold transition ${
+                hubTab === 'surahs'
+                  ? 'bg-[#005F56] text-white shadow-xs dark:bg-[#7DD6C9] dark:text-[#003732]'
+                  : 'text-[#3E4947] dark:text-[#BDC9C6]'
+              }`}
+            >
+              <List className="h-4 w-4" />
+              <span>{isUr ? '۱۱۴ سورتیں' : isNe ? '११४ सूरह (Surah)' : '114 Surahs'}</span>
+            </button>
+          </div>
+
+          <div className="relative flex-1 min-w-[200px] max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E7977]" />
+            <input
+              type="text"
+              value={hubFilter}
+              onChange={(e) => setHubFilter(e.target.value)}
+              placeholder={
+                hubTab === 'paras'
+                  ? isNe
+                    ? 'पारा नम्बर वा नाम खोज्नुहोस् (उदा. १, ३०, अम्मा)...'
+                    : 'Search Para number or name (e.g. 1, 30, Amma)...'
+                  : isNe
+                    ? 'सूरह नाम वा नम्बर खोज्नुहोस् (उदा. यासीन, ३६)...'
+                    : 'Search Surah name or number (e.g. Yasin, 36)...'
+              }
+              className="w-full min-h-[40px] rounded-xl border border-[#BDC9C6] bg-white pl-9 pr-3 text-xs sm:text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-white"
+            />
+          </div>
+
+          <div className="inline-flex items-center rounded-xl border border-[#BDC9C6]/80 bg-[#F1F4F2] p-1 dark:border-[#3E4947] dark:bg-[#1C2120]">
+            {(
+              [
+                { id: 'both' as const, label: 'ने + اردو' },
+                { id: 'ne' as const, label: 'नेपाली' },
+                { id: 'ur' as const, label: 'اردو' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => updateDisplay({ translationMode: opt.id })}
+                className={`h-8 rounded-lg px-2.5 text-xs font-bold transition ${
+                  displaySettings.translationMode === opt.id
+                    ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                    : 'text-[#3E4947] dark:text-[#BDC9C6]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* 30-PARA MUSHAF GRID OR 114-SURAH GRID */}
+        {!dataset ? (
+          <div className="mss-glass-card flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-3xl p-8 text-[#005F56] dark:text-[#7DD6C9]">
+            <Loader2 className="h-8 w-8 animate-spin" />
+            <p className="text-sm font-bold">
+              {isNe ? 'पूर्ण पवित्र कुरआन (३० पारा · ११४ सूरह) लोड हुँदैछ...' : 'Loading Complete Holy Quran (30 Paras · 114 Surahs)...'}
+            </p>
+          </div>
+        ) : hubTab === 'paras' ? (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
+            {filteredParas.map((p) => {
+              const isLastRead = lastReadPara.para === p.para;
+              return (
+                <button
+                  key={p.para}
+                  type="button"
+                  onClick={() => jumpToJuz(p.para)}
+                  className={`group relative flex flex-col justify-between rounded-2xl border p-4 text-left transition hover:-translate-y-0.5 ${
+                    isLastRead
+                      ? 'border-amber-500 bg-gradient-to-b from-[#FFFBF0] to-[#F3FAF7] shadow-sm dark:border-amber-400 dark:from-[#1A2A27] dark:to-[#13201E]'
+                      : 'border-[#BDC9C6]/80 bg-white/95 hover:border-[#005F56] dark:border-[#3E4947] dark:bg-[#181C1B] dark:hover:border-[#7DD6C9]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/40 bg-[#005F56] font-mono-num text-sm font-extrabold text-amber-200 shadow-2xs dark:bg-[#0D7A6F]">
+                      {isUr ? toArabicIndicDigits(p.para) : isNe ? toNepaliDigits(p.para) : p.para}
+                    </div>
+                    <span
+                      dir="rtl"
+                      lang="ar"
+                      style={{ fontFamily: QURAN_ARABIC_FONT }}
+                      className="text-xl font-bold leading-snug text-[#005F56] dark:text-[#7DD6C9] text-right"
+                    >
+                      {p.arabicName}
+                    </span>
+                  </div>
+
+                  <div className="mt-3">
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-[#844229] dark:text-amber-300">
+                      {isUr
+                        ? `پارہ ${toArabicIndicDigits(p.para)}`
+                        : isNe
+                          ? `पारा ${toNepaliDigits(p.para)}`
+                          : `Para ${p.para}`}
+                      {isLastRead ? (isNe ? ' · अन्तिम पढाइ' : ' · Last Read') : ''}
+                    </p>
+                    <h2 className="mt-0.5 font-display text-base font-bold text-[#181C1B] dark:text-white truncate">
+                      {isUr ? p.urduName : isNe ? p.nepaliName : p.englishName}
+                    </h2>
+                    <p className="mt-1 text-[11px] text-[#45645F] dark:text-[#ABCDC7] line-clamp-1">
+                      {isNe ? p.rangeLabelNe : p.rangeLabelEn}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {filteredHubSurahs.map((s) => (
+              <button
+                key={s.number}
+                type="button"
+                onClick={() => jumpToSurah(s.number, 1)}
+                className="mss-glass-card flex items-center justify-between gap-3 rounded-2xl p-3.5 text-left transition hover:-translate-y-0.5 hover:border-[#005F56] dark:hover:border-[#7DD6C9]"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#005F56] font-mono-num text-xs font-extrabold text-white dark:bg-[#7DD6C9] dark:text-[#003732]">
+                    {isNe ? toNepaliDigits(s.number) : s.number}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate font-display text-sm font-bold text-[#181C1B] dark:text-white">
+                      {s.nepaliName} · {s.englishName}
+                    </p>
+                    <p className="truncate text-[11px] text-[#45645F] dark:text-[#ABCDC7]">
+                      {isNe
+                        ? `पारा ${toNepaliDigits(s.startJuz)} · ${toNepaliDigits(s.ayahCount)} आयत · ${s.revelationPlace}`
+                        : `Para ${s.startJuz} · ${s.ayahCount} Ayahs · ${s.revelationPlaceEn}`}
+                    </p>
+                  </div>
+                </div>
+                <span
+                  dir="rtl"
+                  lang="ar"
+                  style={{ fontFamily: QURAN_ARABIC_FONT }}
+                  className="shrink-0 text-xl font-bold text-[#005F56] dark:text-[#7DD6C9]"
+                >
+                  {s.arabicShortName}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   const shellClass = isFullViewportMode
     ? `fixed inset-0 z-40 flex flex-col overflow-hidden ${themeStyles.shell}`
-    : `relative flex h-[calc(100vh-5.5rem)] min-h-[540px] flex-col overflow-hidden rounded-2xl border border-emerald-200/80 ${themeStyles.shell}`;
+    : `relative flex h-[calc(100dvh-5.5rem)] min-h-[540px] flex-col overflow-hidden rounded-2xl border border-emerald-200/80 ${themeStyles.shell}`;
 
   return (
     <div className={shellClass}>
@@ -529,12 +806,21 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
+            onClick={() => setViewMode('para-hub')}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-50 px-2.5 text-xs font-extrabold text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200 shrink-0"
+            title={isNe ? '३० पारा सूचीमा फर्कनुहोस्' : 'Back to 30 Paras Grid'}
+          >
+            <LayoutGrid className="h-4 w-4" />
+            <span className="hidden sm:inline">{isUr ? '۳۰ پارے' : isNe ? '३० पारा' : '30 Paras'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onExitReader}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-emerald-200/80 bg-emerald-50 px-2.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200 shrink-0"
+            className="inline-flex h-9 items-center gap-1 rounded-xl border border-emerald-200/80 bg-emerald-50 px-2.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200 shrink-0"
             title={isNe ? 'ड्यासबोर्डमा फर्कनुहोस्' : 'Back to Dashboard'}
           >
             <ArrowLeft className="h-4 w-4" />
-            <span className="hidden sm:inline">{isNe ? 'पछाडि' : 'Back'}</span>
           </button>
 
           <div className="min-w-0">
@@ -542,26 +828,25 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
               <BookOpen className="h-4 w-4 text-emerald-600 shrink-0" />
               <h1 className="font-display text-xs sm:text-sm font-extrabold truncate">
                 {isUr
-                  ? 'قرآن مجید — نیپالی اور اردو ترجمہ'
+                  ? `پارہ ${toArabicIndicDigits(activeParaInfo.para)} (${activeParaInfo.arabicName})`
                   : isNe
-                    ? 'पवित्र कुरआन — नेपाली र उर्दू अनुवाद'
-                    : 'HOLY QURAN — Nepali & Urdu Translation'}
+                    ? `पारा ${toNepaliDigits(activeParaInfo.para)} · ${activeParaInfo.nepaliName}`
+                    : `Para ${activeParaInfo.para} · ${activeParaInfo.englishName}`}
               </h1>
-              {dataset?.verified && (
-                <span
-                  title={isNe ? '११४ सूरह · ६,२३६ आयत सत्यापित अफलाइन डाटाबेस' : '114 Surahs · 6,236 Ayahs Verified Offline'}
-                  className="hidden md:inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800 shrink-0"
-                >
-                  <CheckCircle2 className="h-3 w-3" />
-                  {isUr ? '۱۱۴ سورتیں · آف لائن' : isNe ? '११४ सूरह · अफलाइन' : '114 Surahs · Offline'}
-                </span>
-              )}
+              <span
+                dir="rtl"
+                lang="ar"
+                style={{ fontFamily: QURAN_ARABIC_FONT }}
+                className="hidden md:inline text-sm font-bold text-emerald-700 dark:text-emerald-300 shrink-0"
+              >
+                {activeParaInfo.arabicName}
+              </span>
             </div>
             {activeSurah && activePage && (
               <p className={`text-[11px] truncate ${themeStyles.mutedText}`}>
                 {isNe
-                  ? `${activeSurah.nepaliName} (${toNepaliDigits(activeSurah.number)}) · पारा ${toNepaliDigits(activePage.juzNumber)} · आयत ${activePage.firstVerseKey}–${activePage.lastVerseKey}`
-                  : `${activeSurah.englishName} (${activeSurah.number}) · Juz ${activePage.juzNumber} · Ayah ${activePage.firstVerseKey}–${activePage.lastVerseKey}`}
+                  ? `${activeSurah.nepaliName} (${toNepaliDigits(activeSurah.number)}) · आयत ${activePage.firstVerseKey}–${activePage.lastVerseKey}`
+                  : `${activeSurah.englishName} (${activeSurah.number}) · Ayah ${activePage.firstVerseKey}–${activePage.lastVerseKey}`}
               </p>
             )}
           </div>
@@ -1311,21 +1596,35 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                         );
                       })
                     ) : (
-                      <div className="grid grid-cols-3 gap-2">
-                        {Array.from({ length: 30 }, (_, idx) => idx + 1).map((juz) => {
-                          const startPg = pagination?.juzToStartPage.get(juz) || 1;
+                      <div className="grid grid-cols-2 gap-2">
+                        {QURAN_30_PARAS.map((paraObj) => {
+                          const isCurrentPara = activeParaInfo.para === paraObj.para;
                           return (
                             <button
-                              key={juz}
+                              key={paraObj.para}
                               type="button"
-                              onClick={() => jumpToJuz(juz)}
-                              className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-center hover:border-emerald-600 hover:bg-emerald-50 dark:border-slate-800 dark:bg-slate-800/60"
+                              onClick={() => jumpToJuz(paraObj.para)}
+                              className={`rounded-xl border p-2.5 text-left transition ${
+                                isCurrentPara
+                                  ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/30'
+                                  : 'border-slate-200 bg-slate-50 hover:border-emerald-600 hover:bg-emerald-50 dark:border-slate-800 dark:bg-slate-800/60'
+                              }`}
                             >
-                              <p className="text-xs font-extrabold text-emerald-800 dark:text-emerald-300">
-                                {isNe ? `पारा ${toNepaliDigits(juz)}` : `Juz ${juz}`}
-                              </p>
-                              <p className="mt-0.5 text-[10px] text-slate-500">
-                                {isNe ? `पेज ${toNepaliDigits(startPg)}` : `Page ${startPg}`}
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[11px] font-extrabold text-emerald-800 dark:text-emerald-300">
+                                  {isNe ? `पारा ${toNepaliDigits(paraObj.para)}` : `Para ${paraObj.para}`}
+                                </span>
+                                <span
+                                  dir="rtl"
+                                  lang="ar"
+                                  style={{ fontFamily: QURAN_ARABIC_FONT }}
+                                  className="text-sm font-bold text-emerald-900 dark:text-emerald-200"
+                                >
+                                  {paraObj.arabicName}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 truncate text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                                {isNe ? paraObj.nepaliName : paraObj.englishName}
                               </p>
                             </button>
                           );

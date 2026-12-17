@@ -1,6 +1,20 @@
 import type { ComputerLabId } from './computerCurriculumTypes';
 
 export const COMPUTER_PROGRESS_STORAGE_KEY = 'my_smart_school_computer_progress_v1';
+const ACTIVE_ACCOUNT_SCOPE_KEY = 'my_smart_school_active_account_scope_v1';
+
+function getScopedComputerProgressKey(): string {
+  if (typeof localStorage === 'undefined') return COMPUTER_PROGRESS_STORAGE_KEY;
+  try {
+    const scope = (localStorage.getItem(ACTIVE_ACCOUNT_SCOPE_KEY) || '').trim();
+    if (scope && scope !== 'local') {
+      return `${COMPUTER_PROGRESS_STORAGE_KEY}_${scope}`;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return COMPUTER_PROGRESS_STORAGE_KEY;
+}
 
 export interface ComputerChapterTestResult {
   chapterId: string;
@@ -80,7 +94,7 @@ export function loadComputerProgress(): ComputerProgressState {
     return { ...DEFAULT_STATE };
   }
   try {
-    const raw = localStorage.getItem(COMPUTER_PROGRESS_STORAGE_KEY);
+    const raw = localStorage.getItem(getScopedComputerProgressKey());
     if (!raw) return { ...DEFAULT_STATE };
     const parsed = JSON.parse(raw) as Partial<ComputerProgressState>;
     return {
@@ -117,13 +131,17 @@ export function saveComputerProgress(state: ComputerProgressState): ComputerProg
   };
   if (typeof localStorage !== 'undefined') {
     try {
-      localStorage.setItem(COMPUTER_PROGRESS_STORAGE_KEY, JSON.stringify(next));
+      localStorage.setItem(getScopedComputerProgressKey(), JSON.stringify(next));
     } catch {
       // ignore storage quota errors
     }
   }
   emit(next);
   return next;
+}
+
+export function notifyComputerProgressScopeChanged(): void {
+  emit(loadComputerProgress());
 }
 
 export function subscribeComputerProgress(listener: Listener): () => void {

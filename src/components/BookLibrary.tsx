@@ -94,19 +94,24 @@ export const BookLibrary: React.FC<{
     void listCachedPdfIds().then((ids) => setCachedIds(new Set(ids)));
   }, [books.length]);
 
-  // Classrooms visible in current role: Students cannot open archived classes unless Parent allowed it
+  // Strict per-child isolation: Students ONLY ever see their assigned activeClassroom
   const accessibleClassrooms = useMemo(() => {
     if (isParentView) return classrooms;
-    return classrooms.filter((c) => canStudentAccessClassroom(c));
-  }, [classrooms, isParentView]);
+    if (activeClassroom) return [activeClassroom];
+    return classrooms.filter((c) => canStudentAccessClassroom(c)).slice(0, 1);
+  }, [classrooms, isParentView, activeClassroom]);
 
   const accessibleClassroomIds = useMemo(
     () => new Set(accessibleClassrooms.map((c) => c.id)),
     [accessibleClassrooms]
   );
 
-  // Reset filter safely if Student was viewing a classroom that is now locked/archived
+  // Reset filter safely if Student or classroom changed
   useEffect(() => {
+    if (!isParentView) {
+      if (selectedClassroomFilter !== 'active') setSelectedClassroomFilter('active');
+      return;
+    }
     if (
       selectedClassroomFilter !== 'active' &&
       selectedClassroomFilter !== 'all' &&
@@ -114,15 +119,15 @@ export const BookLibrary: React.FC<{
     ) {
       setSelectedClassroomFilter('active');
     }
-  }, [selectedClassroomFilter, accessibleClassroomIds]);
+  }, [isParentView, selectedClassroomFilter, accessibleClassroomIds]);
 
   const resolvedTargetClassId = useMemo(() => {
+    if (!isParentView) {
+      return activeClassroom?.id || accessibleClassrooms[0]?.id || null;
+    }
     if (selectedClassroomFilter === 'all') return null;
     if (selectedClassroomFilter === 'active') {
-      if (activeClassroom && (isParentView || canStudentAccessClassroom(activeClassroom))) {
-        return activeClassroom.id;
-      }
-      return accessibleClassrooms[0]?.id || activeClassroom?.id || null;
+      return activeClassroom?.id || accessibleClassrooms[0]?.id || null;
     }
     return selectedClassroomFilter;
   }, [selectedClassroomFilter, activeClassroom, isParentView, accessibleClassrooms]);
@@ -243,9 +248,13 @@ export const BookLibrary: React.FC<{
             {isNe ? 'डिजिटल किताब पुस्तकालय' : 'Digital Book Library'}
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            {isNe
-              ? `${books.length} वटा पाठ्यपुस्तक · ${subjects.length} विषय · १००% अफलाइन सुरक्षित`
-              : `${books.length} ${books.length === 1 ? 'textbook' : 'textbooks'} across ${subjects.length} subjects · Stored 100% locally`}
+            {isParentView
+              ? isNe
+                ? `${books.length} वटा पाठ्यपुस्तक · ${subjects.length} विषय · १००% अफलाइन सुरक्षित`
+                : `${books.length} ${books.length === 1 ? 'textbook' : 'textbooks'} across ${subjects.length} subjects · Stored 100% locally`
+              : isNe
+                ? `${normalizeClassLabelForUi(activeClassroom?.name, activeClassroom?.gradeNumber || 1)} · ${classScopedBooks.length} वटा पाठ्यपुस्तक · १००% अफलाइन सुरक्षित`
+                : `${normalizeClassLabelForUi(activeClassroom?.name, activeClassroom?.gradeNumber || 1)} · ${classScopedBooks.length} ${classScopedBooks.length === 1 ? 'textbook' : 'textbooks'} · Stored 100% locally`}
           </p>
         </div>
 
@@ -270,7 +279,7 @@ export const BookLibrary: React.FC<{
             <button
               type="button"
               onClick={() => setUploadOpen(true)}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#005F56] px-4 py-2 text-sm font-semibold text-white hover:bg-[#004A43] dark:bg-[#7DD6C9] dark:text-[#003732] whitespace-nowrap"
             >
               <FileUp className="h-4 w-4" />
               <span>{isNe ? 'PDF किताब थप्नुहोस्' : 'Add PDF Textbook'}</span>
@@ -358,7 +367,7 @@ export const BookLibrary: React.FC<{
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={isNe ? 'किताब, विषय वा पाठ खोज्नुहोस्...' : 'Search book, subject, or chapter...'}
-            className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            className="w-full rounded-xl border border-[#BDC9C6]/80 bg-white py-2.5 pl-10 pr-4 text-sm text-[#171D1C] placeholder:text-[#6F7977] focus:border-[#005F56] focus:outline-none focus:ring-2 focus:ring-[#005F56]/20 dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#F0F5F3]"
           />
         </div>
 
@@ -366,10 +375,10 @@ export const BookLibrary: React.FC<{
           <button
             type="button"
             onClick={() => setSelectedSubjectId('all')}
-            className={`rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               selectedSubjectId === 'all'
-                ? 'bg-blue-700 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                : 'bg-[#EBEFED] text-[#3E4947] hover:bg-[#E1E7E4] dark:bg-[#1C2120] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A]'
             }`}
           >
             {isNe ? `सबै विषय (${classScopedBooks.length})` : `All Subjects (${classScopedBooks.length})`}
@@ -382,7 +391,7 @@ export const BookLibrary: React.FC<{
                 setSelectedSubjectId('all');
               }}
               aria-label="कक्षा छान्नुहोस्"
-              className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200"
+              className="rounded-lg border border-[#005F56]/30 bg-[#005F56]/10 px-3 py-2 text-xs font-semibold text-[#005F56] dark:border-[#7DD6C9]/35 dark:bg-[#005F56]/25 dark:text-[#7DD6C9]"
             >
               <option value="active">
                 चालू कक्षा: {normalizeClassLabelForUi(activeClassroom?.name, activeClassroom?.gradeNumber)}
@@ -405,10 +414,10 @@ export const BookLibrary: React.FC<{
                 key={sub.id}
                 type="button"
                 onClick={() => setSelectedSubjectId(sub.id)}
-                className={`rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   selectedSubjectId === sub.id
-                    ? 'bg-blue-700 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                    : 'bg-[#EBEFED] text-[#3E4947] hover:bg-[#E1E7E4] dark:bg-[#1C2120] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A]'
                 }`}
               >
                 {sub.name} ({count})

@@ -1195,8 +1195,30 @@ export async function startServer(options?: { port?: number; host?: string }) {
 
   // 8. PARENT AUTHENTICATION + COMPLETE OFFLINE UPDATE CENTER (Protected by Server Parent Auth)
 
+  // Guard single-PC local-disk routes strictly to loopback (Electron Desktop / localhost).
+  // On public multi-user cloud deployments, every browser user is 100% isolated via Firebase Auth + Firestore.
+  const isLoopbackClient = (req: Request): boolean => {
+    const host = (req.hostname || '').toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
+    const rawIp = (req.ip || req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+    return rawIp === '127.0.0.1' || rawIp === '::1';
+  };
+
   // --- Parent Security & Authentication API ---
-  app.get('/api/auth/status', (_req: Request, res: Response) => {
+  app.get('/api/auth/status', (req: Request, res: Response) => {
+    if (!isLoopbackClient(req)) {
+      res.json({
+        configured: false,
+        setupCompleted: false,
+        parentName: null,
+        recoveryQuestion: null,
+        autoLockMinutes: 15,
+        lockoutRemainingSeconds: 0,
+        testingMode: false,
+        multiTenantWebMode: true,
+      });
+      return;
+    }
     const authStatus = authEngine.getStatus();
     const persistedSetup = silentBackupEngine.readParentSetupState();
     const configured = authStatus.configured || Boolean(persistedSetup?.setupCompleted);
@@ -1354,7 +1376,11 @@ export async function startServer(options?: { port?: number; host?: string }) {
   const isParentSetupProtected = (): boolean =>
     authEngine.getStatus().configured || Boolean(silentBackupEngine.readParentSetupState()?.setupCompleted);
 
-  app.get('/api/silent-backup/status', (_req: Request, res: Response) => {
+  app.get('/api/silent-backup/status', (req: Request, res: Response) => {
+    if (!isLoopbackClient(req)) {
+      res.json({ enabled: false, multiTenantWebMode: true, verifiedCount: 0 });
+      return;
+    }
     try {
       res.json(silentBackupEngine.getStatus());
     } catch (err) {
@@ -1363,6 +1389,14 @@ export async function startServer(options?: { port?: number; host?: string }) {
   });
 
   app.post('/api/silent-backup/save', updateJsonParser, silentBackupTextParser, (req: Request, res: Response) => {
+    if (!isLoopbackClient(req)) {
+      res.status(403).json({
+        ok: false,
+        verified: false,
+        error: 'Server disk silent backup is disabled on public multi-user web hosts.',
+      });
+      return;
+    }
     try {
       const limit = checkBucketRateLimit(silentBackupRateBuckets, 30, req);
       if (!limit.allowed) {
@@ -1411,6 +1445,10 @@ export async function startServer(options?: { port?: number; host?: string }) {
   });
 
   app.get('/api/silent-backup/latest', (req: Request, res: Response) => {
+    if (!isLoopbackClient(req)) {
+      res.status(403).json({ ok: false, error: 'Server disk silent backup is desktop/localhost only.' });
+      return;
+    }
     if (isParentSetupProtected() && !requireParentAuth(req, res)) return;
     try {
       const result = silentBackupEngine.loadVerifiedBackup();
@@ -1425,6 +1463,10 @@ export async function startServer(options?: { port?: number; host?: string }) {
   });
 
   app.get('/api/silent-backup/restore/:backupId', (req: Request, res: Response) => {
+    if (!isLoopbackClient(req)) {
+      res.status(403).json({ ok: false, error: 'Server disk silent backup is desktop/localhost only.' });
+      return;
+    }
     if (isParentSetupProtected() && !requireParentAuth(req, res)) return;
     try {
       const backupId = typeof req.params.backupId === 'string' ? req.params.backupId.trim() : '';

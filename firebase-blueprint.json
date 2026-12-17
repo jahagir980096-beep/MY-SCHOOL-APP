@@ -1,0 +1,426 @@
+{
+  "entities": {
+    "UserAccountProfile": {
+      "title": "UserAccountProfile",
+      "description": "Private Google-authenticated user profile for My Smart School Nepal storing display info, active grade, study preferences, and streak metrics.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified Gmail / Google account email."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Parent or student display name."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional Google profile photo URL."
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Active student name."
+        },
+        "activeGrade": {
+          "type": "integer",
+          "description": "Current Nepal CDC class grade (1 to 10)."
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["ne", "en", "ur"],
+          "description": "Active UI language."
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["system", "light", "dark"],
+          "description": "Preferred color theme."
+        },
+        "dailyGoalMinutes": {
+          "type": "integer",
+          "description": "Daily study goal in minutes (5 to 300)."
+        },
+        "stars": {
+          "type": "integer",
+          "description": "Total earned learning stars."
+        },
+        "streakDays": {
+          "type": "integer",
+          "description": "Current consecutive study streak days."
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["student", "parent"],
+          "description": "Preferred landing portal mode (non-privileged UI preference; parent lock still enforced)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of profile creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "email",
+        "displayName",
+        "studentName",
+        "activeGrade",
+        "preferredLanguage",
+        "themeMode",
+        "dailyGoalMinutes",
+        "stars",
+        "streakDays",
+        "accountType",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReadingProgressRecord": {
+      "title": "ReadingProgressRecord",
+      "description": "Per-book reading progress synchronized across devices for a Google-signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "subjectName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "lastPage": {
+          "type": "integer"
+        },
+        "totalPages": {
+          "type": "integer"
+        },
+        "totalReadingMinutes": {
+          "type": "integer"
+        },
+        "bookmarksCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "bookId",
+        "bookTitle",
+        "subjectName",
+        "lastPage",
+        "totalPages",
+        "totalReadingMinutes",
+        "bookmarksCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudySessionRecord": {
+      "title": "StudySessionRecord",
+      "description": "Logged student study activity entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "activityType": {
+          "type": "string",
+          "enum": ["reading", "ai_teacher", "practice_qa", "exam", "homework", "science_lab", "computer_lab", "quran"]
+        },
+        "durationMinutes": {
+          "type": "integer"
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "subjectName",
+        "activityType",
+        "durationMinutes",
+        "dateKey",
+        "summary",
+        "createdAt"
+      ]
+    },
+    "ScienceProgressRecord": {
+      "title": "ScienceProgressRecord",
+      "description": "Student progress on Grade 1-10 Science Knowledge concepts, experiments, and quizzes.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "grade": {
+          "type": "integer"
+        },
+        "branch": {
+          "type": "string",
+          "enum": ["biology", "physics", "chemistry", "earth_space"]
+        },
+        "topicTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "experimentDone": {
+          "type": "boolean"
+        },
+        "quizScore": {
+          "type": "integer"
+        },
+        "quizTotal": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "grade",
+        "branch",
+        "topicTitle",
+        "experimentDone",
+        "quizScore",
+        "quizTotal",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AssignmentRecord": {
+      "title": "AssignmentRecord",
+      "description": "Homework assignment managed by parent and submitted by student.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "subjectName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "dueDate": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["assigned", "submitted", "reviewed"]
+        },
+        "studentSubmission": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "parentFeedback": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "grade": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "description",
+        "subjectName",
+        "dueDate",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChildProfileRecord": {
+      "title": "ChildProfileRecord",
+      "description": "Parent-created child login profile with assigned grade (1-10) and salted PBKDF2/SHA-256 passcode hash (never plaintext).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "loginId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_.\\-]+$"
+        },
+        "gradeNumber": {
+          "type": "integer"
+        },
+        "academicYear": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "dailyGoalMinutes": {
+          "type": "integer"
+        },
+        "passcodeHash": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "avatarColor": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "loginId",
+        "gradeNumber",
+        "academicYear",
+        "dailyGoalMinutes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "System administrator marker document managed via console/bootstrap only.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccountProfile" },
+      "description": "Private Google-authenticated user profile and learning preferences."
+    },
+    "/users/{userId}/readingProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/ReadingProgressRecord" },
+      "description": "Per-book reading progress synced for the user."
+    },
+    "/users/{userId}/studySessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/StudySessionRecord" },
+      "description": "Study session log entries owned by the user."
+    },
+    "/users/{userId}/scienceProgress/{topicId}": {
+      "schema": { "$ref": "#/entities/ScienceProgressRecord" },
+      "description": "Grade 1-10 Science Knowledge quiz and experiment completion records."
+    },
+    "/users/{userId}/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/AssignmentRecord" },
+      "description": "Homework assignments and review records owned by the user account."
+    },
+    "/users/{userId}/children/{childId}": {
+      "schema": { "$ref": "#/entities/ChildProfileRecord" },
+      "description": "Parent-created child IDs with assigned class (1-10) and hashed passcode."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Read-only admin membership registry for RBAC lookups."
+    }
+  }
+}

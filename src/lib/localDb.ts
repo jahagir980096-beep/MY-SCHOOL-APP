@@ -21,7 +21,8 @@ import type {
 } from '../types';
 import { getPdfFromIndexedDbOnly, listCachedPdfIds, savePdfLocally } from './offlineStorage';
 
-const DB_NAME = 'my_smart_school_offline_db_v1';
+const DEFAULT_LOCAL_DB_NAME = 'my_smart_school_offline_db_v1';
+const ACTIVE_DB_SCOPE_KEY = 'my_smart_school_active_account_scope_v1';
 const DB_VERSION = 3;
 
 export type StoreName =
@@ -63,12 +64,70 @@ const ALL_STORES: StoreName[] = [
   'customQa',
 ];
 
+function sanitizeScopeId(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed === 'local') return 'local';
+  const stripped = trimmed.startsWith('u_') ? trimmed.slice(2) : trimmed;
+  const cleaned = stripped.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+  if (!cleaned) return 'local';
+  return `u_${cleaned}`;
+}
+
+function readPersistedDbScope(): string {
+  try {
+    if (typeof localStorage === 'undefined') return 'local';
+    const raw = localStorage.getItem(ACTIVE_DB_SCOPE_KEY);
+    return sanitizeScopeId(raw);
+  } catch {
+    return 'local';
+  }
+}
+
+let activeDbScope: string = readPersistedDbScope();
 let dbPromise: Promise<IDBDatabase> | null = null;
+
+export function getActiveLocalDbScope(): string {
+  return activeDbScope;
+}
+
+export function getDbNameForScope(scope: string): string {
+  return scope === 'local' ? DEFAULT_LOCAL_DB_NAME : `my_smart_school_${scope}_v1`;
+}
+
+export async function setActiveLocalDbScope(rawScope: string | null | undefined): Promise<string> {
+  const nextScope = sanitizeScopeId(rawScope);
+  if (nextScope !== activeDbScope) {
+    const prevPromise = dbPromise;
+    dbPromise = null;
+    if (prevPromise) {
+      try {
+        const prevDb = await prevPromise;
+        prevDb.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+    activeDbScope = nextScope;
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (nextScope === 'local') {
+        localStorage.removeItem(ACTIVE_DB_SCOPE_KEY);
+      } else {
+        localStorage.setItem(ACTIVE_DB_SCOPE_KEY, nextScope);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return activeDbScope;
+}
 
 function openLocalDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
+  const dbName = getDbNameForScope(activeDbScope);
   dbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    const req = indexedDB.open(dbName, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
       for (const store of ALL_STORES) {
@@ -318,12 +377,18 @@ export async function dbClearStore(storeName: StoreName): Promise<void> {
   });
 }
 
-const ACCOUNT_MIRROR_KEY = 'my_smart_school_account_mirror_v3';
+const ACCOUNT_MIRROR_BASE_KEY = 'my_smart_school_account_mirror_v3';
+
+function getScopedAccountMirrorKey(): string {
+  return activeDbScope === 'local'
+    ? ACCOUNT_MIRROR_BASE_KEY
+    : `${ACCOUNT_MIRROR_BASE_KEY}_${activeDbScope}`;
+}
 
 function readAccountMirror(): LocalAuthAccount | null {
   try {
     if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(ACCOUNT_MIRROR_KEY);
+    const raw = localStorage.getItem(getScopedAccountMirrorKey());
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<LocalAuthAccount>;
     if (parsed && parsed.id === 'primary' && typeof parsed.parentName === 'string') {
@@ -338,7 +403,7 @@ function readAccountMirror(): LocalAuthAccount | null {
 function writeAccountMirror(account: LocalAuthAccount): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(ACCOUNT_MIRROR_KEY, JSON.stringify(account));
+    localStorage.setItem(getScopedAccountMirrorKey(), JSON.stringify(account));
   } catch {
     // ignore storage quota errors
   }
@@ -347,7 +412,7 @@ function writeAccountMirror(account: LocalAuthAccount): void {
 export async function clearLocalAccount(): Promise<void> {
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(ACCOUNT_MIRROR_KEY);
+      localStorage.removeItem(getScopedAccountMirrorKey());
     }
   } catch {
     // ignore storage errors
@@ -384,27 +449,29 @@ export async function getLocalAccount(): Promise<LocalAuthAccount | null> {
     }
     return mirrored;
   }
-  // Electron durable disk fallback (survives close, restart, crash, and app updates)
-  const desk = getDesktopSetupBridge();
-  if (desk?.getParentSetupState) {
-    try {
-      const persisted = await desk.getParentSetupState();
-      if (persisted?.setupCompleted && persisted.account && persisted.account.parentName) {
-        const restored: LocalAuthAccount = {
-          ...persisted.account,
-          id: 'primary',
-          setupCompleted: true,
-        };
-        writeAccountMirror(restored);
-        try {
-          await dbPut('meta', restored);
-        } catch {
-          // ignore if IDB write fails
+  // Electron durable disk fallback ONLY for local offline-only scope (never overwrite a Gmail user's isolated DB)
+  if (activeDbScope === 'local') {
+    const desk = getDesktopSetupBridge();
+    if (desk?.getParentSetupState) {
+      try {
+        const persisted = await desk.getParentSetupState();
+        if (persisted?.setupCompleted && persisted.account && persisted.account.parentName) {
+          const restored: LocalAuthAccount = {
+            ...persisted.account,
+            id: 'primary',
+            setupCompleted: true,
+          };
+          writeAccountMirror(restored);
+          try {
+            await dbPut('meta', restored);
+          } catch {
+            // ignore if IDB write fails
+          }
+          return restored;
         }
-        return restored;
+      } catch {
+        // ignore IPC failure
       }
-    } catch {
-      // ignore IPC failure
     }
   }
   return null;
@@ -417,9 +484,11 @@ export async function saveLocalAccount(account: LocalAuthAccount): Promise<void>
     setupCompleted: true,
   };
   writeAccountMirror(normalized);
-  const desk = getDesktopSetupBridge();
-  if (desk?.saveParentSetupState) {
-    void desk.saveParentSetupState(normalized).catch(() => {});
+  if (activeDbScope === 'local') {
+    const desk = getDesktopSetupBridge();
+    if (desk?.saveParentSetupState) {
+      void desk.saveParentSetupState(normalized).catch(() => {});
+    }
   }
   return dbPut('meta', normalized);
 }

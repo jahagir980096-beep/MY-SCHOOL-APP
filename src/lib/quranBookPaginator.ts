@@ -168,6 +168,20 @@ export const DEFAULT_QURAN_PROGRESS: QuranReadingProgress = {
 
 const DISPLAY_SETTINGS_KEY = 'my_smart_school_quran_nepali_display_v3';
 const READING_PROGRESS_KEY = 'my_smart_school_quran_nepali_progress_v1';
+const ACTIVE_ACCOUNT_SCOPE_KEY = 'my_smart_school_active_account_scope_v1';
+
+function getScopedQuranProgressKey(): string {
+  if (typeof window === 'undefined') return READING_PROGRESS_KEY;
+  try {
+    const scope = (window.localStorage.getItem(ACTIVE_ACCOUNT_SCOPE_KEY) || '').trim();
+    if (scope && scope !== 'local') {
+      return `${READING_PROGRESS_KEY}_${scope}`;
+    }
+  } catch {
+    // ignore
+  }
+  return READING_PROGRESS_KEY;
+}
 
 export function clampNumber(value: number, min: number, max: number, fallback: number): number {
   if (!Number.isFinite(value)) return fallback;
@@ -211,7 +225,7 @@ export function saveQuranDisplaySettings(settings: QuranDisplaySettings): void {
 export function loadQuranReadingProgress(): QuranReadingProgress {
   if (typeof window === 'undefined') return { ...DEFAULT_QURAN_PROGRESS };
   try {
-    const raw = window.localStorage.getItem(READING_PROGRESS_KEY);
+    const raw = window.localStorage.getItem(getScopedQuranProgressKey());
     if (!raw) return { ...DEFAULT_QURAN_PROGRESS };
     const parsed = JSON.parse(raw) as Partial<QuranReadingProgress>;
     const lastSurahNumber = clampNumber(Number(parsed.lastSurahNumber), 1, 114, 1);
@@ -239,7 +253,7 @@ export function loadQuranReadingProgress(): QuranReadingProgress {
 export function saveQuranReadingProgress(progress: QuranReadingProgress): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(READING_PROGRESS_KEY, JSON.stringify(progress));
+    window.localStorage.setItem(getScopedQuranProgressKey(), JSON.stringify(progress));
   } catch {
     // ignore quota errors
   }

@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  Code2,
   Eye,
   FlaskConical,
   HelpCircle,
@@ -44,8 +45,9 @@ import {
 import { ComputerVisualDiagram } from './computer/ComputerVisualDiagrams';
 import { ComputerPracticalLab } from './computer/ComputerPracticalLab';
 import { TypingMasterLab } from './computer/TypingMasterLab';
+import { CodingPlaygroundLab } from './computer/CodingPlaygroundLab';
 
-type ComputerWorkspaceTab = 'lessons' | 'labs' | 'typing' | 'test' | 'gallery';
+export type ComputerWorkspaceTab = 'lessons' | 'coding' | 'labs' | 'typing' | 'test' | 'gallery';
 
 const GRADE_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 
@@ -57,8 +59,13 @@ function toNeNum(n: number): string {
     .join('');
 }
 
-export const ComputerSubjectView: React.FC = () => {
-  const { activeClassroom, preferredLanguage } = useSchool();
+interface ComputerSubjectViewProps {
+  initialTab?: ComputerWorkspaceTab;
+}
+
+export const ComputerSubjectView: React.FC<ComputerSubjectViewProps> = ({ initialTab }) => {
+  const { effectiveRole, activeClassroom, preferredLanguage } = useSchool();
+  const isParentView = effectiveRole === 'parent';
   const [progress, setProgress] = useState<ComputerProgressState>(() => loadComputerProgress());
 
   const initialGrade = useMemo(() => {
@@ -69,10 +76,16 @@ export const ComputerSubjectView: React.FC = () => {
 
   const [selectedGrade, setSelectedGrade] = useState<number>(initialGrade);
   const [lang, setLang] = useState<ComputerLang>(preferredLanguage === 'en' ? 'en' : 'ne');
-  const [activeTab, setActiveTab] = useState<ComputerWorkspaceTab>('lessons');
+  const [activeTab, setActiveTab] = useState<ComputerWorkspaceTab>(initialTab || 'lessons');
   const [selectedChapterNum, setSelectedChapterNum] = useState<number>(1);
   const [selectedLessonNum, setSelectedLessonNum] = useState<number>(1);
   const [activeLabId, setActiveLabId] = useState<ComputerLabId>('mouse');
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   // Interactive Lesson Quiz State
   const [mcqChoice, setMcqChoice] = useState<Record<string, number>>({});
@@ -286,26 +299,28 @@ export const ComputerSubjectView: React.FC = () => {
           </div>
         </div>
 
-        {/* Grade 1-10 Selector (Uniform Grid — No Layout Jumps Across Classes) */}
-        <div className="mt-4 grid grid-cols-5 sm:grid-cols-10 gap-1.5">
-          {GRADE_NUMBERS.map((g) => {
-            const active = selectedGrade === g;
-            return (
-              <button
-                key={g}
-                type="button"
-                onClick={() => handleSelectGrade(g)}
-                className={`rounded-xl px-2 py-2 text-center text-xs font-extrabold transition ${
-                  active
-                    ? 'bg-amber-400 text-slate-950 shadow-sm ring-2 ring-amber-200'
-                    : 'bg-white/15 text-white hover:bg-white/25'
-                }`}
-              >
-                {isNe ? `कक्षा ${toNeNum(g)}` : `Class ${g}`}
-              </button>
-            );
-          })}
-        </div>
+        {/* Grade 1-10 Selector (Parent Mode ONLY — Students strictly view their assigned class) */}
+        {isParentView && (
+          <div className="mt-4 grid grid-cols-5 sm:grid-cols-10 gap-1.5">
+            {GRADE_NUMBERS.map((g) => {
+              const active = selectedGrade === g;
+              return (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => handleSelectGrade(g)}
+                  className={`rounded-xl px-2 py-2 text-center text-xs font-extrabold transition ${
+                    active
+                      ? 'bg-amber-400 text-slate-950 shadow-sm ring-2 ring-amber-200'
+                      : 'bg-white/15 text-white hover:bg-white/25'
+                  }`}
+                >
+                  {isNe ? `कक्षा ${toNeNum(g)}` : `Class ${g}`}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Class Progress Summary Strip */}
         <div className="mt-4 grid grid-cols-2 sm:grid-cols-5 gap-2">
@@ -369,16 +384,22 @@ export const ComputerSubjectView: React.FC = () => {
               icon: <BookOpen className="h-4 w-4 shrink-0" />,
             },
             {
-              id: 'labs',
-              ne: 'प्रयोगात्मक ल्याब (११)',
-              en: 'Practical Labs (11)',
-              icon: <FlaskConical className="h-4 w-4 shrink-0" />,
+              id: 'coding',
+              ne: 'कोडिङ स्टुडियो (Blocks·Web·Python)',
+              en: 'Coding Studio (Blocks·Web·Python)',
+              icon: <Code2 className="h-4 w-4 shrink-0" />,
             },
             {
               id: 'typing',
               ne: 'Typing Master',
               en: 'Typing Master',
               icon: <Keyboard className="h-4 w-4 shrink-0" />,
+            },
+            {
+              id: 'labs',
+              ne: 'प्रयोगात्मक ल्याब (११)',
+              en: 'Practical Labs (11)',
+              icon: <FlaskConical className="h-4 w-4 shrink-0" />,
             },
             {
               id: 'test',
@@ -1039,7 +1060,14 @@ export const ComputerSubjectView: React.FC = () => {
       )}
 
       {/* =====================================================================
-          TAB 2: 11 INTERACTIVE PRACTICAL LABS
+          TAB 2: MODERN CODING STUDIO (BLOCKS + HTML/CSS + PYTHON)
+          ===================================================================== */}
+      {activeTab === 'coding' && (
+        <CodingPlaygroundLab lang={lang} grade={selectedGrade} />
+      )}
+
+      {/* =====================================================================
+          TAB 3: 11 INTERACTIVE PRACTICAL LABS
           ===================================================================== */}
       {activeTab === 'labs' && (
         <ComputerPracticalLab
@@ -1050,7 +1078,7 @@ export const ComputerSubjectView: React.FC = () => {
       )}
 
       {/* =====================================================================
-          TAB 3: DEDICATED TYPING MASTER
+          TAB 4: DEDICATED TYPING MASTER
           ===================================================================== */}
       {activeTab === 'typing' && <TypingMasterLab lang={lang} />}
 

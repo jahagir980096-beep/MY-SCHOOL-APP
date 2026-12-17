@@ -76,15 +76,45 @@ export async function autoRegisterCachedCdcBooks(ownerId: string): Promise<numbe
   ]);
 
   const now = Date.now();
+  const allClassrooms = [...existingClassrooms];
+  const classroomsToCreate: ClassroomRecord[] = [];
   const subjectsToCreate: Subject[] = [];
-  const booksToCreate: Book[] = [];
+  const booksToUpsert: Book[] = [];
   const allSubjects = [...existingSubjects];
 
-  const isBookAlreadyRegistered = (catalogId: string, fileName: string, titleNe: string, titleEn: string) => {
+  const ensureClassroomForGrade = (gradeNumber: number): ClassroomRecord => {
+    const found =
+      allClassrooms.find((c) => c.gradeNumber === gradeNumber) ||
+      (gradeNumber === 1
+        ? allClassrooms.find((c) => c.id === DEFAULT_GRADE1_CLASSROOM_ID)
+        : undefined);
+    if (found) return found;
+
+    const id = gradeNumber === 1 ? DEFAULT_GRADE1_CLASSROOM_ID : `class_grade_${gradeNumber}`;
+    const created: ClassroomRecord = {
+      id,
+      ownerId,
+      name: toNepaliClassLabel(gradeNumber),
+      gradeNumber,
+      academicYear: '2083 BS (2026-2027)',
+      description: `नेपाल पाठ्यक्रम ${toNepaliClassLabel(gradeNumber)} का आधिकारिक पाठ्यपुस्तकहरू।`,
+      status: 'active',
+      allowStudentViewWhenArchived: false,
+      startedAt: now,
+      isDefaultGrade1: gradeNumber === 1 ? true : undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+    allClassrooms.push(created);
+    classroomsToCreate.push(created);
+    return created;
+  };
+
+  const findRegisteredBook = (catalogId: string, fileName: string, titleNe: string, titleEn: string) => {
     const fnLower = fileName.toLowerCase();
     const tNeLower = titleNe.toLowerCase();
     const tEnLower = titleEn.toLowerCase();
-    return existingBooks.some((b) => {
+    return existingBooks.find((b) => {
       if (b.id === catalogId) return true;
       if (b.fileName.toLowerCase() === fnLower) return true;
       if (b.title.toLowerCase() === tNeLower || (tEnLower && b.title.toLowerCase() === tEnLower)) return true;
@@ -95,23 +125,13 @@ export async function autoRegisterCachedCdcBooks(ownerId: string): Promise<numbe
 
   for (const item of NEPAL_CDC_CLASS_1_TO_10_CATALOG) {
     if (!cachedSet.has(item.id)) continue;
-    if (isBookAlreadyRegistered(item.id, item.fileName, item.titleNe, item.titleEn)) continue;
 
-    const classroom =
-      existingClassrooms.find((c) => c.gradeNumber === item.gradeNumber) ||
-      (item.gradeNumber === 1
-        ? existingClassrooms.find((c) => c.id === DEFAULT_GRADE1_CLASSROOM_ID)
-        : undefined);
-    const classroomId = classroom?.id;
+    const classroom = ensureClassroomForGrade(item.gradeNumber);
+    const classroomId = classroom.id;
 
     let subject = allSubjects.find(
-      (s) =>
-        isSameSubjectName(s.name, item.subjectName) &&
-        (classroomId ? s.classroomId === classroomId : !s.classroomId)
+      (s) => isSameSubjectName(s.name, item.subjectName) && s.classroomId === classroomId
     );
-    if (!subject && !classroomId) {
-      subject = allSubjects.find((s) => isSameSubjectName(s.name, item.subjectName));
-    }
 
     if (!subject) {
       const { colorKey, iconKey } = resolveSubjectColorAndIcon(item.subjectName);
@@ -134,6 +154,22 @@ export async function autoRegisterCachedCdcBooks(ownerId: string): Promise<numbe
       subject = newSub;
     }
 
+    const existingBook = findRegisteredBook(item.id, item.fileName, item.titleNe, item.titleEn);
+    if (existingBook) {
+      // Non-destructively repair classroomId & subjectId if a Grade 2-10 book was previously untagged
+      if (existingBook.classroomId !== classroomId || !existingBook.classroomId) {
+        booksToUpsert.push({
+          ...existingBook,
+          classroomId,
+          subjectId: subject.id,
+          subjectName: subject.name,
+          classLevel: toNepaliClassLabel(item.gradeNumber),
+          updatedAt: now,
+        });
+      }
+      continue;
+    }
+
     const newBook: Book = {
       id: item.id,
       ownerId,
@@ -148,7 +184,7 @@ export async function autoRegisterCachedCdcBooks(ownerId: string): Promise<numbe
       language: item.language === 'en' ? 'en' : 'ne',
       description: `${item.titleEn} — Pre-installed Official Nepal CDC Offline Textbook (${item.classLabelNe})`,
       version: '1.0.0',
-      coverColor: '#1D4ED8',
+      coverColor: '#005F56',
       status: 'active',
       approvedByParent: true,
       preferredReadingMode: 'original_pdf',
@@ -159,14 +195,17 @@ export async function autoRegisterCachedCdcBooks(ownerId: string): Promise<numbe
       createdAt: now - item.gradeNumber * 1000,
       updatedAt: now,
     };
-    booksToCreate.push(newBook);
+    booksToUpsert.push(newBook);
   }
 
+  if (classroomsToCreate.length > 0) {
+    await dbPutMany('classrooms', classroomsToCreate);
+  }
   if (subjectsToCreate.length > 0) {
     await dbPutMany('subjects', subjectsToCreate);
   }
-  if (booksToCreate.length > 0) {
-    await dbPutMany('books', booksToCreate);
+  if (booksToUpsert.length > 0) {
+    await dbPutMany('books', booksToUpsert);
   }
-  return booksToCreate.length;
+  return booksToUpsert.length;
 }

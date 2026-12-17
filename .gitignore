@@ -2,7 +2,16 @@ node_modules/
 build/
 dist/
 coverage/
+release/
+cdc-pdf-cache/
+local-education-storage/
+PersistentData/
+.aistudio/
+parent-security.json
+parent-setup-state.json
+*.bak
 .DS_Store
 *.log
 .env*
 !.env.example
+

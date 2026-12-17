@@ -372,40 +372,40 @@ export const AiTeacherView: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header with Friendly Cartoon Nepali Teacher */}
-      <div className="flex flex-col gap-4 rounded-3xl border border-sky-200 bg-white p-5 sm:flex-row sm:items-center sm:justify-between shadow-xs dark:border-slate-800 dark:bg-slate-900">
+      <div className="mss-glass-card flex flex-col gap-4 rounded-3xl p-5 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-4">
           {!avatarFailed ? (
             <img
               src={APP_IMAGES.nepalTeacherAvatar}
               alt="Nepal CDC Class 1 Teacher"
               onError={() => setAvatarFailed(true)}
-              className="h-16 w-16 rounded-2xl border-2 border-sky-200 object-cover dark:border-slate-700"
+              className="h-16 w-16 rounded-2xl border-2 border-[#005F56]/30 object-cover dark:border-[#7DD6C9]/40"
             />
           ) : (
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-blue-700 text-white">
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]">
               <GraduationCap className="h-7 w-7" />
             </div>
           )}
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="font-display text-xl font-extrabold text-slate-900 dark:text-white">
-                CLASS 1 TEACHER · मेरो डिजिटल शिक्षक (कक्षा {cdcState.nepalSettings.gradeLevel})
+              <h1 className="font-display text-xl font-extrabold text-[#171D1C] dark:text-[#F0F5F3]">
+                मेरो डिजिटल शिक्षक · Digital Teacher (कक्षा {cdcState.nepalSettings.gradeLevel})
               </h1>
               <span className="inline-flex items-center gap-1 text-xs font-semibold">
                 {onlineAiStatus.serverAiReady ? (
                   <>
-                    <Globe className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span className="text-emerald-700 dark:text-emerald-400">Online Sync Ready</span>
+                    <Globe className="h-3.5 w-3.5 text-[#005F56] dark:text-[#7DD6C9]" />
+                    <span className="text-[#005F56] dark:text-[#7DD6C9]">Online Sync Ready</span>
                   </>
                 ) : (
                   <>
-                    <HardDrive className="h-3.5 w-3.5 text-slate-500" />
-                    <span className="text-slate-600 dark:text-slate-400">Offline Textbook Mode</span>
+                    <HardDrive className="h-3.5 w-3.5 text-[#45645F]" />
+                    <span className="text-[#45645F] dark:text-[#ABCDC7]">Offline Textbook Mode</span>
                   </>
                 )}
               </span>
             </div>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
+            <p className="text-sm text-[#45645F] dark:text-[#ABCDC7]">
               सरल नेपालीमा सिकाउने · English उच्चारण · गणित स्टेप-बाई-स्टेप · सङ्केत (Hint) सहित प्रोत्साहन ·{' '}
               {normalizeClassLabelForUi(activeStudent?.classLevel || 'कक्षा १')}
             </p>
@@ -419,15 +419,15 @@ export const AiTeacherView: React.FC = () => {
             onClick={() => setAutoSpeak((v) => !v)}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
               autoSpeak
-                ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
-                : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                ? 'border-[#005F56]/35 bg-[#005F56]/10 text-[#005F56] dark:border-[#7DD6C9]/40 dark:bg-[#005F56]/25 dark:text-[#7DD6C9]'
+                : 'border-[#BDC9C6] bg-white text-[#45645F] dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#ABCDC7]'
             }`}
           >
             {autoSpeak ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
             <span>{autoSpeak ? 'आवाज स्वतः: ON' : 'आवाज: OFF'}</span>
           </button>
 
-          <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+          <div className="flex items-center gap-1 rounded-xl bg-[#EBEFED] p-1 dark:bg-[#1C2120]">
             {(
               [
                 { id: 'ne', label: 'नेपाली' },
@@ -443,8 +443,8 @@ export const AiTeacherView: React.FC = () => {
                 }}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                   language === l.id
-                    ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-700 dark:text-blue-300'
-                    : 'text-slate-600 dark:text-slate-400'
+                    ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#262B2A] dark:text-[#7DD6C9]'
+                    : 'text-[#45645F] dark:text-[#ABCDC7]'
                 }`}
               >
                 {l.label}
@@ -455,17 +455,17 @@ export const AiTeacherView: React.FC = () => {
       </div>
 
       {/* Scope Bar & Question Composer */}
-      <div className="rounded-3xl border border-sky-200 bg-white p-5 space-y-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+      <div className="mss-glass-card rounded-3xl p-5 space-y-4">
         {/* Official Nepal CDC vs Uploaded PDF toggle */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex rounded-xl bg-sky-50 p-1 border border-sky-200 dark:border-slate-700 dark:bg-slate-800">
+          <div className="inline-flex rounded-xl bg-[#EBEFED] p-1 border border-[#BDC9C6]/65 dark:border-[#3E4947] dark:bg-[#1C2120]">
             <button
               type="button"
               onClick={() => setScopeType('cdc')}
               className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
                 scopeType === 'cdc'
-                  ? 'bg-blue-700 text-white'
-                  : 'text-slate-700 dark:text-slate-300'
+                  ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                  : 'text-[#3E4947] dark:text-[#BDC9C6]'
               }`}
             >
               आधिकारिक कक्षा १ CDC पाठ (Official Textbooks)
@@ -475,8 +475,8 @@ export const AiTeacherView: React.FC = () => {
               onClick={() => setScopeType('uploaded')}
               className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
                 scopeType === 'uploaded'
-                  ? 'bg-blue-700 text-white'
-                  : 'text-slate-700 dark:text-slate-300'
+                  ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                  : 'text-[#3E4947] dark:text-[#BDC9C6]'
               }`}
             >
               Uploaded PDF Books ({books.length})
@@ -592,7 +592,7 @@ export const AiTeacherView: React.FC = () => {
                   }
                   void handleAsk(act.prompt, act.id, act.lang ?? language);
                 }}
-                className="rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs font-semibold text-blue-800 transition-colors hover:border-blue-500 hover:bg-blue-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-blue-300 dark:hover:border-blue-500"
+                className="rounded-xl border border-[#005F56]/25 bg-[#005F56]/8 px-3 py-2 text-xs font-semibold text-[#005F56] transition-colors hover:border-[#005F56] hover:bg-[#005F56]/15 disabled:opacity-50 dark:border-[#7DD6C9]/30 dark:bg-[#005F56]/20 dark:text-[#7DD6C9] dark:hover:border-[#7DD6C9]"
               >
                 {act.label}
               </button>
@@ -615,9 +615,9 @@ export const AiTeacherView: React.FC = () => {
             placeholder={
               language === 'ne'
                 ? 'शिक्षकलाई प्रश्न नेपाली वा English मा लेख्नुहोस् वा माइक थिचेर बोल्नुहोस्...'
-                : 'Ask your Class 1 Digital Teacher a question (type or click Speak Mic)...'
+                : 'Ask your Digital Teacher a question (type or click Speak Mic)...'
             }
-            className="flex-1 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            className="flex-1 rounded-2xl border border-[#BDC9C6]/80 bg-white px-4 py-3 text-sm text-[#171D1C] placeholder:text-[#6F7977] focus:border-[#005F56] focus:outline-none focus:ring-2 focus:ring-[#005F56]/20 dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#F0F5F3]"
           />
           <button
             type="button"
@@ -626,7 +626,7 @@ export const AiTeacherView: React.FC = () => {
             className={`inline-flex min-h-[46px] items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-bold whitespace-nowrap transition-colors ${
               listening
                 ? 'bg-rose-600 text-white hover:bg-rose-700'
-                : 'border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                : 'border border-[#005F56]/30 bg-[#005F56]/10 text-[#005F56] hover:bg-[#005F56]/15 dark:border-[#7DD6C9]/35 dark:bg-[#005F56]/25 dark:text-[#7DD6C9]'
             }`}
           >
             {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
@@ -635,7 +635,7 @@ export const AiTeacherView: React.FC = () => {
           <button
             type="submit"
             disabled={loading || !question.trim()}
-            className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-blue-700 px-6 py-3 text-sm font-bold text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
+            className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-[#005F56] px-6 py-3 text-sm font-bold text-white hover:bg-[#004A43] dark:bg-[#7DD6C9] dark:text-[#003732] disabled:opacity-50 whitespace-nowrap"
           >
             {loading ? (
               <>

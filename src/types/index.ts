@@ -118,11 +118,15 @@ export interface StudentProfile {
   id: string;
   ownerId: string;
   name: string;
+  loginId?: string;
+  gradeNumber?: number;
+  classroomId?: string;
   classLevel: string;
   academicYear: string;
   schoolName?: string;
   studentEmail?: string;
   passcodeHash?: string;
+  avatarColor?: string;
   dailyGoalMinutes: number;
   createdAt: number;
   updatedAt: number;
@@ -520,7 +524,9 @@ export interface Assignment {
 
 export type ActiveView =
   | 'dashboard'
+  | 'games'
   | 'cdc-subject'
+  | 'science-knowledge'
   | 'computer'
   | 'grammar'
   | 'dictionary'

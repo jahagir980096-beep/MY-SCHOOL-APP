@@ -1,0 +1,402 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // PILLAR 0: GLOBAL DEFAULT-DENY SAFETY NET
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // PHASE 3: HARDENED GLOBAL PRIMITIVES
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // Master Gate: verify parent user profile exists and belongs to the authenticated owner
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // =========================================================================
+    // PILLAR 2: VALIDATION BLUEPRINTS (Anti-Update-Gap Helpers)
+    // =========================================================================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'email', 'displayName', 'studentName', 'activeGrade',
+          'preferredLanguage', 'themeMode', 'dailyGoalMinutes', 'stars',
+          'streakDays', 'accountType', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'email', 'displayName', 'photoURL', 'studentName',
+          'activeGrade', 'preferredLanguage', 'themeMode', 'dailyGoalMinutes',
+          'stars', 'streakDays', 'accountType', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid && data.ownerId == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 && data.email == request.auth.token.email &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512)) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120 &&
+        data.activeGrade is int && data.activeGrade >= 1 && data.activeGrade <= 10 &&
+        data.preferredLanguage is string && data.preferredLanguage in ['ne', 'en', 'ur'] &&
+        data.themeMode is string && data.themeMode in ['system', 'light', 'dark'] &&
+        data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 5 && data.dailyGoalMinutes <= 300 &&
+        data.stars is int && data.stars >= 0 && data.stars <= 1000000 &&
+        data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 3650 &&
+        data.accountType is string && data.accountType in ['student', 'parent'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReadingProgress(data) {
+      return data.keys().hasAll([
+          'ownerId', 'bookId', 'bookTitle', 'subjectName', 'lastPage',
+          'totalPages', 'totalReadingMinutes', 'bookmarksCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'bookId', 'bookTitle', 'subjectName', 'lastPage',
+          'totalPages', 'totalReadingMinutes', 'bookmarksCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid &&
+        data.bookId is string && isValidId(data.bookId) &&
+        data.bookTitle is string && data.bookTitle.size() >= 1 && data.bookTitle.size() <= 200 &&
+        data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 100 &&
+        data.lastPage is int && data.lastPage >= 1 && data.lastPage <= 5000 &&
+        data.totalPages is int && data.totalPages >= 1 && data.totalPages <= 5000 &&
+        data.totalReadingMinutes is int && data.totalReadingMinutes >= 0 && data.totalReadingMinutes <= 100000 &&
+        data.bookmarksCount is int && data.bookmarksCount >= 0 && data.bookmarksCount <= 500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudySession(data) {
+      return data.keys().hasAll([
+          'ownerId', 'subjectName', 'activityType', 'durationMinutes',
+          'dateKey', 'summary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'subjectName', 'activityType', 'durationMinutes',
+          'dateKey', 'summary', 'createdAt'
+        ]) &&
+        data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid &&
+        data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 100 &&
+        data.activityType is string && data.activityType in ['reading', 'ai_teacher', 'practice_qa', 'exam', 'homework', 'science_lab', 'computer_lab', 'quran'] &&
+        data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 600 &&
+        data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidScienceProgress(data) {
+      return data.keys().hasAll([
+          'ownerId', 'grade', 'branch', 'topicTitle', 'experimentDone',
+          'quizScore', 'quizTotal', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'grade', 'branch', 'topicTitle', 'experimentDone',
+          'quizScore', 'quizTotal', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid &&
+        data.grade is int && data.grade >= 1 && data.grade <= 10 &&
+        data.branch is string && data.branch in ['biology', 'physics', 'chemistry', 'earth_space'] &&
+        data.topicTitle is string && data.topicTitle.size() >= 1 && data.topicTitle.size() <= 160 &&
+        data.experimentDone is bool &&
+        data.quizScore is int && data.quizScore >= 0 && data.quizScore <= 100 &&
+        data.quizTotal is int && data.quizTotal >= 0 && data.quizTotal <= 100 &&
+        data.quizScore <= data.quizTotal &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssignment(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'description', 'subjectName', 'dueDate',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'title', 'description', 'subjectName', 'dueDate',
+          'status', 'studentSubmission', 'parentFeedback', 'grade',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 100 &&
+        data.dueDate is string && data.dueDate.size() == 10 && data.dueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.status is string && data.status in ['assigned', 'submitted', 'reviewed'] &&
+        (!('studentSubmission' in data) || (data.studentSubmission is string && data.studentSubmission.size() <= 2000)) &&
+        (!('parentFeedback' in data) || (data.parentFeedback is string && data.parentFeedback.size() <= 1000)) &&
+        (!('grade' in data) || (data.grade is string && data.grade.size() <= 20)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChildProfile(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'loginId', 'gradeNumber',
+          'academicYear', 'dailyGoalMinutes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'name', 'loginId', 'gradeNumber',
+          'academicYear', 'dailyGoalMinutes', 'passcodeHash',
+          'avatarColor', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.loginId is string && data.loginId.size() >= 1 && data.loginId.size() <= 64 && data.loginId.matches('^[a-zA-Z0-9_.\\-]+$') &&
+        data.gradeNumber is int && data.gradeNumber >= 1 && data.gradeNumber <= 10 &&
+        data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 60 &&
+        data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 5 && data.dailyGoalMinutes <= 300 &&
+        (!('passcodeHash' in data) || (data.passcodeHash is string && data.passcodeHash.size() <= 256)) &&
+        (!('avatarColor' in data) || (data.avatarColor is string && data.avatarColor.size() <= 32)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // ADMINS COLLECTION (Read-Only for own doc / Admin; Zero Client Writes)
+    // =========================================================================
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if false;
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // USERS COLLECTION (Strict Multi-Tenant Owner-Only Isolation)
+    // Every Google-authenticated family/person sees ONLY their own data.
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'photoURL', 'studentName', 'activeGrade',
+          'preferredLanguage', 'themeMode', 'dailyGoalMinutes',
+          'stars', 'streakDays', 'accountType', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+
+      // -----------------------------------------------------------------------
+      // SUBCOLLECTION: readingProgress
+      // -----------------------------------------------------------------------
+      match /readingProgress/{progressId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(progressId) && isOwner(userId);
+        allow list: if isVerifiedUser() && isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(progressId) &&
+          isOwner(userId) &&
+          isValidReadingProgress(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(progressId) &&
+          isOwner(userId) &&
+          hasParentUser(userId) &&
+          isValidReadingProgress(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().bookId == existing().bookId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'bookTitle', 'subjectName', 'lastPage', 'totalPages',
+            'totalReadingMinutes', 'bookmarksCount', 'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(progressId) &&
+          isOwner(userId) && hasParentUser(userId);
+      }
+
+      // -----------------------------------------------------------------------
+      // SUBCOLLECTION: studySessions (Append-Only Study Log)
+      // -----------------------------------------------------------------------
+      match /studySessions/{sessionId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isVerifiedUser() && isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(sessionId) &&
+          isOwner(userId) &&
+          isValidStudySession(incoming()) &&
+          incoming().createdAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(sessionId) &&
+          isOwner(userId) && hasParentUser(userId);
+      }
+
+      // -----------------------------------------------------------------------
+      // SUBCOLLECTION: scienceProgress
+      // -----------------------------------------------------------------------
+      match /scienceProgress/{topicId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(topicId) && isOwner(userId);
+        allow list: if isVerifiedUser() && isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(topicId) &&
+          isOwner(userId) &&
+          isValidScienceProgress(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(topicId) &&
+          isOwner(userId) &&
+          hasParentUser(userId) &&
+          isValidScienceProgress(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().grade == existing().grade &&
+          incoming().branch == existing().branch &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'topicTitle', 'experimentDone', 'quizScore', 'quizTotal', 'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(topicId) &&
+          isOwner(userId) && hasParentUser(userId);
+      }
+
+      // -----------------------------------------------------------------------
+      // SUBCOLLECTION: assignments (Terminal State Locked once reviewed)
+      // -----------------------------------------------------------------------
+      match /assignments/{assignmentId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(assignmentId) && isOwner(userId);
+        allow list: if isVerifiedUser() && isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(assignmentId) &&
+          isOwner(userId) &&
+          isValidAssignment(incoming()) &&
+          incoming().status == 'assigned' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(assignmentId) &&
+          isOwner(userId) &&
+          hasParentUser(userId) &&
+          isValidAssignment(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existing().status != 'reviewed' && (
+            // Action 1: Student submits homework
+            (
+              existing().status == 'assigned' &&
+              incoming().status == 'submitted' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'studentSubmission', 'updatedAt'])
+            ) ||
+            // Action 2: Parent reviews and grades homework (Terminal State)
+            (
+              incoming().status == 'reviewed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'parentFeedback', 'grade', 'updatedAt'])
+            ) ||
+            // Action 3: Parent edits assigned homework details before review
+            (
+              existing().status == 'assigned' &&
+              incoming().status == 'assigned' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'subjectName', 'dueDate', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(assignmentId) &&
+          isOwner(userId) && hasParentUser(userId);
+      }
+
+      // -----------------------------------------------------------------------
+      // SUBCOLLECTION: children (Parent-Created Multi-Child IDs & Class Mapping)
+      // -----------------------------------------------------------------------
+      match /children/{childId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(childId) && isOwner(userId);
+        allow list: if isVerifiedUser() && isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(childId) &&
+          isOwner(userId) &&
+          isValidChildProfile(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(childId) &&
+          isOwner(userId) &&
+          hasParentUser(userId) &&
+          isValidChildProfile(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'loginId', 'gradeNumber', 'academicYear',
+            'dailyGoalMinutes', 'passcodeHash', 'avatarColor', 'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(childId) &&
+          isOwner(userId) && hasParentUser(userId);
+      }
+    }
+  }
+}

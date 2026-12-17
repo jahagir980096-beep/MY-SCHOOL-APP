@@ -33,9 +33,46 @@
 
 @layer base {
   :root {
-    --font-display: 'Fredoka', 'Noto Sans Devanagari', 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
-    --font-sans: 'Plus Jakarta Sans', 'Noto Sans Devanagari', 'Segoe UI', 'Noto Sans', system-ui, -apple-system, sans-serif;
-    --font-mono: 'JetBrains Mono', 'Cascadia Mono', ui-monospace, monospace;
+    /* Stitch "My Smart School Nepal" Liquid Glass + Himalayan Emerald Tokens */
+    --font-display: 'Afacad Flux', 'Noto Sans Devanagari', 'Instrument Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'Instrument Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+    --font-mono: 'Source Code Pro', ui-monospace, monospace;
+
+    --mss-primary: #005F56;
+    --mss-primary-hover: #004E47;
+    --mss-primary-container: #0D7A6F;
+    --mss-on-primary: #FFFFFF;
+    --mss-secondary: #45645F;
+    --mss-secondary-container: #C7EAE3;
+    --mss-tertiary: #844229;
+    --mss-tertiary-container: #A2593F;
+    --mss-accent-gold: #C87A14;
+    --mss-bg: #F6FAF8;
+    --mss-surface: #FFFFFF;
+    --mss-surface-low: #F1F4F2;
+    --mss-surface-container: #EBEFED;
+    --mss-on-surface: #181C1B;
+    --mss-on-surface-muted: #3E4947;
+    --mss-outline: #BDC9C6;
+  }
+
+  .dark {
+    --mss-primary: #7DD6C9;
+    --mss-primary-hover: #64C6B8;
+    --mss-primary-container: #0D7A6F;
+    --mss-on-primary: #003732;
+    --mss-secondary: #ABCDC7;
+    --mss-secondary-container: #2F4F4A;
+    --mss-tertiary: #FFB59C;
+    --mss-tertiary-container: #A2593F;
+    --mss-accent-gold: #F5B041;
+    --mss-bg: #101413;
+    --mss-surface: #181C1B;
+    --mss-surface-low: #1C201F;
+    --mss-surface-container: #262B2A;
+    --mss-on-surface: #DFE3E1;
+    --mss-on-surface-muted: #BDC9C6;
+    --mss-outline: #3E4947;
   }
 
   html,
@@ -49,12 +86,15 @@
     html,
     body,
     #root {
-      height: 100%;
+      height: 100dvh;
+      max-height: 100dvh;
     }
   }
 
   body {
     font-family: var(--font-sans);
+    background-color: var(--mss-bg);
+    color: var(--mss-on-surface);
   }
 
   .safe-bottom-nav {
@@ -80,23 +120,55 @@
   letter-spacing: 0.008em;
 }
 
+/* Liquid Glass Tonal Surfaces (Stitch My Smart School Nepal) */
+.mss-glass-card {
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(189, 201, 198, 0.72);
+  box-shadow: 0 4px 20px -8px rgba(0, 95, 86, 0.08);
+}
+
+.dark .mss-glass-card {
+  background: rgba(24, 28, 27, 0.86);
+  border: 1px solid rgba(62, 73, 71, 0.72);
+  box-shadow: 0 6px 24px -10px rgba(0, 0, 0, 0.45);
+}
+
+.mss-glass-bar {
+  background: rgba(246, 250, 248, 0.88);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.dark .mss-glass-bar {
+  background: rgba(16, 20, 19, 0.90);
+}
+
+.mss-emerald-hero {
+  background: linear-gradient(135deg, #005F56 0%, #0D7A6F 60%, #115E59 100%);
+}
+
+.dark .mss-emerald-hero {
+  background: linear-gradient(135deg, #0A3E38 0%, #0D6259 60%, #104943 100%);
+}
+
 /* Kids Eye Protection Mode: soft warm blue-light reduction shield (never blocks clicks or print) */
 .eye-protection-overlay {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 9990;
-  background-color: rgba(255, 196, 112, 0.14);
+  background-color: rgba(255, 196, 112, 0.12);
   mix-blend-mode: multiply;
   transition: opacity 200ms ease;
 }
 
 .dark .eye-protection-overlay {
-  background-color: rgba(255, 178, 86, 0.10);
+  background-color: rgba(255, 178, 86, 0.09);
   mix-blend-mode: screen;
 }
 
-/* Color-blind accessible mode: boosts border/pattern clarity without breaking dark mode */
 .color-blind-mode button,
 .color-blind-mode a,
 .color-blind-mode input,

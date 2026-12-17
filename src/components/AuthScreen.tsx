@@ -9,37 +9,37 @@ import {
   Copy,
   Eye,
   EyeOff,
+  FlaskConical,
   GraduationCap,
   KeyRound,
   Loader2,
   Lock,
+  Monitor,
   ShieldCheck,
   Sparkles,
   Upload,
   UserCheck,
+  Users,
 } from 'lucide-react';
-import { useSchool } from '../context/SchoolContext';
+import { extractGradeFromStudent, useSchool } from '../context/SchoolContext';
 import { BrandLogo } from './BrandLogo';
 import {
   SECURITY_RECOVERY_QUESTIONS,
   validateStrongPassword,
 } from '../lib/securityEngine';
 import { APP_INFO } from '../lib/appInfo';
-import {
-  NEPALI_CLASS_NUMBERS,
-  normalizeClassLabelForUi,
-  toNepaliClassLabel,
-} from '../lib/classroomLogic';
+import { toNepaliClassLabel } from '../lib/classroomLogic';
 import type { OfflineBackupPayload } from '../types';
 
 type LoginPortalTab = 'child' | 'parent';
 type RecoveryMethod = 'security_question' | 'recovery_code';
+type AuthModeView = 'main' | 'offline-setup' | 'recovery';
 
 const STRENGTH_BAR_STYLES: Record<'weak' | 'fair' | 'good' | 'strong', string> = {
   weak: 'bg-rose-500',
   fair: 'bg-amber-500',
-  good: 'bg-sky-600',
-  strong: 'bg-emerald-600',
+  good: 'bg-teal-600',
+  strong: 'bg-[#005F56]',
 };
 
 const STRENGTH_LABELS: Record<'weak' | 'fair' | 'good' | 'strong', string> = {
@@ -49,56 +49,103 @@ const STRENGTH_LABELS: Record<'weak' | 'fair' | 'good' | 'strong', string> = {
   strong: 'बलियो (Strong)',
 };
 
+const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'h-5 w-5' }) => (
+  <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+    />
+    <path
+      fill="#34A853"
+      d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+    />
+  </svg>
+);
+
 export const AuthScreen: React.FC = () => {
   const {
     account,
     needsInitialSetup,
-    needsSecurityUpgrade,
     authScreenIntent,
     clearAuthScreenIntent,
+    studentProfiles,
     activeStudent,
     setupOfflineAccount,
     completePendingSetupEntry,
-    upgradeLegacyParentSecurity,
     loginAsParent,
     loginAsStudent,
+    loginWithGmail,
+    switchFamilyOnDevice,
     recoverParentAccount,
-    resetDeviceToFreshSetup,
     restoreBackup,
     lockoutRemainingSeconds,
+    preferredLanguage,
+    setPreferredLanguage,
     showToast,
   } = useSchool();
 
-  // ---- Portal Tabs ----
-  const [portalTab, setPortalTab] = useState<LoginPortalTab>(
-    authScreenIntent === 'recovery' ? 'parent' : 'child'
+  const isNe = preferredLanguage === 'ne';
+  const isUr = preferredLanguage === 'ur';
+  const tr = (ne: string, en: string, ur: string) => (isUr ? ur : isNe ? ne : en);
+
+  const [portalTab, setPortalTab] = useState<LoginPortalTab>(() => {
+    if (authScreenIntent === 'recovery') return 'parent';
+    return studentProfiles.length > 0 ? 'child' : 'parent';
+  });
+  const [authView, setAuthView] = useState<AuthModeView>(
+    authScreenIntent === 'recovery' ? 'recovery' : 'main'
   );
-  const [showRecoveryView, setShowRecoveryView] = useState(authScreenIntent === 'recovery');
-  const [showLegacyUpgradeView, setShowLegacyUpgradeView] = useState(false);
+
+  // Selected child & individual child password state
+  const [selectedChildId, setSelectedChildId] = useState<string>(activeStudent?.id || '');
+  const [childPassword, setChildPassword] = useState('');
+  const [showChildPassword, setShowChildPassword] = useState(false);
+  const [childError, setChildError] = useState<string | null>(null);
+  const [childShakeKey, setChildShakeKey] = useState(0);
+
+  // Sync default selected child when real parent-created studentProfiles load
+  useEffect(() => {
+    if (studentProfiles.length > 0) {
+      setSelectedChildId((prev) => {
+        if (prev && studentProfiles.some((s) => s.id === prev)) return prev;
+        return activeStudent?.id || studentProfiles[0].id;
+      });
+    } else {
+      setSelectedChildId('');
+    }
+  }, [studentProfiles, activeStudent?.id]);
 
   useEffect(() => {
     if (authScreenIntent === 'recovery') {
       setPortalTab('parent');
-      setShowRecoveryView(true);
+      setAuthView('recovery');
       clearAuthScreenIntent();
     }
   }, [authScreenIntent, clearAuthScreenIntent]);
 
-  // ---- Parent Login State (Password-Only, ZERO pre-filled credentials!) ----
+  // Google / Gmail Sign-In state (Parent ONLY)
+  const [gmailLoading, setGmailLoading] = useState(false);
+  const [gmailError, setGmailError] = useState<string | null>(null);
+
+  // Offline Parent Password state
+  const [showOfflinePasswordBox, setShowOfflinePasswordBox] = useState(false);
   const [parentPassword, setParentPassword] = useState('');
   const [showParentPassword, setShowParentPassword] = useState(false);
   const [parentError, setParentError] = useState<string | null>(null);
   const [parentShakeKey, setParentShakeKey] = useState(0);
   const [parentSubmitting, setParentSubmitting] = useState(false);
-  const [parentSuccess, setParentSuccess] = useState(false);
-
-  // ---- Child Login State (1-Tap Child Learning Mode — No PIN needed) ----
   const [childSubmitting, setChildSubmitting] = useState(false);
 
-  // ---- First-Time Parent Setup State (Password-Only) ----
+  // Offline First-Time Setup state (optional if user has no internet)
   const [setupParentName, setSetupParentName] = useState('');
-  const [setupStudentName, setSetupStudentName] = useState('');
-  const [setupClassLevel, setSetupClassLevel] = useState('कक्षा १');
   const [setupPassword, setSetupPassword] = useState('');
   const [setupPasswordConfirm, setSetupPasswordConfirm] = useState('');
   const [showSetupPass, setShowSetupPass] = useState(false);
@@ -110,7 +157,7 @@ export const AuthScreen: React.FC = () => {
   const [createdRecoveryCode, setCreatedRecoveryCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // ---- Secure Recovery State (Security Question & Recovery Code ONLY) ----
+  // Recovery state
   const [recoveryMethod, setRecoveryMethod] = useState<RecoveryMethod>('security_question');
   const [recoveryProof, setRecoveryProof] = useState('');
   const [recoveryNewPassword, setRecoveryNewPassword] = useState('');
@@ -120,12 +167,6 @@ export const AuthScreen: React.FC = () => {
   const [recoverySuccessMsg, setRecoverySuccessMsg] = useState<string | null>(null);
   const [recoveryNewCodeIssued, setRecoveryNewCodeIssued] = useState<string | null>(null);
   const [recoverySubmitting, setRecoverySubmitting] = useState(false);
-
-  // ---- Fresh Device Setup / New User Reset State (Requires Current Parent Password) ----
-  const [showFreshResetBox, setShowFreshResetBox] = useState(false);
-  const [freshResetPassword, setFreshResetPassword] = useState('');
-  const [freshResetError, setFreshResetError] = useState<string | null>(null);
-  const [freshResetSubmitting, setFreshResetSubmitting] = useState(false);
 
   const backupInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -142,13 +183,84 @@ export const AuthScreen: React.FC = () => {
     [recoveryNewPassword, account?.parentName]
   );
 
-  const handleCopyRecoveryCode = async (code: string) => {
+  const handleParentGmailSignIn = async () => {
+    if (gmailLoading) return;
+    setGmailError(null);
+    setParentError(null);
+    setGmailLoading(true);
     try {
-      await navigator.clipboard.writeText(code);
-      setCopiedCode(true);
-      window.setTimeout(() => setCopiedCode(false), 2000);
-    } catch {
-      showToast('रिकभरी कोड कपी गर्न म्यानुअल रूपमा सेलेक्ट गर्नुहोस्।');
+      const res = await loginWithGmail();
+      if (!res.ok) {
+        setGmailError(res.error || tr('Gmail लगइन असफल भयो।', 'Google Sign-In failed.', 'گوگل لاگ ان ناکام رہا۔'));
+      }
+    } finally {
+      setGmailLoading(false);
+    }
+  };
+
+  const handleParentLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (lockoutRemainingSeconds > 0 || parentSubmitting) return;
+    setParentError(null);
+
+    const cleaned = parentPassword.trim();
+    if (!cleaned) {
+      setParentError('कृपया अभिभावक लगइन पासवर्ड लेख्नुहोस्।');
+      setParentShakeKey((k) => k + 1);
+      return;
+    }
+
+    setParentSubmitting(true);
+    try {
+      const res = await loginAsParent(cleaned);
+      if (res.ok) {
+        setParentPassword('');
+      } else {
+        setParentError(res.error || 'गलत पासवर्ड! कृपया पुनः प्रयास गर्नुहोस्।');
+        setParentShakeKey((k) => k + 1);
+      }
+    } finally {
+      setParentSubmitting(false);
+    }
+  };
+
+  const selectedChild = useMemo(
+    () => studentProfiles.find((s) => s.id === selectedChildId) || null,
+    [studentProfiles, selectedChildId]
+  );
+
+  const handleChildLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (childSubmitting) return;
+    setChildError(null);
+
+    if (studentProfiles.length === 0) {
+      setChildError('पहिले अभिभावकले Gmail बाट लगइन गरी बच्चाको ID बनाउनुहोस्।');
+      return;
+    }
+
+    const cleanedPass = childPassword.trim();
+    // If child has a password, require it; also allow direct unique-password login if no card is selected
+    if (selectedChild?.passcodeHash && !cleanedPass) {
+      setChildError(`कृपया "${selectedChild.name}" को पासवर्ड लेख्नुहोस्।`);
+      setChildShakeKey((k) => k + 1);
+      return;
+    }
+
+    setChildSubmitting(true);
+    try {
+      const res = await loginAsStudent({
+        studentId: selectedChild?.id || undefined,
+        password: cleanedPass || undefined,
+      });
+      if (res.ok) {
+        setChildPassword('');
+      } else {
+        setChildError(res.error || 'पासवर्ड मिलेन! कृपया सही पासवर्ड हाल्नुहोस्।');
+        setChildShakeKey((k) => k + 1);
+      }
+    } finally {
+      setChildSubmitting(false);
     }
   };
 
@@ -175,75 +287,26 @@ export const AuthScreen: React.FC = () => {
 
     setSetupSubmitting(true);
     try {
-      const res =
-        showLegacyUpgradeView && needsSecurityUpgrade
-          ? await upgradeLegacyParentSecurity({
-              parentName: setupParentName.trim() || account?.parentName || 'Parent',
-              parentPassword: setupPassword,
-              recoveryQuestion: setupQuestion,
-              recoveryAnswer: setupAnswer.trim(),
-              autoLockMinutes: setupAutoLock,
-            })
-          : await setupOfflineAccount({
-              parentName: setupParentName.trim(),
-              parentPassword: setupPassword,
-              studentName: setupStudentName.trim() || 'Student',
-              classLevel: setupClassLevel,
-              academicYear: '2083 BS (2026-2027)',
-              recoveryQuestion: setupQuestion,
-              recoveryAnswer: setupAnswer.trim(),
-              autoLockMinutes: setupAutoLock,
-              deferEnter: true,
-            });
+      const res = await setupOfflineAccount({
+        parentName: setupParentName.trim(),
+        parentPassword: setupPassword,
+        studentName: '',
+        classLevel: 'कक्षा १',
+        academicYear: '2083 BS (2026-2027)',
+        recoveryQuestion: setupQuestion,
+        recoveryAnswer: setupAnswer.trim(),
+        autoLockMinutes: setupAutoLock,
+        deferEnter: true,
+      });
       if (!res.ok) {
         setSetupError(res.error || 'खाता सेटअप गर्न सकिएन।');
+      } else if (res.recoveryCode) {
+        setCreatedRecoveryCode(res.recoveryCode);
       } else {
-        setShowLegacyUpgradeView(false);
-        if (res.recoveryCode) {
-          setCreatedRecoveryCode(res.recoveryCode);
-        } else {
-          completePendingSetupEntry();
-        }
+        completePendingSetupEntry();
       }
     } finally {
       setSetupSubmitting(false);
-    }
-  };
-
-  const handleParentLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (lockoutRemainingSeconds > 0 || parentSubmitting) return;
-    setParentError(null);
-
-    const cleaned = parentPassword.trim();
-    if (!cleaned) {
-      setParentError('कृपया अभिभावक लगइन पासवर्ड लेख्नुहोस्।');
-      setParentShakeKey((k) => k + 1);
-      return;
-    }
-
-    setParentSubmitting(true);
-    try {
-      const res = await loginAsParent(cleaned);
-      if (res.ok) {
-        setParentSuccess(true);
-        setParentPassword('');
-      } else {
-        setParentError(res.error || 'गलत पासवर्ड! कृपया पुनः प्रयास गर्नुहोस्।');
-        setParentShakeKey((k) => k + 1);
-      }
-    } finally {
-      setParentSubmitting(false);
-    }
-  };
-
-  const handleChildLoginSubmit = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setChildSubmitting(true);
-    try {
-      await loginAsStudent();
-    } finally {
-      setChildSubmitting(false);
     }
   };
 
@@ -261,17 +324,12 @@ export const AuthScreen: React.FC = () => {
       );
       return;
     }
-
-    if (!recoveryNewPassword.trim()) {
-      setRecoveryError('कृपया नयाँ बलियो पासवर्ड लेख्नुहोस्।');
-      return;
-    }
-    if (recoveryPassEval && !recoveryPassEval.valid) {
-      setRecoveryError(recoveryPassEval.errorsNe[0] || recoveryPassEval.errors[0]);
+    if (!recoveryNewPassword.trim() || (recoveryPassEval && !recoveryPassEval.valid)) {
+      setRecoveryError(recoveryPassEval?.errorsNe[0] || 'कृपया बलियो नयाँ पासवर्ड लेख्नुहोस्।');
       return;
     }
     if (recoveryNewPassword !== recoveryNewPasswordConfirm) {
-      setRecoveryError('नयाँ पासवर्ड र कन्फर्म पासवर्ड मिलेनन्। कृपया पुनः जाँच गर्नुहोस्।');
+      setRecoveryError('नयाँ पासवर्ड र कन्फर्म पासवर्ड मिलेनन्।');
       return;
     }
 
@@ -285,16 +343,24 @@ export const AuthScreen: React.FC = () => {
       if (!res.ok) {
         setRecoveryError(res.error || 'रिकभरी असफल भयो।');
       } else {
-        setRecoverySuccessMsg('अभिभावक पासवर्ड सुरक्षित रूपमा अपडेट भयो! अब नयाँ पासवर्डबाट लगइन गर्नुहोस्।');
-        if (res.newRecoveryCode) {
-          setRecoveryNewCodeIssued(res.newRecoveryCode);
-        }
+        setRecoverySuccessMsg('अभिभावक पासवर्ड सुरक्षित रूपमा अपडेट भयो!');
+        if (res.newRecoveryCode) setRecoveryNewCodeIssued(res.newRecoveryCode);
         setRecoveryProof('');
         setRecoveryNewPassword('');
         setRecoveryNewPasswordConfirm('');
       }
     } finally {
       setRecoverySubmitting(false);
+    }
+  };
+
+  const handleCopyRecoveryCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      showToast('रिकभरी कोड कपी गर्न सेलेक्ट गर्नुहोस्।');
     }
   };
 
@@ -310,898 +376,903 @@ export const AuthScreen: React.FC = () => {
       const res = await restoreBackup(parsed);
       showToast(`ब्याकअप रिस्टोर भयो (${res.booksRestored} किताबहरू)।`);
     } catch (err) {
-      setSetupError(err instanceof Error ? err.message : 'ब्याकअप फाइल रिस्टोर गर्न सकिएन।');
+      setGmailError(err instanceof Error ? err.message : 'ब्याकअप फाइल रिस्टोर गर्न सकिएन।');
     } finally {
       if (backupInputRef.current) backupInputRef.current.value = '';
     }
   };
 
   // ============================================================================
-  // VIEW 1: FIRST-TIME PARENT ACCOUNT SETUP (Password-Only, Zero Dummy Passwords)
+  // RECOVERY CODE DISPLAY AFTER OFFLINE SETUP
   // ============================================================================
-  if (needsInitialSetup || showLegacyUpgradeView || createdRecoveryCode) {
+  if (createdRecoveryCode) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] px-4 py-8 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
-        <div className="mx-auto max-w-4xl animate-fade-slide">
-          {/* Brand Header */}
-          <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5 dark:border-slate-800">
-            <div className="flex items-center gap-3">
-              <BrandLogo size="lg" framed />
-              <div>
-                <h1 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-                  MY SMART SCHOOL
-                </h1>
-                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  नेपाल पाठ्यक्रम · कक्षा १–कक्षा १० अध्ययन संस्करण
-                </p>
-              </div>
-            </div>
-            <div className="text-right">
-              <p className="text-xs font-semibold text-blue-700 dark:text-blue-400">
-                पहिलो पटक अभिभावक सेटअप
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                One-Time Parent Password Setup
-              </p>
-            </div>
+      <div className="flex min-h-screen items-center justify-center bg-[#F6FAF8] px-4 py-8 text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
+        <div className="mss-glass-card w-full max-w-lg rounded-3xl p-7 animate-fade-slide">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#C7EAE3] text-[#005F56] dark:bg-[#2F4F4A] dark:text-[#7DD6C9]">
+            <ShieldCheck className="h-6 w-6" />
           </div>
-
-          {createdRecoveryCode ? (
-            <div className="mx-auto max-w-lg rounded-2xl border border-emerald-200 bg-white p-7 shadow-sm dark:border-emerald-900/60 dark:bg-slate-900">
-              <div className="animate-success-pop flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400">
-                <ShieldCheck className="h-6 w-6" />
-              </div>
-              <h2 className="mt-4 font-display text-xl font-bold text-slate-900 dark:text-white">
-                अभिभावक खाता सुरक्षित रूपमा तयार भयो!
-              </h2>
-              <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
-                कृपया यो <strong>One-Time Recovery Code</strong> सुरक्षित डायरीमा टिपेर राख्नुहोस्। भविष्यमा
-                पासवर्ड बिर्सनुभयो भने यही कोडबाट पासवर्ड रिसेट गर्न सकिन्छ।
-              </p>
-
-              <div className="mt-5 flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3.5 dark:border-slate-700 dark:bg-slate-800">
-                <code className="font-mono-num text-base font-bold tracking-wider text-blue-800 dark:text-blue-300">
-                  {createdRecoveryCode}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyRecoveryCode(createdRecoveryCode)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
-                >
-                  {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                  <span>{copiedCode ? 'Copied' : 'Copy'}</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setCreatedRecoveryCode(null);
-                  completePendingSetupEntry();
-                }}
-                className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 py-3 text-sm font-semibold text-white transition hover:bg-blue-800"
-              >
-                <span>अगाडि बढ्नुहोस् (Continue to MY SMART SCHOOL)</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
-            </div>
-          ) : (
-            <div className="grid gap-6 lg:grid-cols-12">
-              {/* Left Guidance Panel */}
-              <div className="space-y-4 lg:col-span-4">
-                <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                  <div className="flex items-center gap-2 text-blue-700 dark:text-blue-400">
-                    <ShieldCheck className="h-5 w-5" />
-                    <h2 className="font-display text-base font-bold">सुरक्षा मापदण्ड (Security)</h2>
-                  </div>
-                  <ul className="mt-3 space-y-2.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                      <span>एकपटक बलियो अभिभावक पासवर्ड सेट गरेपछि सधैँका लागि सुरक्षित रहन्छ।</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                      <span>कुनै पनि कमजोर वा डिफल्ट पासवर्ड स्वीकार गरिँदैन — PIN आवश्यक पर्दैन।</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                      <span>बच्चाको पढाइ सुरक्षित राख्न Child Learning Mode एक क्लिकमै खुल्छ।</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                      <span>नेपाल CDC कक्षा १ (नेपाली, English, गणित, हाम्रो सेरोफेरो) पूर्ण तयार।</span>
-                    </li>
-                  </ul>
-                </div>
-
-                {/* Restore Backup Option for existing device migration */}
-                <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                    पुरानो ब्याकअप छ? (Restore Backup)
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    पहिलेको कम्प्युटरको सुरक्षित `.json` ब्याकअप फाइल सिधै रिस्टोर गर्न सक्नुहुन्छ।
-                  </p>
-                  <input
-                    ref={backupInputRef}
-                    type="file"
-                    accept="application/json,.json"
-                    onChange={(e) => void handleRestoreBackupFile(e)}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => backupInputRef.current?.click()}
-                    className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>ब्याकअप फाइल लोड गर्नुहोस् (Load Backup)</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Right Setup Form */}
-              <form
-                onSubmit={(e) => void handleFirstTimeSetupSubmit(e)}
-                autoComplete="off"
-                className="space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs lg:col-span-8 dark:border-slate-800 dark:bg-slate-900"
-              >
-                <div>
-                  <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-                    {showLegacyUpgradeView
-                      ? 'अभिभावक पासवर्ड सेटअप (Set Parent Password)'
-                      : 'अभिभावक र विद्यार्थी खाता सेटअप गर्नुहोस्'}
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    Create your secure Parent Login Password once. No separate PIN is required.
-                  </p>
-                </div>
-
-                {/* 1. Parent & Student Names */}
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      अभिभावकको नाम (Parent Name) *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={setupParentName}
-                      onChange={(e) => setSetupParentName(e.target.value)}
-                      placeholder="जस्तै: रमेश शर्मा"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      विद्यार्थीको नाम (Student Name) *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={setupStudentName}
-                      onChange={(e) => setSetupStudentName(e.target.value)}
-                      placeholder="जस्तै: आरव शर्मा"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      कक्षा (Nepal CDC Class)
-                    </label>
-                    <select
-                      value={setupClassLevel}
-                      onChange={(e) => setSetupClassLevel(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                    >
-                      {NEPALI_CLASS_NUMBERS.map((num) => (
-                        <option key={num} value={toNepaliClassLabel(num)}>
-                          {toNepaliClassLabel(num)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Auto-Lock समय (Inactivity Parent Lock)
-                    </label>
-                    <select
-                      value={setupAutoLock}
-                      onChange={(e) => setSetupAutoLock(Number(e.target.value))}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                    >
-                      <option value={5}>5 minutes</option>
-                      <option value={10}>10 minutes (Recommended)</option>
-                      <option value={15}>15 minutes</option>
-                      <option value={30}>30 minutes</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* 2. Strong Parent Login Password */}
-                <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      १. अभिभावक लगइन पासवर्ड (Parent Login Password)
-                    </h3>
-                    {setupPassword && (
-                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                        {STRENGTH_LABELS[passwordEval.level]}
-                      </span>
-                    )}
-                  </div>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="relative">
-                      <input
-                        type={showSetupPass ? 'text' : 'password'}
-                        required
-                        autoComplete="new-password"
-                        value={setupPassword}
-                        onChange={(e) => setSetupPassword(e.target.value)}
-                        placeholder="कम्तीमा ८ अक्षर (अक्षर + अंक)"
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 pr-10 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                      />
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        onClick={() => setShowSetupPass((v) => !v)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                        aria-label="Toggle password visibility"
-                      >
-                        {showSetupPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                    <input
-                      type={showSetupPass ? 'text' : 'password'}
-                      required
-                      autoComplete="new-password"
-                      value={setupPasswordConfirm}
-                      onChange={(e) => setSetupPasswordConfirm(e.target.value)}
-                      placeholder="पासवर्ड पुनः लेख्नुहोस् (Confirm Password)"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                    />
-                  </div>
-                  {setupPassword && (
-                    <div>
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {[1, 2, 3, 4].map((seg) => (
-                          <div
-                            key={seg}
-                            className={`h-1.5 rounded-full transition-colors ${
-                              passwordEval.score >= seg
-                                ? STRENGTH_BAR_STYLES[passwordEval.level]
-                                : 'bg-slate-200 dark:bg-slate-700'
-                            }`}
-                          />
-                        ))}
-                      </div>
-                      {passwordEval.errorsNe[0] && (
-                        <p className="mt-1.5 text-xs text-rose-600 dark:text-rose-400">
-                          {passwordEval.errorsNe[0]}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* 3. Recovery Question & Answer */}
-                <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    २. सुरक्षित रिकभरी प्रश्न (For Forgotten Password)
-                  </h3>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <select
-                      value={setupQuestion}
-                      onChange={(e) => setSetupQuestion(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                    >
-                      {SECURITY_RECOVERY_QUESTIONS.map((q) => (
-                        <option key={q.id} value={q.ne}>
-                          {q.ne}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      required
-                      value={setupAnswer}
-                      onChange={(e) => setSetupAnswer(e.target.value)}
-                      placeholder="तपाईंको गोप्य उत्तर लेख्नुहोस्"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                    />
-                  </div>
-                </div>
-
-                {setupError && (
-                  <div className="animate-error-shake flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>{setupError}</span>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={setupSubmitting}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 py-3 text-sm font-semibold text-white transition hover:bg-blue-800 disabled:opacity-60"
-                >
-                  {setupSubmitting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <ShieldCheck className="h-4 w-4" />
-                  )}
-                  <span>सुरक्षित खाता सिर्जना गर्नुहोस् (Create Parent Account)</span>
-                </button>
-              </form>
-            </div>
-          )}
+          <h2 className="mt-4 font-display text-2xl font-bold">
+            अभिभावक खाता तयार भयो
+          </h2>
+          <p className="mt-1.5 text-sm text-[#3E4947] dark:text-[#BDC9C6]">
+            कृपया यो <strong>One-Time Recovery Code</strong> सुरक्षित राख्नुहोस्।
+          </p>
+          <div className="mt-5 flex items-center justify-between gap-3 rounded-2xl border border-[#BDC9C6] bg-[#F1F4F2] px-4 py-3.5 dark:border-[#3E4947] dark:bg-[#1C201F]">
+            <code className="font-mono-num text-base font-bold tracking-wider text-[#005F56] dark:text-[#7DD6C9]">
+              {createdRecoveryCode}
+            </code>
+            <button
+              type="button"
+              onClick={() => void handleCopyRecoveryCode(createdRecoveryCode)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-[#181C1B] shadow-xs dark:bg-[#262B2A] dark:text-[#DFE3E1]"
+            >
+              {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+              <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setCreatedRecoveryCode(null);
+              completePendingSetupEntry();
+            }}
+            className="mt-6 flex w-full min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#005F56] px-5 py-3 text-sm font-semibold text-white hover:bg-[#004E47] dark:bg-[#7DD6C9] dark:text-[#003732]"
+          >
+            <span>अगाडि बढ्नुहोस् (Continue)</span>
+            <ArrowRight className="h-4 w-4" />
+          </button>
         </div>
       </div>
     );
   }
 
   // ============================================================================
-  // VIEW 2: DUAL PROFESSIONAL LOGIN PORTALS (Child Learning | Parent Password)
+  // OFFLINE SETUP VIEW (Optional fallback when user wants local password without internet)
+  // ============================================================================
+  if (authView === 'offline-setup') {
+    return (
+      <div className="min-h-screen bg-[#F6FAF8] px-4 py-8 text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
+        <div className="mx-auto max-w-2xl animate-fade-slide">
+          <button
+            type="button"
+            onClick={() => setAuthView('main')}
+            className="mb-4 inline-flex items-center gap-2 text-xs font-semibold text-[#005F56] hover:underline dark:text-[#7DD6C9]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>{tr('Gmail लगइनमा फर्कनुहोस्', 'Back to Google Sign-In', 'گوگل لاگ ان پر واپس جائیں')}</span>
+          </button>
+
+          <form
+            onSubmit={(e) => void handleFirstTimeSetupSubmit(e)}
+            autoComplete="off"
+            className="mss-glass-card space-y-5 rounded-3xl p-6 sm:p-8"
+          >
+            <div className="flex items-center gap-3">
+              <BrandLogo size="md" framed />
+              <div>
+                <h1 className="font-display text-2xl font-bold">
+                  {tr('अफलाइन अभिभावक सेटअप', 'Offline Parent Account Setup', 'آف لائن والدین اکاؤنٹ سیٹ اپ')}
+                </h1>
+                <p className="text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                  {tr('इन्टरनेट बिना पासवर्डबाट चलाउनका लागि एकपटक सेटअप गर्नुहोस्', 'Set up local parent password for 100% offline use', 'بغیر انٹرنیٹ استعمال کے لیے مقامی پاس ورڈ بنائیں')}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold">अभिभावकको नाम (Parent Name) *</label>
+                <input
+                  type="text"
+                  required
+                  value={setupParentName}
+                  onChange={(e) => setSetupParentName(e.target.value)}
+                  placeholder="अभिभावकको पूरा नाम लेख्नुहोस्"
+                  className="w-full rounded-xl border border-[#BDC9C6] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold">Auto-Lock समय</label>
+                <select
+                  value={setupAutoLock}
+                  onChange={(e) => setSetupAutoLock(Number(e.target.value))}
+                  className="w-full rounded-xl border border-[#BDC9C6] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                >
+                  <option value={5}>5 minutes</option>
+                  <option value={10}>10 minutes</option>
+                  <option value={15}>15 minutes</option>
+                  <option value={30}>30 minutes</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-2.5 border-t border-[#BDC9C6]/60 pt-4 dark:border-[#3E4947]">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span>अभिभावक पासवर्ड (8+ chars, letters + numbers) *</span>
+                {setupPassword && <span>{STRENGTH_LABELS[passwordEval.level]}</span>}
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="relative">
+                  <input
+                    type={showSetupPass ? 'text' : 'password'}
+                    required
+                    autoComplete="new-password"
+                    value={setupPassword}
+                    onChange={(e) => setSetupPassword(e.target.value)}
+                    placeholder="School@2083"
+                    className="w-full rounded-xl border border-[#BDC9C6] bg-white px-3.5 py-2.5 pr-10 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                  />
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => setShowSetupPass((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6E7977]"
+                  >
+                    {showSetupPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+                <input
+                  type={showSetupPass ? 'text' : 'password'}
+                  required
+                  autoComplete="new-password"
+                  value={setupPasswordConfirm}
+                  onChange={(e) => setSetupPasswordConfirm(e.target.value)}
+                  placeholder="Confirm Password"
+                  className="w-full rounded-xl border border-[#BDC9C6] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                />
+              </div>
+              {setupPassword && (
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[1, 2, 3, 4].map((seg) => (
+                    <div
+                      key={seg}
+                      className={`h-1.5 rounded-full ${
+                        passwordEval.score >= seg ? STRENGTH_BAR_STYLES[passwordEval.level] : 'bg-[#DFE3E1] dark:bg-[#313635]'
+                      }`}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="grid gap-3 border-t border-[#BDC9C6]/60 pt-4 sm:grid-cols-2 dark:border-[#3E4947]">
+              <select
+                value={setupQuestion}
+                onChange={(e) => setSetupQuestion(e.target.value)}
+                className="w-full rounded-xl border border-[#BDC9C6] bg-white px-3.5 py-2.5 text-xs outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+              >
+                {SECURITY_RECOVERY_QUESTIONS.map((q) => (
+                  <option key={q.id} value={q.ne}>{q.ne}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                required
+                value={setupAnswer}
+                onChange={(e) => setSetupAnswer(e.target.value)}
+                placeholder="सुरक्षा प्रश्नको गोप्य उत्तर"
+                className="w-full rounded-xl border border-[#BDC9C6] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+              />
+            </div>
+
+            {setupError && (
+              <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{setupError}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={setupSubmitting}
+              className="flex w-full min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#005F56] px-5 py-3 text-sm font-semibold text-white hover:bg-[#004E47] disabled:opacity-60 dark:bg-[#7DD6C9] dark:text-[#003732]"
+            >
+              {setupSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+              <span>सुरक्षित अफलाइन खाता बनाउनुहोस्</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // RECOVERY VIEW
+  // ============================================================================
+  if (authView === 'recovery') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F6FAF8] px-4 py-8 text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
+        <div className="mss-glass-card w-full max-w-lg rounded-3xl p-6 sm:p-8 animate-fade-slide">
+          <button
+            type="button"
+            onClick={() => setAuthView('main')}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#005F56] hover:underline dark:text-[#7DD6C9]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>लगइनमा फर्कनुहोस् (Back to Sign In)</span>
+          </button>
+
+          <h2 className="mt-4 font-display text-2xl font-bold">
+            अभिभावक पासवर्ड रिकभरी
+          </h2>
+          <p className="mt-1 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+            तपाईं सिधै Gmail (Google) बाट पनि लगइन गर्न सक्नुहुन्छ वा तल अफलाइन पासवर्ड रिसेट गर्नुहोस्।
+          </p>
+
+          <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-xl bg-[#EBEFED] p-1 dark:bg-[#262B2A]">
+            <button
+              type="button"
+              onClick={() => setRecoveryMethod('security_question')}
+              className={`rounded-lg px-2 py-2 text-xs font-semibold transition ${
+                recoveryMethod === 'security_question'
+                  ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#181C1B] dark:text-[#7DD6C9]'
+                  : 'text-[#3E4947] dark:text-[#BDC9C6]'
+              }`}
+            >
+              सुरक्षा प्रश्न
+            </button>
+            <button
+              type="button"
+              onClick={() => setRecoveryMethod('recovery_code')}
+              className={`rounded-lg px-2 py-2 text-xs font-semibold transition ${
+                recoveryMethod === 'recovery_code'
+                  ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#181C1B] dark:text-[#7DD6C9]'
+                  : 'text-[#3E4947] dark:text-[#BDC9C6]'
+              }`}
+            >
+              Recovery Code
+            </button>
+          </div>
+
+          <form onSubmit={(e) => void handleRecoverySubmit(e)} autoComplete="off" className="mt-5 space-y-4">
+            {recoveryMethod === 'security_question' && (
+              <div className="rounded-xl border border-[#BDC9C6] bg-[#F1F4F2] px-3.5 py-2.5 text-xs font-medium dark:border-[#3E4947] dark:bg-[#1C201F]">
+                {account?.recoveryQuestion || 'सुरक्षा प्रश्न सेट गरिएको छैन — कृपया Gmail वा Recovery Code प्रयोग गर्नुहोस्।'}
+              </div>
+            )}
+
+            <input
+              type="text"
+              required
+              value={recoveryProof}
+              onChange={(e) => setRecoveryProof(e.target.value)}
+              placeholder={recoveryMethod === 'recovery_code' ? 'MSS-XXXX-XXXX-XXXX' : 'सुरक्षा प्रश्नको उत्तर'}
+              className="w-full rounded-xl border border-[#BDC9C6] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+            />
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="relative">
+                <input
+                  type={showRecoveryPass ? 'text' : 'password'}
+                  required
+                  autoComplete="new-password"
+                  value={recoveryNewPassword}
+                  onChange={(e) => setRecoveryNewPassword(e.target.value)}
+                  placeholder="नयाँ बलियो पासवर्ड"
+                  className="w-full rounded-xl border border-[#BDC9C6] bg-white px-3.5 py-2.5 pr-10 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setShowRecoveryPass((v) => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6E7977]"
+                >
+                  {showRecoveryPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+              <input
+                type={showRecoveryPass ? 'text' : 'password'}
+                required
+                autoComplete="new-password"
+                value={recoveryNewPasswordConfirm}
+                onChange={(e) => setRecoveryNewPasswordConfirm(e.target.value)}
+                placeholder="पासवर्ड पुष्टि गर्नुहोस्"
+                className="w-full rounded-xl border border-[#BDC9C6] bg-white px-3.5 py-2.5 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+              />
+            </div>
+
+            {recoveryError && (
+              <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+                {recoveryError}
+              </p>
+            )}
+            {recoverySuccessMsg && (
+              <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs font-medium text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+                <p>{recoverySuccessMsg}</p>
+                {recoveryNewCodeIssued && (
+                  <p className="font-mono-num font-bold">New Code: {recoveryNewCodeIssued}</p>
+                )}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={recoverySubmitting}
+              className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-[#005F56] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#004E47] disabled:opacity-60 dark:bg-[#7DD6C9] dark:text-[#003732]"
+            >
+              {recoverySubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+              <span>नयाँ पासवर्ड सेभ गर्नुहोस्</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // MAIN STITCH LIQUID GLASS HIMALAYAN EMERALD LOGIN SCREEN (GMAIL FIRST)
   // ============================================================================
   const isParentLockedOut = lockoutRemainingSeconds > 0;
 
   return (
-    <div className="flex min-h-screen flex-col justify-between bg-[#F8FAFC] px-4 py-6 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
-      {/* Top Minimal Brand Bar */}
-      <header className="mx-auto flex w-full max-w-5xl items-center justify-between">
-        <div className="flex items-center gap-3">
+    <div className="relative flex min-h-screen flex-col justify-between overflow-hidden bg-[#F6FAF8] text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
+      {/* Subtle Ambient Himalayan Mint & Marigold Atmosphere */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 overflow-hidden"
+      >
+        <div className="absolute -top-28 -left-24 h-96 w-96 rounded-full bg-[#005F56]/10 blur-3xl dark:bg-[#7DD6C9]/8" />
+        <div className="absolute -bottom-32 -right-24 h-96 w-96 rounded-full bg-[#844229]/10 blur-3xl dark:bg-[#FFB59C]/8" />
+      </div>
+
+      {/* Top Clean Navigation Bar (Stitch 3-Zone) */}
+      <header className="relative z-10 mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-4 sm:px-6">
+        <div className="flex items-center gap-3 min-w-0">
           <BrandLogo size="md" framed />
-          <div>
-            <span className="block font-display text-base font-bold tracking-tight text-slate-900 dark:text-white">
-              MY SMART SCHOOL
-            </span>
-            <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              नेपाल पाठ्यक्रम · कक्षा १–कक्षा १० अध्ययन संस्करण
-            </span>
-          </div>
+          <span className="font-display text-lg font-bold tracking-tight text-[#005F56] dark:text-[#7DD6C9] whitespace-nowrap truncate">
+            {tr('माई स्मार्ट स्कुल नेपाल', 'My Smart School Nepal', 'مائی سمارٹ اسکول نیپال')}
+          </span>
         </div>
 
-        {/* Clean Portal Mode Switcher */}
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900">
-          <button
-            type="button"
-            onClick={() => {
-              setPortalTab('child');
-              setShowRecoveryView(false);
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-              portalTab === 'child'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-            }`}
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            <span>विद्यार्थी (Child)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPortalTab('parent');
-              setParentError(null);
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-              portalTab === 'parent'
-                ? 'bg-blue-700 text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-            }`}
-          >
-            <Lock className="h-3.5 w-3.5" />
-            <span>अभिभावक (Parent)</span>
-          </button>
+        {/* Language Segmented Selector */}
+        <div className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#EBEFED] p-1 dark:bg-[#1C201F]">
+          {(
+            [
+              { code: 'ne', label: 'नेपाली' },
+              { code: 'en', label: 'English' },
+              { code: 'ur', label: 'اردو' },
+            ] as const
+          ).map((lang) => (
+            <button
+              key={lang.code}
+              type="button"
+              onClick={() => setPreferredLanguage(lang.code)}
+              className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold transition whitespace-nowrap ${
+                preferredLanguage === lang.code
+                  ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#2F4F4A] dark:text-[#ACFFF2]'
+                  : 'text-[#3E4947] hover:text-[#181C1B] dark:text-[#BDC9C6] dark:hover:text-white'
+              }`}
+            >
+              {lang.label}
+            </button>
+          ))}
         </div>
       </header>
 
-      {/* Main Centered Login Canvas */}
-      <main className="mx-auto my-8 w-full max-w-4xl">
-        {portalTab === 'child' ? (
-          /* ============== A. CHILD LEARNING LOGIN INTERFACE ============== */
-          <div className="animate-fade-slide mx-auto max-w-xl rounded-3xl border border-sky-200 bg-white p-7 shadow-sm sm:p-9 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex flex-col items-center text-center">
-              <div className="animate-soft-float flex h-20 w-20 items-center justify-center rounded-2xl bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
-                <BookOpen className="h-10 w-10" />
+      {/* Main Split Desktop / Centered Mobile Canvas */}
+      <main className="relative z-10 mx-auto my-auto grid w-full max-w-6xl items-stretch gap-8 px-4 py-6 sm:px-6 lg:grid-cols-12 lg:py-10">
+        {/* Left Editorial Brand Hero (Desktop Showcase) */}
+        <section className="hidden lg:col-span-6 lg:flex lg:flex-col lg:justify-between rounded-3xl mss-emerald-hero p-9 text-white shadow-lg">
+          <div className="space-y-6">
+            <div className="flex items-center gap-3">
+              <BrandLogo size="lg" framed className="ring-white/30" />
+              <div>
+                <p className="text-xs font-medium text-[#ACFFF2]">
+                  {tr('नेपाल CDC कक्षा १–१० · एकीकृत स्मार्ट विद्यालय', 'Nepal CDC Grades 1–10 · Unified Smart Learning', 'نیپال سی ڈی سی کلاس ۱–۱۰')}
+                </p>
+                <h1 className="font-display text-3xl font-bold leading-tight tracking-tight text-white">
+                  {tr('माई स्मार्ट स्कुल नेपाल', 'My Smart School Nepal', 'مائی سمارٹ اسکول نیپال')}
+                </h1>
               </div>
-
-              <h1 className="mt-5 font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
-                नमस्ते, {activeStudent?.name || 'विद्यार्थी'}!
-              </h1>
-              <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
-                {normalizeClassLabelForUi(activeStudent?.classLevel, 1)} · नेपाली, English, गणित र हाम्रो सेरोफेरो
-              </p>
-
-              {/* 4 CDC Subject Quiet Preview Row */}
-              <div className="mt-6 grid w-full grid-cols-2 gap-2.5 sm:grid-cols-4">
-                {[
-                  { title: 'नेपाली', tone: 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/30 dark:text-rose-200 dark:border-rose-900/60' },
-                  { title: 'English', tone: 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/30 dark:text-sky-200 dark:border-sky-900/60' },
-                  { title: 'गणित', tone: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/30 dark:text-amber-200 dark:border-amber-900/60' },
-                  { title: 'सेरोफेरो', tone: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-200 dark:border-emerald-900/60' },
-                ].map((sub) => (
-                  <div
-                    key={sub.title}
-                    className={`rounded-xl border px-3 py-2.5 text-center font-display text-sm font-bold ${sub.tone}`}
-                  >
-                    {sub.title}
-                  </div>
-                ))}
-              </div>
-
-              <form
-                onSubmit={(e) => void handleChildLoginSubmit(e)}
-                autoComplete="off"
-                className="mt-6 w-full space-y-4"
-              >
-                <button
-                  type="submit"
-                  disabled={childSubmitting}
-                  className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-sky-600 px-6 py-4 font-display text-lg font-bold text-white transition hover:bg-sky-700 active:scale-[0.99] disabled:opacity-60"
-                >
-                  {childSubmitting ? (
-                    <Loader2 className="h-5 w-5 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-5 w-5" />
-                  )}
-                  <span>पढाइ सुरु गरौँ (Start Learning)</span>
-                  <ArrowRight className="h-5 w-5" />
-                </button>
-              </form>
             </div>
-          </div>
-        ) : showRecoveryView ? (
-          /* ============== C. SECURE PARENT RECOVERY VIEW (Password-Only) ============== */
-          <div className="animate-fade-slide mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8 dark:border-slate-800 dark:bg-slate-900">
-            <button
-              type="button"
-              onClick={() => {
-                setShowRecoveryView(false);
-                setRecoveryError(null);
-                setRecoverySuccessMsg(null);
-              }}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-blue-700 dark:text-slate-400"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>अभिभावक लगइनमा फर्कनुहोस् (Back to Login)</span>
-            </button>
 
-            <h2 className="mt-4 font-display text-xl font-bold text-slate-900 dark:text-white">
-              अभिभावक पासवर्ड रिकभरी (Password Recovery)
-            </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              सुरक्षा प्रमाणिकरणपछि मात्र नयाँ पासवर्ड सेट गर्न सकिन्छ। पुरानो पासवर्ड कहिल्यै देखाइँदैन।
+            <p className="max-w-lg text-base leading-relaxed text-[#E6F7F4]">
+              {tr(
+                'कक्षा १ देखि १० सम्मका आधिकारिक पाठ्यपुस्तक, पवित्र कुरआन र इस्लामिक शिक्षा, विज्ञान प्रयोगशाला, कम्प्युटर एकेडेमी र डिजिटल शिक्षक — अब एउटै Gmail खाताबाट अनलाइन र १००% अफलाइन।',
+                'Official Nepal CDC Grades 1–10 textbooks, Holy Quran & Islamic studies, Science Knowledge lab, Computer Academy, and Digital Teacher — synced with Gmail and ready 100% offline.',
+                'کلاس ۱ تا ۱۰ کی کتابیں، قرآن مجید و اسلامی تعلیم، سائنس لیب، کمپیوٹر اکیڈمی اور ڈیجیٹل استاد — جی میل لاگ ان اور مکمل آف لائن سپورٹ کے ساتھ۔'
+              )}
             </p>
 
-            {/* 2 Secure Verification Methods (Security Question & Recovery Code) */}
-            <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+            {/* Clean Feature Highlights Grid (Unboxed / Single-Elevation Glass Tiles) */}
+            <div className="grid grid-cols-2 gap-3 pt-2">
+              {[
+                {
+                  icon: BookOpen,
+                  title: tr('स्कुल किताब (कक्षा १–१०)', 'CDC Textbooks (1–10)', 'اسکول کتابیں (۱–۱۰)'),
+                  sub: tr('४४ आधिकारिक PDF तयार', '44 Official PDFs Ready', '۴۴ آف لائن کتابیں'),
+                },
+                {
+                  icon: Sparkles,
+                  title: tr('कुरआन र इस्लामिक शिक्षा', 'Quran & Islamic Hub', 'قرآن اور اسلامی تعلیم'),
+                  sub: tr('११४ सूरह · २६ किताबहरू', '114 Surahs · 26 Books', '۱۱۴ سورتیں · ۲۶ کتابیں'),
+                },
+                {
+                  icon: FlaskConical,
+                  title: tr('विज्ञान केन्द्र (कक्षा १–१०)', 'Science Lab (1–10)', 'سائنس لیب (۱–۱۰)'),
+                  sub: tr('अवधारणा · प्रयोग · क्विज', 'Concepts · Labs · Quiz', 'تصورات · تجربات · کوئز'),
+                },
+                {
+                  icon: Monitor,
+                  title: tr('कम्प्युटर एकेडेमी', 'Computer Academy', 'کمپیوٹر اکیڈمی'),
+                  sub: tr('कोडिङ · अफिस · टाइपिङ', 'Coding · Office · Typing', 'کوڈنگ · آفس · ٹائپنگ'),
+                },
+              ].map((item) => (
+                <div
+                  key={item.title}
+                  className="rounded-2xl border border-white/15 bg-white/10 p-4 backdrop-blur-sm"
+                >
+                  <item.icon className="h-5 w-5 text-[#ACFFF2]" />
+                  <p className="mt-2.5 font-display text-base font-semibold text-white">{item.title}</p>
+                  <p className="mt-0.5 text-xs text-[#C7EAE3]">{item.sub}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-8 flex items-center justify-between border-t border-white/15 pt-4 text-xs text-[#C7EAE3]">
+            <span>{APP_INFO.developerCredit}</span>
+            <span className="font-mono-num">v{APP_INFO.version}</span>
+          </div>
+        </section>
+
+        {/* Right Primary Liquid Glass Login Card */}
+        <section className="flex flex-col justify-center lg:col-span-6">
+          <div className="mss-glass-card mx-auto w-full max-w-md rounded-3xl p-6 sm:p-8 animate-fade-slide">
+            {/* Mobile Brand Mark */}
+            <div className="flex flex-col items-center text-center lg:items-start lg:text-left">
+              <div className="lg:hidden mb-3">
+                <BrandLogo size="xl" framed />
+              </div>
+              <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#181C1B] dark:text-white">
+                {tr('नमस्ते! स्वागत छ', 'Namaste! Welcome back', 'خوش آمدید! لاگ ان کریں')}
+              </h2>
+              <p className="mt-1 text-sm text-[#3E4947] dark:text-[#BDC9C6]">
+                {portalTab === 'parent'
+                  ? tr(
+                      'अभिभावकले Gmail बाट लगइन गरी बच्चाहरूको अलग-अलग ID र कक्षा बनाउनुहोस्',
+                      'Parents sign in with Gmail to create individual Child IDs, passwords & classes',
+                      'والدین جی میل سے لاگ ان کر کے بچوں کی الگ الگ آئی ڈی اور کلاس بنائیں'
+                    )
+                  : tr(
+                      'आफ्नो बच्चा ID छान्नुहोस् र आफ्नो अलग पासवर्ड लेख्नुहोस्',
+                      'Select your Child ID and enter your own password to start studying',
+                      'اپنی آئی ڈی منتخب کریں اور اپنا پاس ورڈ درج کریں'
+                    )}
+              </p>
+            </div>
+
+            {/* Role Selector: Student vs Parent */}
+            <div className="mt-6 grid grid-cols-2 gap-1.5 rounded-2xl bg-[#EBEFED] p-1.5 dark:bg-[#262B2A]">
               <button
                 type="button"
                 onClick={() => {
-                  setRecoveryMethod('security_question');
-                  setRecoveryProof('');
-                  setRecoveryError(null);
+                  setPortalTab('child');
+                  setGmailError(null);
+                  setParentError(null);
+                  setChildError(null);
                 }}
-                className={`rounded-lg px-2 py-2 text-xs font-semibold transition ${
-                  recoveryMethod === 'security_question'
-                    ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-900 dark:text-blue-400'
-                    : 'text-slate-600 dark:text-slate-400'
+                className={`flex min-h-[42px] items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold transition whitespace-nowrap ${
+                  portalTab === 'child'
+                    ? 'bg-[#005F56] text-white shadow-xs dark:bg-[#7DD6C9] dark:text-[#003732]'
+                    : 'text-[#3E4947] hover:text-[#181C1B] dark:text-[#BDC9C6]'
                 }`}
               >
-                सुरक्षा प्रश्न (Security Question)
+                <GraduationCap className="h-4 w-4 shrink-0" />
+                <span>{tr('विद्यार्थी (Student)', 'Student', 'طالب علم')}</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setRecoveryMethod('recovery_code');
-                  setRecoveryProof('');
-                  setRecoveryError(null);
+                  setPortalTab('parent');
+                  setGmailError(null);
+                  setParentError(null);
+                  setChildError(null);
                 }}
-                className={`rounded-lg px-2 py-2 text-xs font-semibold transition ${
-                  recoveryMethod === 'recovery_code'
-                    ? 'bg-white text-blue-700 shadow-xs dark:bg-slate-900 dark:text-blue-400'
-                    : 'text-slate-600 dark:text-slate-400'
+                className={`flex min-h-[42px] items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold transition whitespace-nowrap ${
+                  portalTab === 'parent'
+                    ? 'bg-[#844229] text-white shadow-xs dark:bg-[#FFB59C] dark:text-[#561F09]'
+                    : 'text-[#3E4947] hover:text-[#181C1B] dark:text-[#BDC9C6]'
                 }`}
               >
-                Recovery Code
+                <Lock className="h-4 w-4 shrink-0" />
+                <span>{tr('अभिभावक (Parent)', 'Parent', 'والدین')}</span>
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleRecoverySubmit(e)} autoComplete="off" className="mt-5 space-y-4">
-              {recoveryMethod === 'security_question' && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                  {account?.recoveryQuestion || 'सुरक्षा प्रश्न सेट गरिएको छैन — कृपया Recovery Code प्रयोग गर्नुहोस्।'}
-                </div>
-              )}
-
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  {recoveryMethod === 'recovery_code'
-                    ? 'One-Time Recovery Code (जस्तै: MSS-XXXX-XXXX-XXXX)'
-                    : 'सुरक्षा प्रश्नको उत्तर (Security Answer)'}
-                </label>
-                <input
-                  type="text"
-                  maxLength={120}
-                  required
-                  value={recoveryProof}
-                  onChange={(e) => setRecoveryProof(e.target.value)}
-                  placeholder={
-                    recoveryMethod === 'recovery_code'
-                      ? 'MSS-XXXX-XXXX-XXXX'
-                      : 'आफ्नो गोप्य उत्तर लेख्नुहोस्'
-                  }
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                />
-              </div>
-
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    नयाँ बलियो पासवर्ड (New Strong Password) *
-                  </label>
-                  {recoveryPassEval && (
-                    <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      {STRENGTH_LABELS[recoveryPassEval.level]}
-                    </span>
-                  )}
-                </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="relative">
-                    <input
-                      type={showRecoveryPass ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      required
-                      value={recoveryNewPassword}
-                      onChange={(e) => setRecoveryNewPassword(e.target.value)}
-                      placeholder="कम्तीमा ८ अक्षर (अक्षर + अंक)"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 pr-10 text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                    />
+            {/* ============================================================== */}
+            {/* STUDENT PORTAL TAB — CHILD IDs + INDIVIDUAL PASSWORD (NO GMAIL) */}
+            {/* ============================================================== */}
+            {portalTab === 'child' ? (
+              <div className="mt-6 space-y-4">
+                {studentProfiles.length === 0 ? (
+                  <div className="rounded-2xl border border-[#BDC9C6]/80 bg-[#F1F4F2] p-5 text-center dark:border-[#3E4947] dark:bg-[#1C201F]">
+                    <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[#C7EAE3] text-[#005F56] dark:bg-[#2F4F4A] dark:text-[#7DD6C9]">
+                      <Users className="h-5 w-5" />
+                    </div>
+                    <h3 className="mt-3 font-display text-base font-bold text-[#181C1B] dark:text-white">
+                      {tr(
+                        'अहिलेसम्म बच्चाको ID बनाइएको छैन',
+                        'No Child IDs Created Yet',
+                        'ابھی تک کسی بچے کی آئی ڈی نہیں بنی'
+                      )}
+                    </h3>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[#3E4947] dark:text-[#BDC9C6]">
+                      {tr(
+                        'पहिले अभिभावकले Gmail बाट लगइन गरी बच्चाहरूको नाम, कक्षा (१–१०) र अलग-अलग पासवर्ड सहित ID बनाउनुहोस्। त्यसपछि बच्चा सिधै आफ्नो ID र पासवर्डबाट लगइन गर्न सक्नेछन्।',
+                        'First, a Parent must sign in with Gmail and create Child IDs with each child’s class (1–10) and individual password.',
+                        'پہلے والدین جی میل سے لاگ ان کریں اور بچوں کی آئی ڈی، کلاس اور الگ الگ پاس ورڈ بنائیں۔'
+                      )}
+                    </p>
                     <button
                       type="button"
-                      tabIndex={-1}
-                      onClick={() => setShowRecoveryPass((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
-                      aria-label="Toggle password"
+                      onClick={() => setPortalTab('parent')}
+                      className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#844229] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white transition hover:bg-[#6E3621] dark:bg-[#FFB59C] dark:text-[#561F09]"
                     >
-                      {showRecoveryPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      <Lock className="h-4 w-4" />
+                      <span>
+                        {tr(
+                          'अभिभावक Gmail लगइनमा जानुहोस्',
+                          'Go to Parent Gmail Login',
+                          'والدین جی میل لاگ ان پر جائیں'
+                        )}
+                      </span>
+                      <ArrowRight className="h-4 w-4" />
                     </button>
                   </div>
-                  <input
-                    type={showRecoveryPass ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    required
-                    value={recoveryNewPasswordConfirm}
-                    onChange={(e) => setRecoveryNewPasswordConfirm(e.target.value)}
-                    placeholder="नयाँ पासवर्ड कन्फर्म (Confirm)"
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                  />
-                </div>
-                {recoveryPassEval && (
-                  <div>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {[1, 2, 3, 4].map((seg) => (
-                        <div
-                          key={seg}
-                          className={`h-1.5 rounded-full transition-colors ${
-                            recoveryPassEval.score >= seg
-                              ? STRENGTH_BAR_STYLES[recoveryPassEval.level]
-                              : 'bg-slate-200 dark:bg-slate-700'
-                          }`}
-                        />
-                      ))}
+                ) : (
+                  <form
+                    key={childShakeKey}
+                    onSubmit={(e) => void handleChildLoginSubmit(e)}
+                    autoComplete="off"
+                    className="space-y-4"
+                  >
+                    <div>
+                      <div className="mb-2 flex items-center justify-between text-xs font-semibold text-[#3E4947] dark:text-[#BDC9C6]">
+                        <span>
+                          {tr('बच्चाको ID छान्नुहोस्', 'Select Child Profile', 'بچے کی آئی ڈی منتخب کریں')}
+                        </span>
+                        <span className="font-mono-num text-[11px] text-[#005F56] dark:text-[#7DD6C9]">
+                          {studentProfiles.length}{' '}
+                          {studentProfiles.length === 1 ? 'ID' : 'IDs'}
+                        </span>
+                      </div>
+
+                      <div className="grid max-h-48 grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
+                        {studentProfiles.map((child) => {
+                          const isSelected = selectedChildId === child.id;
+                          const gradeNum = extractGradeFromStudent(child);
+                          return (
+                            <button
+                              key={child.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedChildId(child.id);
+                                setChildError(null);
+                              }}
+                              className={`flex items-center gap-2.5 rounded-2xl border p-3 text-left transition ${
+                                isSelected
+                                  ? 'border-[#005F56] bg-[#C7EAE3]/55 shadow-xs dark:border-[#7DD6C9] dark:bg-[#2F4F4A]/65'
+                                  : 'border-[#BDC9C6]/80 bg-white/80 hover:border-[#005F56]/50 dark:border-[#3E4947] dark:bg-[#1C201F]'
+                              }`}
+                            >
+                              <div
+                                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-sm font-bold ${
+                                  isSelected
+                                    ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                                    : 'bg-[#EBEFED] text-[#181C1B] dark:bg-[#262B2A] dark:text-[#DFE3E1]'
+                                }`}
+                              >
+                                {child.name.trim().charAt(0).toUpperCase()}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-sm font-bold text-[#181C1B] dark:text-white">
+                                  {child.name}
+                                </p>
+                                <p className="truncate text-[11px] font-medium text-[#005F56] dark:text-[#7DD6C9]">
+                                  {toNepaliClassLabel(gradeNum)}
+                                  {child.loginId ? ` · @${child.loginId}` : ''}
+                                </p>
+                              </div>
+                              {isSelected && (
+                                <CheckCircle2 className="h-4 w-4 shrink-0 text-[#005F56] dark:text-[#7DD6C9]" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                    {!recoveryPassEval.valid && (
-                      <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">
-                        {recoveryPassEval.errorsNe[0]}
-                      </p>
+
+                    {/* Individual Child Password Input */}
+                    {selectedChild && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-xs font-semibold text-[#3E4947] dark:text-[#BDC9C6]">
+                          <label htmlFor="child-login-password">
+                            {selectedChild.passcodeHash
+                              ? tr(
+                                  `${selectedChild.name} को पासवर्ड`,
+                                  `${selectedChild.name}'s Password`,
+                                  `${selectedChild.name} کا پاس ورڈ`
+                                )
+                              : tr(
+                                  'पासवर्ड (वैकल्पिक — सेट गरिएको छैन)',
+                                  'Password (not set for legacy profile)',
+                                  'پاس ورڈ'
+                                )}
+                          </label>
+                          <span className="text-[11px] font-medium text-[#005F56] dark:text-[#7DD6C9]">
+                            {toNepaliClassLabel(extractGradeFromStudent(selectedChild))}
+                          </span>
+                        </div>
+
+                        {selectedChild.passcodeHash && (
+                          <div className="relative">
+                            <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E7977]" />
+                            <input
+                              id="child-login-password"
+                              type={showChildPassword ? 'text' : 'password'}
+                              autoComplete="current-password"
+                              value={childPassword}
+                              onChange={(e) => {
+                                setChildPassword(e.target.value);
+                                setChildError(null);
+                              }}
+                              placeholder={tr(
+                                'आफ्नो पासवर्ड लेख्नुहोस्',
+                                'Enter your child password',
+                                'اپنا پاس ورڈ درج کریں'
+                              )}
+                              className="w-full min-h-[46px] rounded-xl border border-[#BDC9C6] bg-white py-2.5 pl-10 pr-10 text-sm outline-none transition focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F] dark:text-white"
+                            />
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onClick={() => setShowChildPassword((v) => !v)}
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6E7977]"
+                            >
+                              {showChildPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     )}
-                  </div>
-                )}
-              </div>
 
-              {recoveryError && (
-                <p className="animate-error-shake rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
-                  {recoveryError}
-                </p>
-              )}
+                    {childError && (
+                      <div className="animate-error-shake flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{childError}</span>
+                      </div>
+                    )}
 
-              {recoverySuccessMsg && (
-                <div className="animate-success-pop space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
-                  <p className="font-semibold">{recoverySuccessMsg}</p>
-                  {recoveryNewCodeIssued && (
-                    <div className="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 font-mono-num text-xs font-bold text-blue-800 dark:bg-slate-900 dark:text-blue-300">
-                      <span>नयाँ Recovery Code: {recoveryNewCodeIssued}</span>
+                    <button
+                      type="submit"
+                      disabled={childSubmitting || !selectedChild}
+                      className="flex w-full min-h-[50px] items-center justify-center gap-2 rounded-2xl bg-[#005F56] px-5 py-3 text-sm sm:text-base font-bold text-white shadow-sm transition hover:bg-[#004E47] active:scale-[0.99] disabled:opacity-60 dark:bg-[#7DD6C9] dark:text-[#003732]"
+                    >
+                      {childSubmitting ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <UserCheck className="h-4 w-4" />
+                      )}
+                      <span>
+                        {selectedChild
+                          ? tr(
+                              `${selectedChild.name} को पढाइ सुरु गर्नुहोस्`,
+                              `Sign in as ${selectedChild.name}`,
+                              `${selectedChild.name} لاگ ان کریں`
+                            )
+                          : tr('पढाइ सुरु गर्नुहोस्', 'Start Studying', 'مطالعہ شروع کریں')}
+                      </span>
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[#6E7977] dark:text-[#889390]">
+                      <span>
+                        {tr(
+                          'अर्को परिवारको खाता खोल्न चाहनुहुन्छ?',
+                          'Different user on this device?',
+                          'دوسرے اکاؤنٹ سے لاگ ان کرنا ہے؟'
+                        )}
+                      </span>
                       <button
                         type="button"
-                        onClick={() => void handleCopyRecoveryCode(recoveryNewCodeIssued)}
-                        className="rounded border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200"
+                        onClick={() => {
+                          void switchFamilyOnDevice();
+                          setPortalTab('parent');
+                        }}
+                        className="font-semibold text-[#844229] hover:underline dark:text-[#FFB59C]"
                       >
-                        {copiedCode ? 'Copied' : 'Copy'}
+                        {tr('अर्को Gmail खाता बदल्नुहोस्', 'Switch Gmail Account', 'دوسرا جی میل اکاؤنٹ')}
                       </button>
                     </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowRecoveryView(false);
-                      setParentPassword('');
-                      setParentError(null);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
-                  >
-                    <span>अब नयाँ पासवर्डबाट लगइन गर्नुहोस् (Sign In Now)</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={recoverySubmitting || isParentLockedOut}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 py-3 text-sm font-semibold text-white transition hover:bg-blue-800 disabled:opacity-60"
-              >
-                {recoverySubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-                <span>नयाँ पासवर्ड सुरक्षित रूपमा सेट गर्नुहोस् (Reset Password)</span>
-              </button>
-            </form>
-          </div>
-        ) : (
-          /* ============== B. PARENT LOGIN INTERFACE (PASSWORD ONLY) ============== */
-          <div className="animate-fade-slide mx-auto grid max-w-4xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm lg:grid-cols-12 dark:border-slate-800 dark:bg-slate-900">
-            {/* Left Editorial Panel */}
-            <div className="flex flex-col justify-between bg-[#1E3A8A] p-7 text-white lg:col-span-5">
-              <div>
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15">
-                  <ShieldCheck className="h-6 w-6 text-white" />
-                </div>
-                <h1 className="mt-5 font-display text-2xl font-bold leading-snug">
-                  अभिभावक नियन्त्रण कक्ष
-                </h1>
-                <p className="mt-2 text-xs leading-relaxed text-blue-100">
-                  Parent Control Mode — Manage your child&apos;s Nepal CDC textbooks, reading reports,
-                  offline updates, backups, and security settings safely.
-                </p>
-              </div>
-
-              <div className="mt-8 space-y-3 border-t border-white/15 pt-5 text-xs text-blue-100">
-                <div className="flex items-center gap-2">
-                  <UserCheck className="h-4 w-4 text-sky-300" />
-                  <span>अभिभावक: {account?.parentName || 'Parent'}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Lock className="h-4 w-4 text-sky-300" />
-                  <span>Auto-Lock: {account?.autoLockMinutes ?? 10} min inactivity</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Right Clean Login Form (Password Only) */}
-            <div
-              key={parentShakeKey}
-              className={`p-7 sm:p-8 lg:col-span-7 ${parentError ? 'animate-error-shake' : ''}`}
-            >
-              <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-                अभिभावक लगइन (Parent Login)
-              </h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                आफ्नो सुरक्षित अभिभावक पासवर्ड प्रयोग गरेर लगइन गर्नुहोस्।
-              </p>
-
-              {/* Legacy Account One-Time Password Upgrade Notice */}
-              {needsSecurityUpgrade && (
-                <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/90 p-3.5 text-xs text-blue-950 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
-                  <p className="font-bold">
-                    पुरानो खाता अपग्रेड आवश्यक (One-Time Parent Password Setup)
-                  </p>
-                  <p className="mt-1 leading-relaxed">
-                    तपाईंको पुरानो खातामा अभिभावक पासवर्ड सेट गरिएको थिएन। तल क्लिक गरेर आफ्नो नयाँ पासवर्ड सेट गर्नुहोस् — तपाईंको पुरानो सबै डेटा सुरक्षित रहनेछ।
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSetupParentName(account?.parentName || 'Parent');
-                      setSetupStudentName(activeStudent?.name || 'Student');
-                      setShowLegacyUpgradeView(true);
-                    }}
-                    className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    नयाँ अभिभावक पासवर्ड सेट गर्नुहोस् (Set Password)
-                  </button>
-                </div>
-              )}
-
-              {isParentLockedOut && (
-                <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-200">
-                  <AlertTriangle className="h-4 w-4 shrink-0" />
-                  <span>
-                    धेरै गलत प्रयासका कारण लक गरियो — कृपया{' '}
-                    <strong className="font-mono-num">{lockoutRemainingSeconds}s</strong> पर्खनुहोस्।
-                  </span>
-                </div>
-              )}
-
-              <form onSubmit={(e) => void handleParentLoginSubmit(e)} autoComplete="off" className="mt-5 space-y-4">
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      अभिभावक लगइन पासवर्ड (Parent Password)
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowRecoveryView(true);
-                        setRecoveryMethod(account?.recoveryQuestion ? 'security_question' : 'recovery_code');
-                        setRecoveryError(null);
-                        setRecoverySuccessMsg(null);
-                      }}
-                      className="text-xs font-semibold text-blue-700 hover:underline dark:text-blue-400"
-                    >
-                      Forgot Password?
-                    </button>
-                  </div>
-                  <div className="relative">
-                    <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type={showParentPassword ? 'text' : 'password'}
-                      maxLength={80}
-                      autoFocus
-                      disabled={isParentLockedOut || parentSubmitting}
-                      autoComplete="new-password"
-                      value={parentPassword}
-                      onChange={(e) => {
-                        setParentPassword(e.target.value);
-                        setParentError(null);
-                      }}
-                      placeholder="आफ्नो अभिभावक पासवर्ड लेख्नुहोस्"
-                      className="w-full rounded-xl border border-slate-300 bg-white py-3 pl-10 pr-11 text-sm text-slate-900 outline-none transition focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                    />
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      onClick={() => setShowParentPassword((v) => !v)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                      aria-label={showParentPassword ? 'Hide password' : 'Show password'}
-                    >
-                      {showParentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                {parentError && (
-                  <p className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>{parentError}</span>
-                  </p>
+                  </form>
                 )}
-
-                {parentSuccess && (
-                  <p className="animate-success-pop flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>लगइन सफल भयो! Parent Control Mode खुल्दैछ...</span>
-                  </p>
-                )}
-
+              </div>
+            ) : (
+              /* ============================================================== */
+              /* PARENT PORTAL TAB — GMAIL SIGN-IN (PRIMARY) + OFFLINE PASSWORD */
+              /* ============================================================== */
+              <div className="mt-6 space-y-4">
                 <button
-                  type="submit"
-                  disabled={isParentLockedOut || parentSubmitting || !parentPassword.trim()}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 py-3 text-sm font-semibold text-white transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
+                  type="button"
+                  disabled={gmailLoading}
+                  onClick={() => void handleParentGmailSignIn()}
+                  className="flex w-full min-h-[52px] items-center justify-center gap-3 rounded-2xl border border-[#BDC9C6] bg-white px-5 py-3 text-sm sm:text-base font-bold text-[#181C1B] shadow-sm transition hover:border-[#844229] hover:bg-[#F1F4F2] active:scale-[0.99] disabled:opacity-60 dark:border-[#3E4947] dark:bg-[#262B2A] dark:text-white dark:hover:border-[#FFB59C]"
                 >
-                  {parentSubmitting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                  {gmailLoading ? (
+                    <Loader2 className="h-5 w-5 animate-spin text-[#844229] dark:text-[#FFB59C]" />
                   ) : (
-                    <ShieldCheck className="h-4 w-4" />
+                    <GoogleIcon className="h-5 w-5 shrink-0" />
                   )}
-                  <span>अभिभावक लगइन गर्नुहोस् (Sign In)</span>
+                  <span>
+                    {tr(
+                      'Gmail बाट अभिभावक लगइन (Google)',
+                      'Sign in as Parent with Google',
+                      'گوگل (جی میل) سے والدین لاگ ان'
+                    )}
+                  </span>
                 </button>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowRecoveryView(true);
-                      setRecoveryMethod(account?.recoveryQuestion ? 'security_question' : 'recovery_code');
-                      setRecoveryError(null);
-                      setRecoverySuccessMsg(null);
-                    }}
-                    className="font-semibold text-blue-700 hover:underline dark:text-blue-400"
-                  >
-                    Forgot Password? (पासवर्ड रिकभरी)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowFreshResetBox((v) => !v);
-                      setFreshResetError(null);
-                      setFreshResetPassword('');
-                    }}
-                    className="font-medium text-slate-500 hover:text-rose-700 dark:text-slate-400 dark:hover:text-rose-400"
-                  >
-                    नयाँ प्रयोगकर्ता सेटअप (Fresh Setup)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPortalTab('child')}
-                    className="font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400"
-                  >
-                    विद्यार्थी लगइन →
-                  </button>
-                </div>
+                <p className="rounded-xl border border-[#005F56]/20 bg-[#005F56]/5 px-3 py-2 text-[11px] leading-relaxed text-[#3E4947] dark:border-[#7DD6C9]/20 dark:bg-[#005F56]/15 dark:text-[#BDC9C6]">
+                  {tr(
+                    'प्रत्येक अभिभावकले आफ्नो अलग Gmail बाट लगइन गर्न सक्छन् — हरेक व्यक्तिको बच्चा ID, कक्षा र पढाइ डाटा १००% अलग र सुरक्षित रहन्छ।',
+                    'Every parent signs in with their own Gmail account — each user’s Child IDs, classes, and study data stay 100% private and separate.',
+                    'ہر والدین اپنے الگ جی میل اکاؤنٹ سے لاگ ان کر سکتے ہیں — ہر صارف کا ڈیٹا ۱۰۰٪ الگ اور محفوظ رہتا ہے۔'
+                  )}
+                </p>
 
-                {showFreshResetBox && (
-                  <div className="mt-3 space-y-2.5 rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 text-xs dark:border-amber-900/50 dark:bg-amber-950/30">
-                    <p className="font-bold text-amber-900 dark:text-amber-200">
-                      नयाँ प्रयोगकर्ताको लागि यो कम्प्युटर रिसेट गर्नुहोस् (Fresh Public Setup)
-                    </p>
-                    <p className="text-amber-800/90 dark:text-amber-300/90">
-                      यो डिभाइसमा पुरानो खाता हटाएर सुरुदेखि नयाँ Parent Password सेटअप खोल्न वर्तमान अभिभावक पासवर्ड (वा Recovery Code) लेख्नुहोस्। तपाईंका लोकल ब्याकअप फाइलहरू सुरक्षित रहनेछन्।
-                    </p>
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <input
-                        type="password"
-                        autoComplete="new-password"
-                        value={freshResetPassword}
-                        onChange={(e) => {
-                          setFreshResetPassword(e.target.value);
-                          setFreshResetError(null);
-                        }}
-                        placeholder="वर्तमान अभिभावक पासवर्ड लेख्नुहोस्"
-                        className="flex-1 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-                      />
-                      <button
-                        type="button"
-                        disabled={freshResetSubmitting || !freshResetPassword.trim()}
-                        onClick={async () => {
-                          setFreshResetSubmitting(true);
-                          setFreshResetError(null);
-                          try {
-                            const res = await resetDeviceToFreshSetup(freshResetPassword);
-                            if (!res.ok) {
-                              setFreshResetError(res.error || 'पासवर्ड मिलेन।');
-                            } else {
-                              setShowFreshResetBox(false);
-                              setFreshResetPassword('');
-                            }
-                          } finally {
-                            setFreshResetSubmitting(false);
-                          }
-                        }}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-                      >
-                        {freshResetSubmitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                        <span>Reset &amp; Fresh Setup</span>
-                      </button>
-                    </div>
-                    {freshResetError && (
-                      <p className="font-medium text-rose-700 dark:text-rose-400">{freshResetError}</p>
-                    )}
+                {gmailError && (
+                  <div className="animate-error-shake flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{gmailError}</span>
                   </div>
                 )}
-              </form>
+
+                <div className="flex items-center gap-3 text-[11px] font-medium text-[#6E7977] dark:text-[#889390]">
+                  <span className="h-px flex-1 bg-[#BDC9C6]/70 dark:bg-[#3E4947]" />
+                  <span>{tr('अफलाइन अभिभावक पहुँच', 'Offline Parent Access', 'آف لائن والدین رسائی')}</span>
+                  <span className="h-px flex-1 bg-[#BDC9C6]/70 dark:bg-[#3E4947]" />
+                </div>
+
+                {!needsInitialSetup && account?.parentPasswordHash ? (
+                  <>
+                    {!showOfflinePasswordBox ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowOfflinePasswordBox(true)}
+                        className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-2xl border border-[#BDC9C6] bg-[#F1F4F2] px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#181C1B] transition hover:bg-[#E5E9E7] dark:border-[#3E4947] dark:bg-[#1C201F] dark:text-[#DFE3E1]"
+                      >
+                        <KeyRound className="h-4 w-4 text-[#844229] dark:text-[#FFB59C]" />
+                        <span>
+                          {tr(
+                            'अफलाइन अभिभावक पासवर्डबाट लगइन',
+                            'Sign in with Offline Parent Password',
+                            'آف لائن والدین پاس ورڈ سے لاگ ان'
+                          )}
+                        </span>
+                      </button>
+                    ) : (
+                      <form
+                        key={parentShakeKey}
+                        onSubmit={(e) => void handleParentLoginSubmit(e)}
+                        autoComplete="off"
+                        className="space-y-3"
+                      >
+                        {isParentLockedOut && (
+                          <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+                            सुरक्षा लक: {lockoutRemainingSeconds}s पर्खनुहोस्।
+                          </p>
+                        )}
+                        <div className="relative">
+                          <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E7977]" />
+                          <input
+                            type={showParentPassword ? 'text' : 'password'}
+                            disabled={isParentLockedOut || parentSubmitting}
+                            autoComplete="current-password"
+                            value={parentPassword}
+                            onChange={(e) => {
+                              setParentPassword(e.target.value);
+                              setParentError(null);
+                            }}
+                            placeholder={tr(
+                              'अभिभावक पासवर्ड लेख्नुहोस्',
+                              'Enter Parent Password',
+                              'والدین کا پاس ورڈ لکھیں'
+                            )}
+                            className="w-full min-h-[44px] rounded-xl border border-[#BDC9C6] bg-white py-2.5 pl-10 pr-10 text-sm outline-none focus:border-[#844229] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                          />
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => setShowParentPassword((v) => !v)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6E7977]"
+                          >
+                            {showParentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        </div>
+                        {parentError && (
+                          <p className="text-xs font-medium text-rose-600 dark:text-rose-400">{parentError}</p>
+                        )}
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setAuthView('recovery')}
+                            className="text-xs font-semibold text-[#005F56] hover:underline dark:text-[#7DD6C9]"
+                          >
+                            {tr('पासवर्ड बिर्सनुभयो?', 'Forgot Password?', 'پاس ورڈ بھول گئے؟')}
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={isParentLockedOut || parentSubmitting}
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#844229] px-4 py-2 text-xs font-semibold text-white hover:bg-[#6E3621] disabled:opacity-60 dark:bg-[#FFB59C] dark:text-[#561F09]"
+                          >
+                            {parentSubmitting ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Lock className="h-3.5 w-3.5" />
+                            )}
+                            <span>{tr('अनलक गर्नुहोस्', 'Unlock', 'ان لاک')}</span>
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setAuthView('offline-setup')}
+                    className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-2xl border border-[#BDC9C6] bg-[#F1F4F2] px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#181C1B] transition hover:bg-[#E5E9E7] dark:border-[#3E4947] dark:bg-[#1C201F] dark:text-[#DFE3E1]"
+                  >
+                    <ShieldCheck className="h-4 w-4 text-[#844229] dark:text-[#FFB59C]" />
+                    <span>
+                      {tr(
+                        'अफलाइन अभिभावक खाता दर्ता गर्नुहोस्',
+                        'Register Offline Parent Account',
+                        'آف لائن والدین اکاؤنٹ بنائیں'
+                      )}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Restore Backup Footer Utility */}
+            <div className="mt-5 flex items-center justify-between border-t border-[#BDC9C6]/50 pt-4 text-xs text-[#3E4947] dark:border-[#3E4947] dark:text-[#BDC9C6]">
+              <span>
+                {studentProfiles.length > 0
+                  ? `${studentProfiles.length} Child ID${studentProfiles.length > 1 ? 's' : ''} · Offline Ready`
+                  : 'Nepal CDC 1–10 · Offline Ready'}
+              </span>
+              <div>
+                <input
+                  ref={backupInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={(e) => void handleRestoreBackupFile(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => backupInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 font-semibold text-[#005F56] hover:underline dark:text-[#7DD6C9]"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{tr('ब्याकअप रिस्टोर', 'Restore Backup', 'بیک اپ بحال کریں')}</span>
+                </button>
+              </div>
             </div>
           </div>
-        )}
+        </section>
       </main>
 
-      <footer className="mx-auto w-full max-w-5xl space-y-1 border-t border-slate-200/80 pt-4 text-center text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-        <p className="font-medium text-slate-600 dark:text-slate-300">
-          {APP_INFO.appName} · {APP_INFO.edition} · Offline-First &amp; Parent Protected
-        </p>
-        <p>
-          <span className="font-semibold text-slate-700 dark:text-slate-200">{APP_INFO.developerCredit}</span>
-          {' · '}
-          <span>Developer Contact: </span>
-          <a
-            href={APP_INFO.developerPhoneHref}
-            className="font-mono-num font-semibold text-blue-700 hover:underline dark:text-blue-400"
-          >
-            {APP_INFO.developerContact}
-          </a>
-        </p>
+      {/* Quiet Footer */}
+      <footer className="relative z-10 px-4 py-4 text-center text-xs text-[#6E7977] dark:text-[#889390]">
+        <span>{APP_INFO.appName}</span>
+        <span className="mx-2" aria-hidden="true">·</span>
+        <span>{APP_INFO.developerCredit}</span>
+        <span className="mx-2" aria-hidden="true">·</span>
+        <span className="font-mono-num">v{APP_INFO.version}</span>
       </footer>
     </div>
   );
