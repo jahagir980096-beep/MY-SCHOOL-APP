@@ -45,28 +45,12 @@ const VOICE_MODE_OPTIONS: Array<{
   activeClass: string;
 }> = [
   {
-    mode: 'auto',
-    labelEn: 'Auto',
-    labelNe: 'अटो (स्वतः)',
-    sublabelEn: 'Online + Offline',
-    sublabelNe: 'अनलाइन + अफलाइन',
-    activeClass: 'bg-blue-700 text-white',
-  },
-  {
     mode: 'online_only',
-    labelEn: 'Smart HD',
-    labelNe: 'स्मार्ट HD',
-    sublabelEn: 'Cloud + Auto Local',
-    sublabelNe: 'क्लाउड + लोकल',
+    labelEn: 'Online Voice',
+    labelNe: 'अनलाइन आवाज',
+    sublabelEn: 'Google Gemini Studio',
+    sublabelNe: 'गुगल जेमिनी स्टुडियो',
     activeClass: 'bg-indigo-700 text-white',
-  },
-  {
-    mode: 'offline_only',
-    labelEn: 'Offline Only',
-    labelNe: 'अफलाइन मात्र',
-    sublabelEn: 'Microsoft / OS',
-    sublabelNe: 'माइक्रोसफ्ट / OS',
-    activeClass: 'bg-emerald-700 text-white',
   },
 ];
 

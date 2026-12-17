@@ -1473,20 +1473,18 @@ async function playSingleItemWithinSession(params: {
     if (playedAtLeastOne && !anyChunkFailed) return true;
   }
 
-  // Always seamlessly fall back to reliable Offline Local Voice (Microsoft / OS / Phonetic)
-  // so students on Windows EXE or offline computers never hit a broken Online Voice error.
   if (mySession !== speakSessionId) return false;
-  return speakBrowserReliableAsync(
-    trimmed,
-    effectiveLang,
-    rate,
-    mySession,
-    activeId,
-    sequenceId,
-    romanFallback,
-    currentSettings.voiceMode === 'offline_only' || !currentStatus.serverAiReady,
-    keepAliveOnEnd
-  );
+  setVoiceState({
+    isSpeaking: false,
+    isLoadingAudio: false,
+    activeId: null,
+    sequenceId: null,
+    engine: null,
+    activeVoiceName: null,
+    lastError: lastOnlineTtsError || 'Online Voice required. Offline voice has been removed.',
+    statusMessage: 'Online Voice required.',
+  });
+  return false;
 }
 
 /**
@@ -1966,45 +1964,18 @@ export async function speakSequenceHybrid(params: {
 
     if (mySession !== speakSessionId) return;
 
-    // Seamless offline / fallback item-by-item reading if Google Voice is unavailable
     if (!playedWithGoogle) {
-      for (let localIdx = 0; localIdx < chunk.items.length; localIdx++) {
-        if (mySession !== speakSessionId) return;
-        const item = chunk.items[localIdx];
-        const globalIdx = chunk.startIndex + localIdx;
-        const hasMoreInSeq = hasMoreChunks || localIdx + 1 < chunk.items.length;
-
-        try {
-          onItemStart?.(globalIdx, item);
-        } catch {
-          // ignore
-        }
-
-        const effectiveLang = resolveEffectiveSpeechLang(item.text.trim(), item.language);
-        await speakBrowserReliableAsync(
-          item.text.trim(),
-          effectiveLang,
-          effectiveRate,
-          mySession,
-          item.id,
-          sequenceId,
-          item.romanFallback,
-          false,
-          hasMoreInSeq
-        );
-
-        if (mySession !== speakSessionId) return;
-
-        if (hasMoreInSeq && pauseBetweenMs > 0) {
-          await new Promise<void>((resolve) => {
-            const t = window.setTimeout(resolve, pauseBetweenMs);
-            if (mySession !== speakSessionId) {
-              window.clearTimeout(t);
-              resolve();
-            }
-          });
-        }
-      }
+      setVoiceState({
+        isSpeaking: false,
+        isLoadingAudio: false,
+        activeId: null,
+        sequenceId: null,
+        engine: null,
+        activeVoiceName: null,
+        lastError: 'Online Voice required for sequence reading. Offline voice has been removed.',
+        statusMessage: 'Online Voice required.',
+      });
+      break;
     } else if (hasMoreChunks && pauseBetweenMs > 0) {
       await new Promise<void>((resolve) => {
         const t = window.setTimeout(resolve, pauseBetweenMs);

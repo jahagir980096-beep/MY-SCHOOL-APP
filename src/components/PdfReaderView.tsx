@@ -162,7 +162,7 @@ export const PdfReaderView: React.FC = () => {
   const [pageInput, setPageInput] = useState<string>(String(activeBookPage || progress?.lastPage || 1));
   const [zoom, setZoom] = useState<number>(1.15);
   const [rotation, setRotation] = useState<number>(0);
-  const [fitMode, setFitMode] = useState<'custom' | 'width' | 'page'>('page');
+  const [fitMode, setFitMode] = useState<'custom' | 'width' | 'page'>('width');
   const [showToolsPanel, setShowToolsPanel] = useState(false);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [pdfSearchOpen, setPdfSearchOpen] = useState(false);
