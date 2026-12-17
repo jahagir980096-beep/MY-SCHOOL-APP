@@ -59,12 +59,15 @@ import {
   enhanceImageDataUrl,
   generateChapterStudyPackHybrid,
 } from '../lib/smartBookEngine';
+import type { User as FirebaseUser } from 'firebase/auth';
 import {
   auth as firebaseAuth,
+  consumeGmailRedirectResult,
   deleteCloudChild,
   loadCloudChildren,
   loadCloudReadingProgress,
   loadCloudStudySessions,
+  resolveFirebaseUserEmail,
   sanitizeChildLoginId,
   saveCloudChild,
   signInWithGmailPopup,
@@ -364,8 +367,8 @@ interface SchoolContextValue {
     loginId?: string;
     password?: string;
   }) => Promise<{ ok: boolean; student?: StudentProfile; error?: string }>;
-  loginWithGmail: () => Promise<{ ok: boolean; error?: string }>;
-  unlockParentWithGmail: () => Promise<{ ok: boolean; error?: string }>;
+  loginWithGmail: () => Promise<{ ok: boolean; redirecting?: boolean; error?: string }>;
+  unlockParentWithGmail: () => Promise<{ ok: boolean; redirecting?: boolean; error?: string }>;
   activeStudentId: string | null;
   createChildAccount: (params: {
     name: string;
@@ -1299,19 +1302,52 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     stars: cdcState.stars || 0,
   };
   const gmailLoginInProgressRef = useRef(false);
+  const completeParentGoogleSignInRef = useRef<
+    ((fbUser: FirebaseUser, preferredEmail?: string | null) => Promise<void>) | null
+  >(null);
 
   // Firebase Google / Gmail Auth Readiness Listener (strictly isolated per fbUser.uid!)
   useEffect(() => {
+    let cancelled = false;
+
+    void consumeGmailRedirectResult().then((redirectOutcome) => {
+      if (cancelled) return;
+      if (redirectOutcome.user) {
+        void completeParentGoogleSignInRef.current?.(redirectOutcome.user, redirectOutcome.email);
+      } else if (redirectOutcome.fromRedirect && redirectOutcome.error) {
+        const err = redirectOutcome.error;
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        console.warn('Google redirect sign-in returned error:', err);
+        showToast(
+          code === 'auth/unauthorized-domain'
+            ? `यो डोमेन (${window.location.hostname}) Google लगइनमा अनुमति प्राप्त छैन। अफलाइन पासवर्ड प्रयोग गर्नुहोस्।`
+            : `Gmail लगइन पूरा हुन सकेन (${code || 'redirect'})। कृपया पुनः प्रयास गर्नुहोस्।`
+        );
+      }
+    });
+
     const unsubscribe = subscribeFirebaseAuth((fbUser) => {
-      if (!fbUser || !fbUser.email) {
+      if (!fbUser) {
         setFirebaseUser(null);
         setCloudProfile(null);
         return;
       }
+      const resolvedEmail = resolveFirebaseUserEmail(fbUser);
+      const isGoogleProvider = fbUser.providerData?.some((p) => p?.providerId === 'google.com');
+      if (!resolvedEmail && !isGoogleProvider) {
+        setFirebaseUser(null);
+        setCloudProfile(null);
+        return;
+      }
+      const safeEmail = resolvedEmail || `${fbUser.uid.slice(0, 10)}@google.local`;
       const gmailInfo: GmailAccountInfo = {
         uid: fbUser.uid,
-        email: fbUser.email,
-        displayName: fbUser.displayName || fbUser.email.split('@')[0],
+        email: safeEmail,
+        displayName:
+          fbUser.displayName || (resolvedEmail ? resolvedEmail.split('@')[0] : 'Google Parent'),
         photoURL: fbUser.photoURL || undefined,
       };
       setFirebaseUser(gmailInfo);
@@ -1467,6 +1503,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             stars: latest.stars,
             streakDays: 1,
             accountType: 'parent',
+          }).catch((syncErr) => {
+            console.warn('Non-fatal Firestore cloud profile sync error:', syncErr);
+            return null;
           });
           if (cloud) {
             setCloudProfile(cloud);
@@ -1507,7 +1546,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       })();
     });
-    return unsubscribe;
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [refreshAllData, setActiveStudentId]);
 
   const setupOfflineAccount = useCallback(
@@ -2172,271 +2214,335 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   // STRICTLY PARENT-ONLY Gmail Sign-In — 100% Isolated Per-Account Workspace (Public Multi-User Ready)
-  const loginWithGmail = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
-    gmailLoginInProgressRef.current = true;
-    try {
-      const fbUser = await signInWithGmailPopup();
-      if (!fbUser || !fbUser.email) {
-        return { ok: false, error: 'Gmail खाता प्रमाणित हुन सकेन। कृपया पुनः प्रयास गर्नुहोस्।' };
-      }
+  const completeParentGoogleSignIn = useCallback(
+    async (fbUser: FirebaseUser, preferredEmail?: string | null): Promise<void> => {
+      gmailLoginInProgressRef.current = true;
+      try {
+        const now = Date.now();
+        const resolvedEmail = resolveFirebaseUserEmail(fbUser, preferredEmail);
+        const safeEmail = resolvedEmail || `${fbUser.uid.slice(0, 10)}@google.local`;
+        const displayName =
+          fbUser.displayName || (resolvedEmail ? resolvedEmail.split('@')[0] : 'Google Parent');
 
-      const now = Date.now();
-      const displayName = fbUser.displayName || fbUser.email.split('@')[0];
+        // 1. Switch IndexedDB & scoped localStorage IMMEDIATELY to THIS Gmail user's private database!
+        const targetScope = `u_${fbUser.uid}`;
+        const switchedAccount = getActiveLocalDbScope() !== targetScope;
+        await setActiveLocalDbScope(targetScope);
+        notifyComputerProgressScopeChanged();
 
-      // 1. Switch IndexedDB & scoped localStorage IMMEDIATELY to THIS Gmail user's private database!
-      const targetScope = `u_${fbUser.uid}`;
-      const switchedAccount = getActiveLocalDbScope() !== targetScope;
-      await setActiveLocalDbScope(targetScope);
-      notifyComputerProgressScopeChanged();
+        if (switchedAccount) {
+          // Immediately wipe in-memory state from any previous user on this browser
+          setStudentProfiles([]);
+          setActiveStudentId(null);
+          setReadingProgress([]);
+          setStudySessions([]);
+          setAiConversations([]);
+          setPracticeSets([]);
+          setExamAttempts([]);
+          setAssignments([]);
+          setCustomQaItems([]);
+          setCdcState(createDefaultCdcLearningState());
+          setCloudProfile(null);
+          try {
+            localStorage.removeItem(SESSION_STUDENT_ID_KEY);
+          } catch {
+            // ignore
+          }
+        }
 
-      if (switchedAccount) {
-        // Immediately wipe in-memory state from any previous user on this browser
-        setStudentProfiles([]);
-        setActiveStudentId(null);
-        setReadingProgress([]);
-        setStudySessions([]);
-        setAiConversations([]);
-        setPracticeSets([]);
-        setExamAttempts([]);
-        setAssignments([]);
-        setCustomQaItems([]);
-        setCdcState(createDefaultCdcLearningState());
-        setCloudProfile(null);
+        // 2. Ensure THIS user's isolated local account record exists inside their own IndexedDB
+        let acc = await getLocalAccount();
+        if (!acc || acc.parentName !== displayName) {
+          const newAcc: LocalAuthAccount = {
+            ...(acc || {
+              id: 'primary',
+              studentRequiresPin: false,
+              autoLockMinutes: 15,
+              setupCompleted: true,
+              credentialVersion: 3,
+              createdAt: now,
+            }),
+            id: 'primary',
+            parentName: displayName,
+            setupCompleted: true,
+            updatedAt: now,
+          };
+          await saveLocalAccount(newAcc);
+          acc = newAcc;
+          setAccount(newAcc);
+        }
+
+        // 3. Load ONLY THIS user's cloud & local data (NEVER copy another user's children!)
+        const [localStudents, cloudChildren, cloudProgress, cloudSessions] = await Promise.all([
+          dbGetAll<StudentProfile>('studentProfiles'),
+          loadCloudChildren().catch(() => [] as CloudChildProfile[]),
+          loadCloudReadingProgress().catch(() => [] as CloudReadingProgressRecord[]),
+          loadCloudStudySessions().catch(() => [] as CloudStudySessionRecord[]),
+        ]);
+
+        const mergedById = new Map<string, StudentProfile>();
+        for (const ls of localStudents) {
+          if (isRealParentCreatedChild(ls) && ls.ownerId === fbUser.uid) {
+            mergedById.set(ls.id, ls);
+          } else {
+            await dbDelete('studentProfiles', ls.id).catch(() => {});
+          }
+        }
+
+        for (const cc of cloudChildren) {
+          if (cc.ownerId !== fbUser.uid) continue;
+          const gradeNum = clampClassNumber(cc.gradeNumber || 1);
+          const cls = await ensureClassroomForGrade(gradeNum, cc.academicYear);
+          const existing = mergedById.get(cc.id);
+          const syncedChild: StudentProfile = {
+            id: cc.id,
+            ownerId: fbUser.uid,
+            name: cc.name,
+            loginId: cc.loginId,
+            gradeNumber: gradeNum,
+            classroomId: cls.id,
+            classLevel: normalizeClassLabelForUi(undefined, gradeNum),
+            academicYear: cc.academicYear || existing?.academicYear || '2083 BS (2026-2027)',
+            dailyGoalMinutes: cc.dailyGoalMinutes || existing?.dailyGoalMinutes || 45,
+            passcodeHash: cc.passcodeHash || existing?.passcodeHash,
+            avatarColor: cc.avatarColor || existing?.avatarColor || 'emerald',
+            schoolName: existing?.schoolName || '',
+            createdAt: existing?.createdAt || now,
+            updatedAt: now,
+          };
+          if (!isRealParentCreatedChild(syncedChild)) continue;
+          await dbPut('studentProfiles', syncedChild);
+          mergedById.set(cc.id, syncedChild);
+        }
+
+        // Hydrate THIS user's own cloud reading progress & study sessions into their isolated IndexedDB
+        if (cloudProgress.length > 0) {
+          const existingProgs = await dbGetAll<ReadingProgress>('readingProgress');
+          const progMap = new Map(existingProgs.map((p) => [p.bookId, p]));
+          for (const cp of cloudProgress) {
+            const cur = progMap.get(cp.bookId);
+            if (!cur || cp.lastPage > cur.lastPage) {
+              await dbPut('readingProgress', {
+                id: cur?.id || `prog_${cp.bookId}`,
+                ownerId: fbUser.uid,
+                bookId: cp.bookId,
+                lastPage: cp.lastPage,
+                totalPages: Math.max(cp.totalPages || 1, cp.lastPage),
+                completedChapterIds: cur?.completedChapterIds || [],
+                bookmarks: cur?.bookmarks || [],
+                highlights: cur?.highlights || [],
+                totalReadingMinutes: Math.max(
+                  cur?.totalReadingMinutes || 0,
+                  cp.totalReadingMinutes || 0
+                ),
+                updatedAt: now,
+              });
+            }
+          }
+        }
+
+        if (cloudSessions.length > 0) {
+          const existingSess = await dbGetAll<StudySession>('studySessions');
+          const sessIds = new Set(existingSess.map((s) => s.id));
+          for (const cs of cloudSessions) {
+            if (!sessIds.has(cs.id)) {
+              const activityType: StudySession['activityType'] =
+                cs.activityType === 'reading' ||
+                cs.activityType === 'ai_teacher' ||
+                cs.activityType === 'practice_qa' ||
+                cs.activityType === 'exam' ||
+                cs.activityType === 'homework'
+                  ? cs.activityType
+                  : 'reading';
+              await dbPut('studySessions', {
+                id: cs.id,
+                ownerId: fbUser.uid,
+                subjectId: 'cloud',
+                subjectName: cs.subjectName,
+                activityType,
+                durationMinutes: cs.durationMinutes,
+                dateKey: cs.dateKey,
+                summary: cs.summary,
+                createdAt: now,
+              } as StudySession);
+            }
+          }
+        }
+
+        // Ensure classrooms exist for THIS user's children + Grade 1, and register all CDC books per class
+        const existingClasses = await dbGetAll<ClassroomRecord>('classrooms');
+        if (existingClasses.length === 0) {
+          const defaultG1 = createDefaultGrade1Classroom(fbUser.uid, '2083 BS (2026-2027)');
+          await dbPut('classrooms', defaultG1);
+        }
+        for (const child of mergedById.values()) {
+          const gradeNum = extractGradeFromStudent(child);
+          await ensureClassroomForGrade(gradeNum, child.academicYear);
+          // Mirror ONLY this user's own locally-created children to cloud if not synced yet
+          if (
+            child.ownerId === fbUser.uid &&
+            child.passcodeHash &&
+            !cloudChildren.some((c) => c.id === child.id)
+          ) {
+            void saveCloudChild(child.id, {
+              name: child.name,
+              loginId: child.loginId || sanitizeChildLoginId(child.name, 'child'),
+              gradeNumber: gradeNum,
+              academicYear: child.academicYear || '2083 BS (2026-2027)',
+              dailyGoalMinutes: child.dailyGoalMinutes || 45,
+              passcodeHash: child.passcodeHash,
+              avatarColor: child.avatarColor || 'emerald',
+            }).catch(() => {});
+          }
+        }
+        await autoRegisterCachedCdcBooks(fbUser.uid).catch(() => 0);
+
+        // Atomically sync or create Firestore parent profile strictly at /users/{fbUser.uid} (non-fatal if offline/restricted)
+        const firstChild = Array.from(mergedById.values())[0];
+        const cloud = await syncOrCreateCloudUserProfile(fbUser, {
+          studentName: firstChild?.name || displayName,
+          activeGrade: firstChild ? extractGradeFromStudent(firstChild) : 1,
+          preferredLanguage,
+          themeMode,
+          dailyGoalMinutes: firstChild?.dailyGoalMinutes || 45,
+          stars: switchedAccount ? 0 : cdcState.stars || 0,
+          streakDays: 1,
+          accountType: 'parent',
+        }).catch((syncErr) => {
+          console.warn('Non-fatal Firestore parent profile sync error:', syncErr);
+          return null;
+        });
+        if (cloud) {
+          setCloudProfile(cloud);
+        }
+
+        const gmailInfo: GmailAccountInfo = {
+          uid: fbUser.uid,
+          email: safeEmail,
+          displayName,
+          photoURL: fbUser.photoURL || undefined,
+        };
+        setFirebaseUser(gmailInfo);
+        setUser({
+          uid: fbUser.uid,
+          displayName,
+          role: 'parent',
+          email: safeEmail,
+          photoURL: fbUser.photoURL || undefined,
+          authProvider: 'google',
+        });
+        setStudentViewMode(false);
+        setActiveView('parent');
+
         try {
-          localStorage.removeItem(SESSION_STUDENT_ID_KEY);
+          localStorage.removeItem(DEV_LOGGED_OUT_KEY);
+          localStorage.setItem(SESSION_KEY, 'parent');
         } catch {
           // ignore
         }
+
+        await appendSecurityAuditLog({
+          type: 'parent_login_success',
+          actorRole: 'parent',
+          success: true,
+          message: `Parent signed in via Google (${safeEmail}).`,
+        });
+        await refreshSecurityAuditLogs();
+        await refreshAllData();
+        const toastLabel = resolvedEmail || displayName;
+        showToast(
+          preferredLanguage === 'en'
+            ? `Signed in with Google (${toastLabel})`
+            : `Gmail बाट अलग खाता लगइन भयो (${toastLabel})`
+        );
+      } finally {
+        gmailLoginInProgressRef.current = false;
       }
+    },
+    [
+      cdcState.stars,
+      ensureClassroomForGrade,
+      preferredLanguage,
+      refreshAllData,
+      refreshSecurityAuditLogs,
+      setActiveStudentId,
+      setActiveView,
+      showToast,
+      themeMode,
+    ]
+  );
 
-      // 2. Ensure THIS user's isolated local account record exists inside their own IndexedDB
-      let acc = await getLocalAccount();
-      if (!acc || acc.parentName !== displayName) {
-        const newAcc: LocalAuthAccount = {
-          ...(acc || {
-            id: 'primary',
-            studentRequiresPin: false,
-            autoLockMinutes: 15,
-            setupCompleted: true,
-            credentialVersion: 3,
-            createdAt: now,
-          }),
-          id: 'primary',
-          parentName: displayName,
-          setupCompleted: true,
-          updatedAt: now,
-        };
-        await saveLocalAccount(newAcc);
-        acc = newAcc;
-        setAccount(newAcc);
+  completeParentGoogleSignInRef.current = completeParentGoogleSignIn;
+
+  const loginWithGmail = useCallback(async (): Promise<{
+    ok: boolean;
+    redirecting?: boolean;
+    error?: string;
+  }> => {
+    try {
+      const outcome = await signInWithGmailPopup();
+      if (outcome.redirected) {
+        return { ok: true, redirecting: true };
       }
-
-      // 3. Load ONLY THIS user's cloud & local data (NEVER copy another user's children!)
-      const [localStudents, cloudChildren, cloudProgress, cloudSessions] = await Promise.all([
-        dbGetAll<StudentProfile>('studentProfiles'),
-        loadCloudChildren().catch(() => [] as CloudChildProfile[]),
-        loadCloudReadingProgress().catch(() => [] as CloudReadingProgressRecord[]),
-        loadCloudStudySessions().catch(() => [] as CloudStudySessionRecord[]),
-      ]);
-
-      const mergedById = new Map<string, StudentProfile>();
-      for (const ls of localStudents) {
-        if (isRealParentCreatedChild(ls) && ls.ownerId === fbUser.uid) {
-          mergedById.set(ls.id, ls);
-        } else {
-          await dbDelete('studentProfiles', ls.id).catch(() => {});
-        }
+      const fbUser = outcome.user;
+      if (!fbUser || !fbUser.uid) {
+        return { ok: false, error: 'Gmail खाता प्रमाणित हुन सकेन। कृपया पुनः प्रयास गर्नुहोस्।' };
       }
-
-      for (const cc of cloudChildren) {
-        if (cc.ownerId !== fbUser.uid) continue;
-        const gradeNum = clampClassNumber(cc.gradeNumber || 1);
-        const cls = await ensureClassroomForGrade(gradeNum, cc.academicYear);
-        const existing = mergedById.get(cc.id);
-        const syncedChild: StudentProfile = {
-          id: cc.id,
-          ownerId: fbUser.uid,
-          name: cc.name,
-          loginId: cc.loginId,
-          gradeNumber: gradeNum,
-          classroomId: cls.id,
-          classLevel: normalizeClassLabelForUi(undefined, gradeNum),
-          academicYear: cc.academicYear || existing?.academicYear || '2083 BS (2026-2027)',
-          dailyGoalMinutes: cc.dailyGoalMinutes || existing?.dailyGoalMinutes || 45,
-          passcodeHash: cc.passcodeHash || existing?.passcodeHash,
-          avatarColor: cc.avatarColor || existing?.avatarColor || 'emerald',
-          schoolName: existing?.schoolName || '',
-          createdAt: existing?.createdAt || now,
-          updatedAt: now,
-        };
-        if (!isRealParentCreatedChild(syncedChild)) continue;
-        await dbPut('studentProfiles', syncedChild);
-        mergedById.set(cc.id, syncedChild);
-      }
-
-      // Hydrate THIS user's own cloud reading progress & study sessions into their isolated IndexedDB
-      if (cloudProgress.length > 0) {
-        const existingProgs = await dbGetAll<ReadingProgress>('readingProgress');
-        const progMap = new Map(existingProgs.map((p) => [p.bookId, p]));
-        for (const cp of cloudProgress) {
-          const cur = progMap.get(cp.bookId);
-          if (!cur || cp.lastPage > cur.lastPage) {
-            await dbPut('readingProgress', {
-              id: cur?.id || `prog_${cp.bookId}`,
-              ownerId: fbUser.uid,
-              bookId: cp.bookId,
-              lastPage: cp.lastPage,
-              totalPages: Math.max(cp.totalPages || 1, cp.lastPage),
-              completedChapterIds: cur?.completedChapterIds || [],
-              bookmarks: cur?.bookmarks || [],
-              highlights: cur?.highlights || [],
-              totalReadingMinutes: Math.max(cur?.totalReadingMinutes || 0, cp.totalReadingMinutes || 0),
-              updatedAt: now,
-            });
-          }
-        }
-      }
-
-      if (cloudSessions.length > 0) {
-        const existingSess = await dbGetAll<StudySession>('studySessions');
-        const sessIds = new Set(existingSess.map((s) => s.id));
-        for (const cs of cloudSessions) {
-          if (!sessIds.has(cs.id)) {
-            const activityType: StudySession['activityType'] =
-              cs.activityType === 'reading' ||
-              cs.activityType === 'ai_teacher' ||
-              cs.activityType === 'practice_qa' ||
-              cs.activityType === 'exam' ||
-              cs.activityType === 'homework'
-                ? cs.activityType
-                : 'reading';
-            await dbPut('studySessions', {
-              id: cs.id,
-              ownerId: fbUser.uid,
-              subjectId: 'cloud',
-              subjectName: cs.subjectName,
-              activityType,
-              durationMinutes: cs.durationMinutes,
-              dateKey: cs.dateKey,
-              summary: cs.summary,
-              createdAt: now,
-            } as StudySession);
-          }
-        }
-      }
-
-      // Ensure classrooms exist for THIS user's children + Grade 1, and register all CDC books per class
-      const existingClasses = await dbGetAll<ClassroomRecord>('classrooms');
-      if (existingClasses.length === 0) {
-        const defaultG1 = createDefaultGrade1Classroom(fbUser.uid, '2083 BS (2026-2027)');
-        await dbPut('classrooms', defaultG1);
-      }
-      for (const child of mergedById.values()) {
-        const gradeNum = extractGradeFromStudent(child);
-        await ensureClassroomForGrade(gradeNum, child.academicYear);
-        // Mirror ONLY this user's own locally-created children to cloud if not synced yet
-        if (
-          child.ownerId === fbUser.uid &&
-          child.passcodeHash &&
-          !cloudChildren.some((c) => c.id === child.id)
-        ) {
-          void saveCloudChild(child.id, {
-            name: child.name,
-            loginId: child.loginId || sanitizeChildLoginId(child.name, 'child'),
-            gradeNumber: gradeNum,
-            academicYear: child.academicYear || '2083 BS (2026-2027)',
-            dailyGoalMinutes: child.dailyGoalMinutes || 45,
-            passcodeHash: child.passcodeHash,
-            avatarColor: child.avatarColor || 'emerald',
-          }).catch(() => {});
-        }
-      }
-      await autoRegisterCachedCdcBooks(fbUser.uid).catch(() => 0);
-
-      // Atomically sync or create Firestore parent profile strictly at /users/{fbUser.uid}
-      const firstChild = Array.from(mergedById.values())[0];
-      const cloud = await syncOrCreateCloudUserProfile(fbUser, {
-        studentName: firstChild?.name || displayName,
-        activeGrade: firstChild ? extractGradeFromStudent(firstChild) : 1,
-        preferredLanguage,
-        themeMode,
-        dailyGoalMinutes: firstChild?.dailyGoalMinutes || 45,
-        stars: switchedAccount ? 0 : cdcState.stars || 0,
-        streakDays: 1,
-        accountType: 'parent',
-      });
-      if (cloud) {
-        setCloudProfile(cloud);
-      }
-
-      const gmailInfo: GmailAccountInfo = {
-        uid: fbUser.uid,
-        email: fbUser.email,
-        displayName,
-        photoURL: fbUser.photoURL || undefined,
-      };
-      setFirebaseUser(gmailInfo);
-      setUser({
-        uid: fbUser.uid,
-        displayName,
-        role: 'parent',
-        email: fbUser.email,
-        photoURL: fbUser.photoURL || undefined,
-        authProvider: 'google',
-      });
-      setStudentViewMode(false);
-      setActiveView('parent');
-
-      try {
-        localStorage.removeItem(DEV_LOGGED_OUT_KEY);
-        localStorage.setItem(SESSION_KEY, 'parent');
-      } catch {
-        // ignore
-      }
-
-      await appendSecurityAuditLog({
-        type: 'parent_login_success',
-        actorRole: 'parent',
-        success: true,
-        message: `Parent signed in via Google (${fbUser.email}).`,
-      });
-      await refreshSecurityAuditLogs();
-      await refreshAllData();
-      showToast(
-        preferredLanguage === 'en'
-          ? `Signed in with Google (${fbUser.email})`
-          : `Gmail बाट अलग खाता लगइन भयो (${fbUser.email})`
-      );
+      await completeParentGoogleSignIn(fbUser, outcome.email);
       return { ok: true };
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
+
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        msg.includes('popup-closed-by-user') ||
+        msg.includes('cancelled-popup-request')
+      ) {
         return { ok: false, error: 'Google लगइन पपअप बन्द भयो। कृपया पुनः प्रयास गर्नुहोस्।' };
+      }
+      if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+        return {
+          ok: false,
+          error:
+            'ब्राउजरले Google लगइन पपअप रोक्यो। कृपया पपअप अनुमति दिनुहोस् वा तलको अफलाइन अभिभावक पासवर्ड प्रयोग गर्नुहोस्।',
+        };
+      }
+      if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        return {
+          ok: false,
+          error: `यो वेबसाइट डोमेन (${host || 'current domain'}) Google लगइनका लागि Firebase Authorized Domains मा थप्न बाँकी छ। अहिलेको लागि तलको अफलाइन अभिभावक पासवर्ड प्रयोग गर्न सक्नुहुन्छ।`,
+        };
+      }
+      if (
+        code === 'auth/network-request-failed' ||
+        msg.toLowerCase().includes('network')
+      ) {
+        return {
+          ok: false,
+          error: 'इन्टरनेट जडान छैन वा कमजोर छ। कृपया तलको अफलाइन अभिभावक पासवर्डबाट लगइन गर्नुहोस्।',
+        };
       }
       return {
         ok: false,
-        error: msg.includes('network')
-          ? 'इन्टरनेट जडान छैन। अफलाइन पासवर्डबाट लगइन गर्न सक्नुहुन्छ।'
-          : `Gmail लगइन असफल भयो: ${msg}`,
+        error: `Gmail लगइन असफल भयो (${code || msg.slice(0, 90)})। कृपया पुनः प्रयास गर्नुहोस्।`,
       };
-    } finally {
-      gmailLoginInProgressRef.current = false;
     }
-  }, [
-    cdcState.stars,
-    ensureClassroomForGrade,
-    preferredLanguage,
-    refreshAllData,
-    refreshSecurityAuditLogs,
-    setActiveStudentId,
-    setActiveView,
-    showToast,
-    themeMode,
-  ]);
+  }, [completeParentGoogleSignIn]);
 
-  const unlockParentWithGmail = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+  const unlockParentWithGmail = useCallback(async (): Promise<{
+    ok: boolean;
+    redirecting?: boolean;
+    error?: string;
+  }> => {
     const res = await loginWithGmail();
     if (!res.ok) return res;
+    if (res.redirecting) return res;
     const cb = pendingUnlockCallbackRef.current;
     pendingUnlockCallbackRef.current = null;
     setParentLockModalOpen(false);

@@ -172,7 +172,10 @@ export async function saveVerifiedBookOffline(
     isValidPdfBytes(bytes)
   ) {
     try {
-      await savePdfLocally(book.id, bytes.slice(0));
+      await savePdfLocally(book.id, bytes.slice(0), {
+        fileName: book.fileName,
+        title: book.titleSecondary || book.title,
+      });
     } catch {
       // Non-fatal: book is already safely saved inside education_hub_v1
     }

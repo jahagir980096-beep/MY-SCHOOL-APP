@@ -48,7 +48,7 @@ import {
   loadBundledIslamicBookBytes,
   looksLikeHtmlBytes,
 } from '../lib/builtInEducationCatalog';
-import { getPdfLocally } from '../lib/offlineStorage';
+import { getPdfLocally, savePdfLocally } from '../lib/offlineStorage';
 import { fetchOfficialCdcBookPdf } from '../lib/cdcBookFetcher';
 import {
   getBundledCdcTextbook,
@@ -198,8 +198,13 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
   const [resolvedFormat, setResolvedFormat] = useState<EducationCatalogBook['format']>(book.format);
   const [totalPages, setTotalPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(initialPage && initialPage > 0 ? initialPage : 1);
+  const [pageJumpInput, setPageJumpInput] = useState<string>(String(initialPage && initialPage > 0 ? initialPage : 1));
   const [zoom, setZoom] = useState(1.2);
   const [renderingPage, setRenderingPage] = useState(false);
+
+  useEffect(() => {
+    setPageJumpInput(String(currentPage));
+  }, [currentPage]);
 
   // Chapter-JSON reader state
   const [chapters, setChapters] = useState<SerializedCdcEducationChapter[]>(book.chapters || []);
@@ -260,16 +265,20 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
       try {
         let bytes = await getOfflineBookFile(book.id);
         let usedMode: 'offline' | 'online-stream' = 'offline';
+        let fallbackJsonBytes: ArrayBuffer | null = null;
 
         // Guard against HTML blobs; allow both %PDF and bundled CDC chapter-JSON
         if (bytes && looksLikeHtmlBytes(bytes)) {
           bytes = null;
         }
-        if (bytes && book.format === 'pdf' && !isValidPdfBytes(bytes) && !isJsonBufferBytes(bytes)) {
+        if (bytes && book.format === 'pdf' && !isValidPdfBytes(bytes)) {
+          if (isJsonBufferBytes(bytes)) {
+            fallbackJsonBytes = bytes;
+          }
           bytes = null;
         }
 
-        // Fast local fallback for School CDC textbooks (check local PDF first, else 0-MB bundled Text + Stickers!)
+        // Fast local fallback for School CDC textbooks (check real local PDF first!)
         const cdcItem = getCdcFallbackInfoForBookId(book.id);
         const hasBundledCdc = Boolean(cdcItem || getBundledCdcTextbook(book.id, { fileName: book.fileName, title: book.title }));
 
@@ -293,22 +302,8 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
           }
         }
 
-        // Fast local bundled illustrated Text + Stickers fallback for CDC school books (zero HTTP 405!)
-        if (!bytes && hasBundledCdc) {
-          const bundledJson = getBundledCdcTextbookJsonBytes(cdcItem?.id || book.id);
-          if (bundledJson) {
-            bytes = bundledJson;
-            usedMode = 'offline';
-          }
-        }
-
-        if (!bytes) {
-          if (typeof navigator !== 'undefined' && !navigator.onLine) {
-            throw new Error(
-              'This book is not downloaded on this device yet. Connect to the internet and download it for 100% offline reading.'
-            );
-          }
-
+        // Try downloading/streaming the FULL 200-300 page PDF when online before falling back to short JSON summary
+        if (!bytes && (typeof navigator === 'undefined' || navigator.onLine)) {
           try {
             const resp = await fetch(`/api/education-hub/books/${encodeURIComponent(book.id)}/file`, {
               cache: 'no-store',
@@ -338,17 +333,42 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
               bytes = fetched.buffer;
               usedMode = 'online-stream';
             } catch {
-              // Error surfaced below when bytes remains null
+              // Handled cleanly by offline bundled summary fallback below
             }
           }
 
-          if (!bytes) {
+          if (bytes && book.format === 'pdf' && isValidPdfBytes(bytes)) {
+            void savePdfLocally(book.id, bytes.slice(0), {
+              fileName: book.fileName,
+              title: book.titleSecondary || book.title,
+            }).catch(() => {});
+          }
+        }
+
+        // Offline / network-unavailable fallback: use stored summary JSON or bundled Text + Stickers
+        if (!bytes && fallbackJsonBytes) {
+          bytes = fallbackJsonBytes;
+          usedMode = 'offline';
+        }
+        if (!bytes && hasBundledCdc) {
+          const bundledJson = getBundledCdcTextbookJsonBytes(cdcItem?.id || book.id);
+          if (bundledJson) {
+            bytes = bundledJson;
+            usedMode = 'offline';
+          }
+        }
+
+        if (!bytes) {
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
             throw new Error(
-              book.format === 'pdf'
-                ? 'Could not load this textbook right now. Please open it from Digital Book Library.'
-                : 'Book file is currently unavailable. Please open the built-in reader or download the book offline.'
+              'This book is not downloaded on this device yet. Connect to the internet and download it for 100% offline reading.'
             );
           }
+          throw new Error(
+            book.format === 'pdf'
+              ? 'Could not load this textbook right now. Please open it from Digital Book Library.'
+              : 'Book file is currently unavailable. Please open the built-in reader or download the book offline.'
+          );
         }
 
         if (cancelled) return;
@@ -658,9 +678,26 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
-                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                    {isNe ? 'पाना' : 'Page'} {currentPage} / {totalPages}
-                  </span>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const parsed = Number(pageJumpInput);
+                      if (!Number.isNaN(parsed) && totalPages > 0) {
+                        setCurrentPage(Math.max(1, Math.min(totalPages, Math.floor(parsed))));
+                      }
+                    }}
+                    className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200"
+                  >
+                    <span>{isNe ? 'पाना' : 'Page'}</span>
+                    <input
+                      type="text"
+                      value={pageJumpInput}
+                      onChange={(e) => setPageJumpInput(e.target.value)}
+                      className="w-12 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 py-0.5 text-center font-mono text-xs font-bold"
+                      aria-label="Jump to page number"
+                    />
+                    <span>/ {totalPages}</span>
+                  </form>
                   <button
                     type="button"
                     disabled={currentPage >= totalPages}
@@ -748,7 +785,7 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
                         <span className="rounded-lg bg-emerald-100 px-2.5 py-1 text-[11px] font-extrabold text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">
                           {tr(
                             `अध्याय ${activeChIdx + 1} / ${Math.max(1, chapters.length)}`,
-                            `Page ${activeChIdx + 1} / ${Math.max(1, chapters.length)}`,
+                            `Lesson ${activeChIdx + 1} / ${Math.max(1, chapters.length)}`,
                             `سبق ${activeChIdx + 1} / ${Math.max(1, chapters.length)}`
                           )}
                         </span>

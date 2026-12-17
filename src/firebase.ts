@@ -1,9 +1,14 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
+  getAdditionalUserInfo,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type Auth,
   type User as FirebaseUser,
@@ -31,7 +36,29 @@ export const db: Firestore = getFirestore(firebaseApp, firebaseConfig.firestoreD
 export const auth: Auth = getAuth(firebaseApp);
 
 const googleProvider = new GoogleAuthProvider();
+googleProvider.addScope('email');
+googleProvider.addScope('profile');
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+const persistenceReady = setPersistence(auth, browserLocalPersistence).catch(() => {});
+const GMAIL_REDIRECT_PENDING_KEY = 'mss_gmail_redirect_pending';
+
+export function resolveFirebaseUserEmail(
+  fbUser: FirebaseUser | null | undefined,
+  extraEmail?: string | null
+): string | null {
+  if (!fbUser) return extraEmail?.trim() || null;
+  if (fbUser.email && fbUser.email.trim()) return fbUser.email.trim();
+  const providerEmail = fbUser.providerData?.find((p) => p?.email && p.email.trim())?.email;
+  if (providerEmail && providerEmail.trim()) return providerEmail.trim();
+  if (extraEmail && extraEmail.trim()) return extraEmail.trim();
+  return null;
+}
+
+function canUseCloudSync(fbUser: FirebaseUser | null | undefined): fbUser is FirebaseUser {
+  if (!fbUser?.uid || !fbUser.emailVerified) return false;
+  return Boolean(resolveFirebaseUserEmail(fbUser));
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -190,9 +217,94 @@ function sanitizeAccountType(val: string | undefined): 'student' | 'parent' {
   return val === 'parent' ? 'parent' : 'student';
 }
 
-export async function signInWithGmailPopup(): Promise<FirebaseUser> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+export interface GmailSignInOutcome {
+  user: FirebaseUser | null;
+  email: string | null;
+  redirected?: boolean;
+}
+
+export async function signInWithGmailPopup(): Promise<GmailSignInOutcome> {
+  await persistenceReady;
+  const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
+
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    const profile = getAdditionalUserInfo(result)?.profile as { email?: unknown } | undefined;
+    const extraEmail = typeof profile?.email === 'string' ? profile.email : null;
+    let user = result.user;
+    let resolvedEmail = resolveFirebaseUserEmail(user, extraEmail);
+    if (!resolvedEmail && user) {
+      await user.reload().catch(() => {});
+      user = auth.currentUser || user;
+      resolvedEmail = resolveFirebaseUserEmail(user, extraEmail);
+    }
+    return { user, email: resolvedEmail };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (
+      isTopLevelWindow &&
+      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      try {
+        sessionStorage.setItem(GMAIL_REDIRECT_PENDING_KEY, '1');
+      } catch {
+        // ignore storage restrictions
+      }
+      await signInWithRedirect(auth, googleProvider);
+      return { user: null, email: null, redirected: true };
+    }
+    throw err;
+  }
+}
+
+export async function consumeGmailRedirectResult(): Promise<{
+  user: FirebaseUser | null;
+  email: string | null;
+  fromRedirect: boolean;
+  error?: unknown;
+}> {
+  await persistenceReady;
+  let wasPending = false;
+  try {
+    wasPending = sessionStorage.getItem(GMAIL_REDIRECT_PENDING_KEY) === '1';
+  } catch {
+    // ignore
+  }
+  try {
+    const result = await getRedirectResult(auth);
+    if (wasPending) {
+      try {
+        sessionStorage.removeItem(GMAIL_REDIRECT_PENDING_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    if (!result?.user) {
+      return { user: null, email: null, fromRedirect: wasPending };
+    }
+    const profile = getAdditionalUserInfo(result)?.profile as { email?: unknown } | undefined;
+    const extraEmail = typeof profile?.email === 'string' ? profile.email : null;
+    let user = result.user;
+    let resolvedEmail = resolveFirebaseUserEmail(user, extraEmail);
+    if (!resolvedEmail) {
+      await user.reload().catch(() => {});
+      user = auth.currentUser || user;
+      resolvedEmail = resolveFirebaseUserEmail(user, extraEmail);
+    }
+    return { user, email: resolvedEmail, fromRedirect: true };
+  } catch (error) {
+    if (wasPending) {
+      try {
+        sessionStorage.removeItem(GMAIL_REDIRECT_PENDING_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    return { user: null, email: null, fromRedirect: wasPending, error };
+  }
 }
 
 export async function signOutFirebase(): Promise<void> {
@@ -226,7 +338,8 @@ export async function syncOrCreateCloudUserProfile(
     accountType: 'student' | 'parent';
   }
 ): Promise<CloudUserProfile | null> {
-  if (!fbUser.uid || !fbUser.email || !fbUser.emailVerified) return null;
+  const resolvedEmail = resolveFirebaseUserEmail(fbUser);
+  if (!fbUser.uid || !resolvedEmail || !fbUser.emailVerified) return null;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
 
   const uid = fbUser.uid;
@@ -243,7 +356,7 @@ export async function syncOrCreateCloudUserProfile(
     const safeTheme = sanitizeTheme(defaults.themeMode);
     const safeAccountType = sanitizeAccountType(defaults.accountType);
     const safeDisplayName = clampString(
-      fbUser.displayName || fbUser.email!.split('@')[0],
+      fbUser.displayName || resolvedEmail.split('@')[0],
       120,
       'User'
     );
@@ -261,7 +374,7 @@ export async function syncOrCreateCloudUserProfile(
           const data = snap.data() as Partial<CloudUserProfile>;
           return {
             ownerId: uid,
-            email: fbUser.email!,
+            email: resolvedEmail,
             displayName: clampString(data.displayName || fbUser.displayName, 120, 'Student'),
             photoURL: data.photoURL || fbUser.photoURL || undefined,
             studentName: clampString(data.studentName, 120, safeStudentName),
@@ -277,7 +390,7 @@ export async function syncOrCreateCloudUserProfile(
 
         const newDoc: Record<string, unknown> = {
           ownerId: uid,
-          email: clampString(fbUser.email, 254),
+          email: clampString(resolvedEmail, 254),
           displayName: safeDisplayName,
           studentName: safeStudentName,
           activeGrade: safeGrade,
@@ -299,7 +412,7 @@ export async function syncOrCreateCloudUserProfile(
 
         return {
           ownerId: uid,
-          email: fbUser.email!,
+          email: resolvedEmail,
           displayName: safeDisplayName,
           photoURL: safePhoto || undefined,
           studentName: safeStudentName,
@@ -347,7 +460,7 @@ export async function updateCloudUserProfile(
   >
 ): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser?.uid || !fbUser.emailVerified) return;
+  if (!canUseCloudSync(fbUser)) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
   const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -380,7 +493,7 @@ export async function syncCloudReadingProgress(params: {
   bookmarksCount: number;
 }): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser?.uid || !fbUser.emailVerified) return;
+  if (!canUseCloudSync(fbUser)) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
   const uid = fbUser.uid;
@@ -438,7 +551,7 @@ export async function syncCloudStudySession(params: {
   summary: string;
 }): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser?.uid || !fbUser.emailVerified) return;
+  if (!canUseCloudSync(fbUser)) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
   const uid = fbUser.uid;
@@ -466,7 +579,7 @@ export async function syncCloudStudySession(params: {
 
 export async function loadCloudScienceProgress(): Promise<Record<string, CloudScienceProgress>> {
   const fbUser = auth.currentUser;
-  if (!fbUser?.uid || !fbUser.emailVerified) return {};
+  if (!canUseCloudSync(fbUser)) return {};
   if (typeof navigator !== 'undefined' && !navigator.onLine) return {};
 
   const uid = fbUser.uid;
@@ -494,7 +607,7 @@ export async function saveCloudScienceProgress(
   payload: Omit<CloudScienceProgress, 'ownerId'>
 ): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser?.uid || !fbUser.emailVerified) return;
+  if (!canUseCloudSync(fbUser)) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
   const uid = fbUser.uid;
@@ -551,7 +664,7 @@ export function sanitizeChildLoginId(raw: string, fallback = 'child'): string {
 
 export async function loadCloudChildren(): Promise<CloudChildProfile[]> {
   const fbUser = auth.currentUser;
-  if (!fbUser?.uid || !fbUser.emailVerified) return [];
+  if (!canUseCloudSync(fbUser)) return [];
   if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
 
   const uid = fbUser.uid;
@@ -580,7 +693,7 @@ export async function loadCloudChildren(): Promise<CloudChildProfile[]> {
 
 export async function loadCloudReadingProgress(): Promise<CloudReadingProgressRecord[]> {
   const fbUser = auth.currentUser;
-  if (!fbUser?.uid || !fbUser.emailVerified) return [];
+  if (!canUseCloudSync(fbUser)) return [];
   if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
 
   const uid = fbUser.uid;
@@ -606,7 +719,7 @@ export async function loadCloudReadingProgress(): Promise<CloudReadingProgressRe
 
 export async function loadCloudStudySessions(): Promise<CloudStudySessionRecord[]> {
   const fbUser = auth.currentUser;
-  if (!fbUser?.uid || !fbUser.emailVerified) return [];
+  if (!canUseCloudSync(fbUser)) return [];
   if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
 
   const uid = fbUser.uid;
@@ -635,7 +748,7 @@ export async function saveCloudChild(
   payload: Omit<CloudChildProfile, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
 ): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser?.uid || !fbUser.emailVerified) return;
+  if (!canUseCloudSync(fbUser)) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
   const uid = fbUser.uid;
@@ -690,7 +803,7 @@ export async function saveCloudChild(
 
 export async function deleteCloudChild(childId: string): Promise<void> {
   const fbUser = auth.currentUser;
-  if (!fbUser?.uid || !fbUser.emailVerified) return;
+  if (!canUseCloudSync(fbUser)) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
   const uid = fbUser.uid;

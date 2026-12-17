@@ -438,11 +438,11 @@ export function registerEducationHubRoutes(
         bookOrder: idx + 1,
         format: 'pdf',
         fileName: cdc.fileName,
-        fileSizeBytes: info?.sizeBytes || 0,
+        fileSizeBytes: info?.sizeBytes || 18 * 1024 * 1024,
         sha256: info?.sha256 || '',
         version: '1.0.0',
         published: true,
-        hasDownloadableFile: Boolean(info && info.sizeBytes > 1024),
+        hasDownloadableFile: true,
         verificationStatus: 'Officially Verified',
         religiousReviewApproved: true,
         chapters: [],
@@ -647,26 +647,160 @@ export function registerEducationHubRoutes(
     }
   });
 
-  app.head('/api/education-hub/books/:bookId/file', (req: Request, res: Response) => {
+  const inflightCdcDownloads = new Map<string, Promise<string | null>>();
+
+  const fetchAndCacheSchoolCdcPdf = async (bookId: string): Promise<string | null> => {
+    const existing = resolveSchoolCdcPdfPath(bookId);
+    if (existing) return existing;
+    const cdcItem = NEPAL_CDC_CLASS_1_TO_10_CATALOG.find((c) => c.id === bookId);
+    if (!cdcItem || !cdcItem.pdfUrl) return null;
+
+    const existingPromise = inflightCdcDownloads.get(bookId);
+    if (existingPromise) return existingPromise;
+
+    const task = (async () => {
+      fs.mkdirSync(cdcPdfCacheDir, { recursive: true });
+      const safeId = sanitizeBookId(bookId);
+      const targetPath = resolveContainedPath(cdcPdfCacheDir, `${safeId}.pdf`);
+      if (!targetPath) return null;
+      const tmpPath = `${targetPath}.tmp_${Date.now()}`;
+      const MAX_BYTES = 250 * 1024 * 1024;
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 180_000);
+        try {
+          const resp = await fetch(cdcItem.pdfUrl, {
+            redirect: 'follow',
+            signal: controller.signal,
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MY-SMART-SCHOOL/1.0',
+              Accept: 'application/pdf,*/*;q=0.8',
+            },
+          });
+          if (!resp.ok) return null;
+          let total = 0;
+          if (resp.body && typeof (resp.body as unknown as { getReader?: unknown }).getReader === 'function') {
+            const reader = resp.body.getReader();
+            const ws = fs.createWriteStream(tmpPath);
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value && value.byteLength > 0) {
+                  total += value.byteLength;
+                  if (total > MAX_BYTES) throw new Error('CDC PDF too large');
+                  if (!ws.write(Buffer.from(value))) {
+                    await new Promise<void>((r) => ws.once('drain', r));
+                  }
+                }
+              }
+              await new Promise<void>((resolve, reject) => {
+                ws.on('error', reject);
+                ws.end(() => resolve());
+              });
+            } catch (e) {
+              ws.destroy();
+              throw e;
+            }
+          } else {
+            const buf = Buffer.from(await resp.arrayBuffer());
+            total = buf.length;
+            fs.writeFileSync(tmpPath, buf);
+          }
+
+          if (total < 1024) return null;
+          const fd = fs.openSync(tmpPath, 'r');
+          const head = Buffer.alloc(4);
+          fs.readSync(fd, head, 0, 4, 0);
+          fs.closeSync(fd);
+          if (head.toString('ascii') !== '%PDF') return null;
+
+          fs.renameSync(tmpPath, targetPath);
+          return targetPath;
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        return null;
+      } finally {
+        try {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    })();
+
+    inflightCdcDownloads.set(bookId, task);
+    try {
+      return await task;
+    } finally {
+      inflightCdcDownloads.delete(bookId);
+    }
+  };
+
+  app.head('/api/education-hub/books/:bookId/file', async (req: Request, res: Response) => {
     const bookId = sanitizeBookId(String(req.params.bookId || ''));
     const resolved = bookId ? resolveDownloadAsset(bookId) : null;
-    if (!resolved) {
-      res.status(404).end();
+    if (resolved) {
+      res.setHeader('Content-Type', resolved.asset.contentType);
+      res.setHeader('Content-Length', String(resolved.asset.sizeBytes));
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('X-Content-SHA256', resolved.asset.sha256);
+      res.setHeader('X-Book-Version', resolved.book.version);
+      res.setHeader('Cache-Control', 'no-cache');
+      res.status(200).end();
       return;
     }
-    res.setHeader('Content-Type', resolved.asset.contentType);
-    res.setHeader('Content-Length', String(resolved.asset.sizeBytes));
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('X-Content-SHA256', resolved.asset.sha256);
-    res.setHeader('X-Book-Version', resolved.book.version);
-    res.setHeader('Cache-Control', 'no-cache');
-    res.status(200).end();
+
+    const cdcItem = bookId ? NEPAL_CDC_CLASS_1_TO_10_CATALOG.find((c) => c.id === bookId) : undefined;
+    if (cdcItem?.pdfUrl) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15_000);
+        try {
+          const probe = await fetch(cdcItem.pdfUrl, {
+            method: 'GET',
+            redirect: 'follow',
+            signal: controller.signal,
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MY-SMART-SCHOOL/1.0',
+              Range: 'bytes=0-0',
+            },
+          });
+          const cr = probe.headers.get('content-range') || '';
+          const totalFromRange = Number(cr.split('/')[1] || 0);
+          const totalLen = totalFromRange || Number(probe.headers.get('content-length') || 0);
+          if (probe.ok && totalLen > 1024) {
+            res.setHeader('Content-Type', 'application/pdf');
+            res.setHeader('Content-Length', String(totalLen));
+            res.setHeader('Accept-Ranges', 'bytes');
+            res.setHeader('X-Book-Version', '1.0.0');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.status(200).end();
+            return;
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        // fall through to 404
+      }
+    }
+
+    res.status(404).end();
   });
 
-  app.get('/api/education-hub/books/:bookId/file', (req: Request, res: Response) => {
+  app.get('/api/education-hub/books/:bookId/file', async (req: Request, res: Response) => {
     try {
       const bookId = sanitizeBookId(String(req.params.bookId || ''));
-      const resolved = bookId ? resolveDownloadAsset(bookId) : null;
+      let resolved = bookId ? resolveDownloadAsset(bookId) : null;
+      if (!resolved && bookId) {
+        const cached = await fetchAndCacheSchoolCdcPdf(bookId);
+        if (cached) {
+          resolved = resolveDownloadAsset(bookId);
+        }
+      }
       if (!resolved) {
         res.status(404).json({ ok: false, error: 'Book file is not available for download yet.' });
         return;

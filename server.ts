@@ -2235,21 +2235,96 @@ Requirements:
       const cachedPath = path.join(cdcPdfCacheDir, `${safeKey}.pdf`);
       const localPdfsPath = path.join(localPdfsMirrorDir, `${safeKey}.pdf`);
 
-      // Serve immediately from persistent workspace, CDC cache, or PersistentData/pdfs if already downloaded
-      for (const candidatePath of [workspaceCachedPath, cachedPath, localPdfsPath]) {
-        if (fs.existsSync(candidatePath)) {
-          const stat = fs.statSync(candidatePath);
-          if (stat.size > 1024) {
-            res.setHeader('Content-Type', 'application/pdf');
-            res.setHeader('Content-Length', String(stat.size));
-            res.setHeader('X-CDC-Cache', 'HIT');
-            res.setHeader('Content-Disposition', `inline; filename="${safeKey}.pdf"`);
-            fs.createReadStream(candidatePath).pipe(res);
-            return;
+      const findExistingCdcPath = (): string | null => {
+        for (const candidatePath of [workspaceCachedPath, cachedPath, localPdfsPath]) {
+          if (fs.existsSync(candidatePath)) {
+            const stat = fs.statSync(candidatePath);
+            if (stat.size > 1024) return candidatePath;
           }
         }
+        return null;
+      };
+
+      const sendCdcFileWithRange = (filePath: string, cacheHeader: 'HIT' | 'MISS') => {
+        const stat = fs.statSync(filePath);
+        const fileSize = stat.size;
+        const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : '';
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('X-CDC-Cache', cacheHeader);
+        res.setHeader('X-CDC-Size', String(fileSize));
+        res.setHeader('Content-Disposition', `inline; filename="${safeKey}.pdf"`);
+
+        if (req.method === 'HEAD') {
+          res.setHeader('Content-Length', String(fileSize));
+          res.status(200).end();
+          return;
+        }
+
+        if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+          const [startStr, endStr] = rangeHeader.replace(/^bytes=/, '').split('-');
+          let start = startStr ? parseInt(startStr, 10) : 0;
+          let end = endStr ? parseInt(endStr, 10) : fileSize - 1;
+          if (!Number.isFinite(start) || start < 0) start = 0;
+          if (!Number.isFinite(end) || end >= fileSize) end = fileSize - 1;
+          if (start > end || start >= fileSize) {
+            res.setHeader('Content-Range', `bytes */${fileSize}`);
+            res.status(416).end();
+            return;
+          }
+          const chunkLen = end - start + 1;
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
+          res.setHeader('Content-Length', String(chunkLen));
+          fs.createReadStream(filePath, { start, end }).pipe(res);
+          return;
+        }
+
+        res.setHeader('Content-Length', String(fileSize));
+        fs.createReadStream(filePath).pipe(res);
+      };
+
+      // Serve immediately from persistent workspace, CDC cache, or PersistentData/pdfs if already downloaded
+      const existingCached = findExistingCdcPath();
+      if (existingCached) {
+        sendCdcFileWithRange(existingCached, 'HIT');
+        return;
       }
 
+      if (req.method === 'HEAD') {
+        try {
+          const probe = await withTimeout(
+            fetch(pdfUrl, {
+              method: 'GET',
+              redirect: 'follow',
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MY-SMART-SCHOOL/1.0',
+                Range: 'bytes=0-0',
+              },
+            }),
+            15_000,
+            'Official Nepal CDC PDF header probe'
+          );
+          const cr = probe.headers.get('content-range') || '';
+          const totalFromRange = Number(cr.split('/')[1] || 0);
+          const totalLen = totalFromRange || Number(probe.headers.get('content-length') || 0);
+          if (probe.ok && totalLen > 1024) {
+            res.setHeader('Content-Type', 'application/pdf');
+            res.setHeader('Content-Length', String(totalLen));
+            res.setHeader('Accept-Ranges', 'bytes');
+            res.setHeader('X-CDC-Cache', 'MISS');
+            res.status(200).end();
+            return;
+          }
+        } catch {
+          // fall through to 404
+        }
+        res.status(404).end();
+        return;
+      }
+
+      const MAX_CDC_PDF_BYTES = 250 * 1024 * 1024;
       let upstream: globalThis.Response | null = null;
       let lastFetchErr: unknown = null;
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -2262,7 +2337,7 @@ Requirements:
                 Accept: 'application/pdf,*/*;q=0.8',
               },
             }),
-            60_000,
+            180_000,
             'Official Nepal CDC PDF download'
           );
           if (resp.ok) {
@@ -2290,42 +2365,79 @@ Requirements:
       }
 
       const contentLen = Number(upstream.headers.get('content-length') || 0);
-      if (contentLen > 65 * 1024 * 1024) {
-        res.status(413).json({ error: 'Textbook PDF exceeds 65 MB safety limit.' });
+      if (contentLen > MAX_CDC_PDF_BYTES) {
+        res.status(413).json({ error: 'Textbook PDF exceeds 250 MB safety limit.' });
         return;
       }
 
-      const arrayBuf = await upstream.arrayBuffer();
-      const buffer = Buffer.from(arrayBuf);
-      if (buffer.length < 1024 || buffer.subarray(0, 4).toString('ascii') !== '%PDF') {
-        res.status(502).json({ error: 'Downloaded file was not a valid PDF document.' });
-        return;
-      }
-
-      // Atomic write to persistent disk cache
       const tmpPath = `${cachedPath}.tmp_${Date.now()}`;
+      let totalDownloaded = 0;
       try {
-        fs.writeFileSync(tmpPath, buffer);
+        if (upstream.body && typeof (upstream.body as unknown as { getReader?: unknown }).getReader === 'function') {
+          const reader = upstream.body.getReader();
+          const ws = fs.createWriteStream(tmpPath);
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value && value.byteLength > 0) {
+                totalDownloaded += value.byteLength;
+                if (totalDownloaded > MAX_CDC_PDF_BYTES) {
+                  throw new Error('Textbook PDF exceeds 250 MB safety limit.');
+                }
+                if (!ws.write(Buffer.from(value))) {
+                  await new Promise<void>((resolve) => ws.once('drain', resolve));
+                }
+              }
+            }
+            await new Promise<void>((resolve, reject) => {
+              ws.on('error', reject);
+              ws.end(() => resolve());
+            });
+          } catch (streamErr) {
+            ws.destroy();
+            throw streamErr;
+          }
+        } else {
+          const arrayBuf = await upstream.arrayBuffer();
+          const buffer = Buffer.from(arrayBuf);
+          totalDownloaded = buffer.length;
+          fs.writeFileSync(tmpPath, buffer);
+        }
+
+        if (totalDownloaded < 1024) {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+          res.status(502).json({ error: 'Downloaded file was empty or incomplete.' });
+          return;
+        }
+        const fd = fs.openSync(tmpPath, 'r');
+        const head = Buffer.alloc(4);
+        fs.readSync(fd, head, 0, 4, 0);
+        fs.closeSync(fd);
+        if (head.toString('ascii') !== '%PDF') {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+          res.status(502).json({ error: 'Downloaded file was not a valid PDF document.' });
+          return;
+        }
+
         fs.renameSync(tmpPath, cachedPath);
-      } catch {
+      } catch (writeErr) {
         try {
           if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
         } catch {
           // ignore cleanup failure
         }
+        res.status(502).json({ error: safeErrorMessage(writeErr) });
+        return;
       }
 
-      res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Length', String(buffer.length));
-      res.setHeader('X-CDC-Cache', 'MISS');
-      res.setHeader('X-CDC-Size', String(buffer.length));
-      res.setHeader('Content-Disposition', `inline; filename="${safeKey}.pdf"`);
-      res.send(buffer);
+      sendCdcFileWithRange(cachedPath, 'MISS');
     } catch (err) {
       res.status(502).json({ error: safeErrorMessage(err) });
     }
   };
 
+  app.head('/api/cdc-books/download', handleCdcDownload);
   app.get('/api/cdc-books/download', handleCdcDownload);
   app.post('/api/cdc-books/download', handleCdcDownload);
 

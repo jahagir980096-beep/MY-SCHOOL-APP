@@ -128,17 +128,30 @@ export const NepalCdcAutoDownloader: React.FC<{
     });
   };
 
+  const isFullPdfInstalled = (
+    installed: Book | undefined,
+    catalogId: string
+  ): boolean => {
+    if (!installed) return false;
+    if (installed.preferredReadingMode !== 'digital_text' && (installed.totalPages || 0) > 10) {
+      return true;
+    }
+    return diskCachedIds.has(catalogId) || diskCachedIds.has(installed.id);
+  };
+
   const installedCountForGrade = useMemo(() => {
-    return gradeBooks.filter((item) =>
-      Boolean(findInstalledBook(item.fileName, item.titleNe, item.titleEn, item.id))
-    ).length;
-  }, [gradeBooks, books]);
+    return gradeBooks.filter((item) => {
+      const existing = findInstalledBook(item.fileName, item.titleNe, item.titleEn, item.id);
+      return isFullPdfInstalled(existing, item.id);
+    }).length;
+  }, [gradeBooks, books, diskCachedIds]);
 
   const totalInstalledAll = useMemo(() => {
-    return NEPAL_CDC_CLASS_1_TO_10_CATALOG.filter((item) =>
-      Boolean(findInstalledBook(item.fileName, item.titleNe, item.titleEn, item.id))
-    ).length;
-  }, [books]);
+    return NEPAL_CDC_CLASS_1_TO_10_CATALOG.filter((item) => {
+      const existing = findInstalledBook(item.fileName, item.titleNe, item.titleEn, item.id);
+      return isFullPdfInstalled(existing, item.id);
+    }).length;
+  }, [books, diskCachedIds]);
 
   /**
    * Ensures a grade's ClassroomRecord and Subject exist strictly isolated to `gradeNumber`
@@ -230,58 +243,143 @@ export const NepalCdcAutoDownloader: React.FC<{
   };
 
   /**
-   * 0-MB Instant Offline Install (Text + Small Illustrated Stickers) — ZERO network/PDF failure!
+   * Downloads, saves & indexes the COMPLETE 200-300 page Official Nepal CDC PDF textbook.
+   * Falls back cleanly to 0-MB Illustrated Text + Stickers ONLY if offline / unreachable.
    */
+  const installFullCdcPdfForItem = async (
+    item: NepalCdcCatalogBook,
+    existingBooksSnapshot: Book[],
+    progressPrefix = ''
+  ): Promise<{ book: Book; usedFallbackSummary: boolean }> => {
+    if (!user) throw new Error('User required');
+    const existing = findInstalledBook(item.fileName, item.titleNe, item.titleEn, item.id);
+    const { subjectId, subjectName, classroomId } = await resolveOrCreateSubjectStrict(
+      item.subjectName,
+      item.gradeNumber
+    );
+
+    try {
+      setStatusLine(
+        isNe
+          ? `${progressPrefix}पूरा PDF किताब डाउनलोड हुँदैछ: ${item.titleNe}...`
+          : `${progressPrefix}Downloading full official PDF: ${item.titleEn}...`
+      );
+      const fetched = await fetchOfficialCdcBookPdf({
+        bookId: item.id,
+        pdfUrl: item.pdfUrl,
+        fileName: item.fileName,
+      });
+
+      const file = new File([fetched.buffer], item.fileName, { type: 'application/pdf' });
+      const targetBookId = existing?.id || item.id;
+      const indexed = await processAndIndexBookOffline({
+        file,
+        title: item.titleNe,
+        subjectId,
+        subjectName,
+        classLevel: toNepaliClassLabel(item.gradeNumber),
+        academicYear: '2083 BS (2026-2027)',
+        author: item.publisher || 'Curriculum Development Centre (CDC), Nepal',
+        coverColor: '#1D4ED8',
+        ownerId: user.uid,
+        classroomId,
+        enableLocalOcr: false,
+        existingBookId: targetBookId,
+        onProgress: (p) => {
+          setStatusLine(
+            `${progressPrefix}${item.titleNe} — ${p.message} (${p.percent}%)`
+          );
+        },
+      });
+
+      const updatedBook: Book = {
+        ...indexed.book,
+        approvedByParent: true,
+        preferredReadingMode: 'original_pdf',
+        fileName: item.fileName,
+        updatedAt: Date.now(),
+      };
+      await dbPut('books', updatedBook);
+      await savePdfLocally(item.id, fetched.buffer.slice(0), {
+        fileName: item.fileName,
+        title: item.titleNe,
+      }).catch(() => {});
+      if (targetBookId !== item.id) {
+        await savePdfLocally(targetBookId, fetched.buffer.slice(0), {
+          fileName: item.fileName,
+          title: item.titleNe,
+        }).catch(() => {});
+      }
+      setDiskCachedIds((prev) => {
+        const next = new Set(prev);
+        next.add(item.id);
+        next.add(targetBookId);
+        return next;
+      });
+      return { book: updatedBook, usedFallbackSummary: false };
+    } catch {
+      // Offline / unreachable fallback: keep 0-MB illustrated summary readable
+      const res = await installBundledCdcBookIntoLocalDb({
+        item,
+        ownerId: user.uid,
+        subjectId,
+        subjectName,
+        classroomId,
+        existingBooks: existingBooksSnapshot,
+      });
+      return { book: res.book, usedFallbackSummary: true };
+    }
+  };
+
   const handleInstallAndOpenTextBook = async (
     item: NepalCdcCatalogBook,
     openAfterInstall: boolean
   ) => {
     if (!user) return;
     const existing = findInstalledBook(item.fileName, item.titleNe, item.titleEn, item.id);
-    if (existing && openAfterInstall) {
+    if (existing && isFullPdfInstalled(existing, item.id) && openAfterInstall) {
       openBookReader(existing.id, 1);
       return;
     }
 
     setBusyId(item.id);
     setErrorLine(null);
-    setStatusLine(
-      isNe
-        ? `अफलाइन किताब (टेक्स्ट + स्टीकर) तयार हुँदैछ: ${item.titleNe}...`
-        : `Preparing offline illustrated book: ${item.titleEn}...`
-    );
 
     try {
-      const { subjectId, subjectName, classroomId } = await resolveOrCreateSubjectStrict(
-        item.subjectName,
-        item.gradeNumber
-      );
-
-      const installed = await installBundledCdcBookIntoLocalDb({
-        item,
-        ownerId: user.uid,
-        subjectId,
-        subjectName,
-        classroomId,
-        existingBooks: books,
-      });
-
+      const result = await installFullCdcPdfForItem(item, books);
       await refreshAllData();
       if (onBooksInstalled) await onBooksInstalled();
 
-      setStatusLine(
-        isNe
-          ? `तयार भयो: ${item.titleNe} (${installed.chapters.length} पाठ · टेक्स्ट र स्टीकर अफलाइन सेभ)`
-          : `Ready offline: ${item.titleEn} (${installed.chapters.length} lessons with stickers)`
-      );
-      showToast(isNe ? `किताब तयार भयो: ${item.titleNe}` : `Ready offline: ${item.titleEn}`);
+      if (result.usedFallbackSummary) {
+        setStatusLine(
+          isNe
+            ? `अफलाइन मोड: ${item.titleNe} को सारांश पाठ खोलियो (इन्टरनेट भएपछि पूरा PDF डाउनलोड हुन्छ)।`
+            : `Offline mode: opened summary lessons for ${item.titleEn} (connect to download full PDF).`
+        );
+        showToast(
+          isNe
+            ? `अफलाइन सारांश तयार भयो: ${item.titleNe}`
+            : `Opened offline summary: ${item.titleEn}`
+        );
+      } else {
+        setStatusLine(
+          isNe
+            ? `तयार भयो: ${item.titleNe} (${result.book.totalPages} पूरा पृष्ठ अफलाइन सेभ भयो!)`
+            : `Saved full textbook: ${item.titleEn} (${result.book.totalPages} pages ready offline!)`
+        );
+        showToast(
+          isNe
+            ? `पूरा किताब सेभ भयो: ${item.titleNe} (${result.book.totalPages} पेज)`
+            : `Saved ${item.titleEn} (${result.book.totalPages} pages)`
+        );
+      }
 
       if (openAfterInstall) {
-        openBookReader(installed.book.id, 1);
+        openBookReader(result.book.id, 1);
       }
     } catch (err) {
       setErrorLine(
-        `${item.titleNe}: ${err instanceof Error ? err.message : 'Unable to save textbook'}`
+        `${item.titleNe}: ${err instanceof Error ? err.message : 'Unable to load textbook'}`
       );
     } finally {
       setBusyId(null);
@@ -293,45 +391,38 @@ export const NepalCdcAutoDownloader: React.FC<{
     label: string
   ) => {
     if (batchRunning || busyId || !user) return;
-    const pending = items.filter(
-      (it) => !findInstalledBook(it.fileName, it.titleNe, it.titleEn, it.id)
-    );
+    const pending = items.filter((it) => {
+      const existing = findInstalledBook(it.fileName, it.titleNe, it.titleEn, it.id);
+      return !isFullPdfInstalled(existing, it.id);
+    });
     if (pending.length === 0) {
       showToast(
         isNe
-          ? `${label} का सबै किताब पहिल्यै अफलाइन सेभ भइसकेका छन्।`
-          : `All books for ${label} are already saved offline.`
+          ? `${label} का सबै पूरा PDF किताब पहिल्यै अफलाइन सेभ भइसकेका छन्।`
+          : `All full PDF textbooks for ${label} are already saved offline.`
       );
       return;
     }
 
     setBatchRunning(true);
     setErrorLine(null);
-    let savedCount = 0;
+    let savedPdfCount = 0;
+    let fallbackCount = 0;
 
     try {
       const currentBooks = await dbGetAll<Book>('books');
       for (let i = 0; i < pending.length; i++) {
         const item = pending[i];
-        setStatusLine(
-          isNe
-            ? `(${i + 1}/${pending.length}) टेक्स्ट र स्टीकर सेभ हुँदैछ: ${item.titleNe}...`
-            : `(${i + 1}/${pending.length}) Saving offline text & stickers: ${item.titleEn}...`
-        );
-        const { subjectId, subjectName, classroomId } = await resolveOrCreateSubjectStrict(
-          item.subjectName,
-          item.gradeNumber
-        );
-        const res = await installBundledCdcBookIntoLocalDb({
+        const res = await installFullCdcPdfForItem(
           item,
-          ownerId: user.uid,
-          subjectId,
-          subjectName,
-          classroomId,
-          existingBooks: currentBooks,
-        });
-        currentBooks.push(res.book);
-        savedCount += 1;
+          currentBooks,
+          `(${i + 1}/${pending.length}) `
+        );
+        const idx = currentBooks.findIndex((b) => b.id === res.book.id);
+        if (idx >= 0) currentBooks[idx] = res.book;
+        else currentBooks.push(res.book);
+        if (res.usedFallbackSummary) fallbackCount += 1;
+        else savedPdfCount += 1;
       }
 
       await refreshAllData();
@@ -339,13 +430,13 @@ export const NepalCdcAutoDownloader: React.FC<{
 
       setStatusLine(
         isNe
-          ? `सफलता! ${savedCount} किताब (टेक्स्ट + स्टीकर सहित) १००% अफलाइन सेभ भयो!`
-          : `Saved ${savedCount} illustrated textbooks permanently offline!`
+          ? `सफलता! ${savedPdfCount} पूरा PDF किताब${fallbackCount > 0 ? ` र ${fallbackCount} अफलाइन सारांश` : ''} सेभ भयो!`
+          : `Saved ${savedPdfCount} full multi-page PDF(s)${fallbackCount > 0 ? ` (+${fallbackCount} offline summaries)` : ''} offline!`
       );
       showToast(
         isNe
-          ? `${savedCount} किताब अफलाइन सेभ भयो!`
-          : `${savedCount} books saved offline!`
+          ? `${savedPdfCount + fallbackCount} किताब अफलाइन सेभ भयो!`
+          : `${savedPdfCount + fallbackCount} books saved offline!`
       );
     } catch (err) {
       setErrorLine(err instanceof Error ? err.message : 'Batch save failed');
@@ -456,13 +547,13 @@ export const NepalCdcAutoDownloader: React.FC<{
           <div className="min-w-0">
             <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
               {isNe
-                ? 'नेपाल सरकारी पाठ्यपुस्तक (कक्षा १ – कक्षा १० · अफलाइन टेक्स्ट र स्टीकर)'
-                : 'Official Nepal CDC Textbooks (Class 1 – Class 10 · Offline Text + Stickers)'}
+                ? 'नेपाल सरकारी पाठ्यपुस्तक (कक्षा १ – कक्षा १० · पूरा PDF किताब)'
+                : 'Official Nepal CDC Textbooks (Class 1 – Class 10 · Full Multi-Page PDF)'}
             </h2>
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
               {isNe
-                ? `${NEPAL_CDC_CLASS_1_TO_10_CATALOG.length} किताब · चित्र, सानो स्टीकर र अभ्यास सहित १००% अफलाइन (PDF डाउनलोड आवश्यक पर्दैन)`
-                : `${NEPAL_CDC_CLASS_1_TO_10_CATALOG.length} books · Illustrated text, small stickers & quizzes 100% offline — zero heavy PDF required.`}
+                ? `${NEPAL_CDC_CLASS_1_TO_10_CATALOG.length} आधिकारिक किताब (सबै २००–३०० पेज सहित) · एकपटक डाउनलोडपछि १००% अफलाइन चल्छ।`
+                : `${NEPAL_CDC_CLASS_1_TO_10_CATALOG.length} official textbooks with ALL real pages (150–300 pages) saved offline once downloaded.`}
             </p>
           </div>
         </div>
@@ -540,8 +631,8 @@ export const NepalCdcAutoDownloader: React.FC<{
                 )}
                 <span>
                   {installedCountForGrade === gradeBooks.length
-                    ? `${toNepaliClassLabel(selectedGrade)} सबै सेभ भइसक्यो`
-                    : `${toNepaliClassLabel(selectedGrade)} सबै सेभ (Text + Stickers)`}
+                    ? `${toNepaliClassLabel(selectedGrade)} सबै पूरा PDF सेभ भइसक्यो`
+                    : `${toNepaliClassLabel(selectedGrade)} सबै पूरा PDF सेभ`}
                 </span>
               </button>
 
@@ -564,8 +655,8 @@ export const NepalCdcAutoDownloader: React.FC<{
                   <Sparkles className="h-3.5 w-3.5" />
                   <span>
                     {totalInstalledAll === NEPAL_CDC_CLASS_1_TO_10_CATALOG.length
-                      ? `सबै ४६ किताब सेभ (${totalInstalledAll}/46)`
-                      : `सबै कक्षा १–१० सेभ (${totalInstalledAll}/46 · 0 MB)`}
+                      ? `सबै ४६ पूरा PDF सेभ (${totalInstalledAll}/46)`
+                      : `सबै कक्षा १–१० PDF सेभ (${totalInstalledAll}/46)`}
                   </span>
                 </button>
               )}
@@ -630,14 +721,20 @@ export const NepalCdcAutoDownloader: React.FC<{
                         <span className="truncate text-[11px] font-bold text-slate-600 dark:text-slate-300">
                           {isNe ? item.classLabelNe : `Class ${item.gradeNumber}`} · {item.subjectName}
                         </span>
-                        {installed ? (
+                        {isFullPdfInstalled(installed, item.id) ? (
                           <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            {isNe ? 'सेभ छ' : 'Saved'}
+                            {installed && installed.totalPages > 10
+                              ? `${installed.totalPages} पेज`
+                              : isNe ? 'सेभ छ' : 'PDF Ready'}
+                          </span>
+                        ) : installed ? (
+                          <span className="shrink-0 text-[10px] font-bold text-amber-700 dark:text-amber-400">
+                            {isNe ? 'सारांश मात्र (PDF डाउनलोड)' : 'Summary only · Get Full PDF'}
                           </span>
                         ) : (
                           <span className="shrink-0 text-[10px] font-bold text-blue-700 dark:text-blue-400">
-                            {bundled ? `${bundled.chapters.length} पाठ` : 'Ready'}
+                            {isNe ? 'पूरा PDF' : 'Full PDF'}
                           </span>
                         )}
                       </div>
@@ -656,9 +753,11 @@ export const NepalCdcAutoDownloader: React.FC<{
                         stickerId={bundled.primarySticker}
                         label={bundled.chapters[0]?.stickers[0]?.label || item.subjectName}
                         sublabel={
-                          isNe
-                            ? `${bundled.chapters.length} पाठ · टेक्स्ट + स्टीकर`
-                            : `${bundled.chapters.length} lessons · Text + Stickers`
+                          isFullPdfInstalled(installed, item.id) && installed?.totalPages
+                            ? `${installed.totalPages} ${isNe ? 'पूर्ण पृष्ठहरू' : 'full pages offline'}`
+                            : isNe
+                              ? `पूरा किताब डाउनलोड + ${bundled.chapters.length} पाठ सारांश`
+                              : `Full PDF + ${bundled.chapters.length} summary lessons`
                         }
                         size="sm"
                       />
@@ -675,13 +774,15 @@ export const NepalCdcAutoDownloader: React.FC<{
                       {isBusy ? (
                         <>
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          <span>{isNe ? 'खोल्दैछ...' : 'Opening...'}</span>
+                          <span>{isNe ? 'डाउनलोड/खोल्दैछ...' : 'Downloading/Opening...'}</span>
                         </>
                       ) : (
                         <>
                           <BookOpen className="h-3.5 w-3.5" />
                           <span>
-                            {isNe ? 'पढ्नुहोस् (Text + Stickers)' : 'Read Offline (Text + Stickers)'}
+                            {isFullPdfInstalled(installed, item.id)
+                              ? isNe ? 'पूरा किताब पढ्नुहोस्' : 'Read Full Book'
+                              : isNe ? 'पूरा PDF डाउनलोड र पढ्नुहोस्' : 'Download & Read Full PDF'}
                           </span>
                         </>
                       )}

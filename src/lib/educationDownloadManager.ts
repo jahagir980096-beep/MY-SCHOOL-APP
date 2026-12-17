@@ -861,8 +861,8 @@ async function runDownloadWorker(book: EducationCatalogBook): Promise<void> {
         if (cdcItem) {
           updateTask(book.id, {
             status: 'Downloading',
-            progressPercent: 35,
-            localStorageStatus: 'Saving illustrated Nepal CDC textbook (Text + Stickers) offline...',
+            progressPercent: 25,
+            localStorageStatus: 'Downloading full official Nepal CDC textbook PDF...',
           });
           const localExisting = await getPdfLocally(cdcItem.id, {
             fileName: cdcItem.fileName,
@@ -871,21 +871,19 @@ async function runDownloadWorker(book: EducationCatalogBook): Promise<void> {
           if (localExisting && isValidPdfBytes(localExisting)) {
             fallbackBuffer = localExisting;
           } else {
-            const bundledTextJson = getBundledCdcTextbookJsonBytes(cdcItem.id);
-            if (bundledTextJson) {
-              fallbackBuffer = bundledTextJson;
-              fallbackIsBundledJson = true;
-            } else {
-              try {
-                const fetched = await fetchOfficialCdcBookPdf({
-                  bookId: cdcItem.id,
-                  pdfUrl: cdcItem.pdfUrl,
-                  fileName: cdcItem.fileName,
-                  signal: controller.signal,
-                });
-                fallbackBuffer = fetched.buffer;
-              } catch {
-                // Handled cleanly below when fallbackBuffer stays null
+            try {
+              const fetched = await fetchOfficialCdcBookPdf({
+                bookId: cdcItem.id,
+                pdfUrl: cdcItem.pdfUrl,
+                fileName: cdcItem.fileName,
+                signal: controller.signal,
+              });
+              fallbackBuffer = fetched.buffer;
+            } catch {
+              const bundledTextJson = getBundledCdcTextbookJsonBytes(cdcItem.id);
+              if (bundledTextJson) {
+                fallbackBuffer = bundledTextJson;
+                fallbackIsBundledJson = true;
               }
             }
           }

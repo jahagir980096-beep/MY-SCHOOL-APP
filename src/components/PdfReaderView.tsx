@@ -36,7 +36,14 @@ import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { useSchool } from '../context/SchoolContext';
 import { toNepaliClassLabel } from '../lib/classroomLogic';
-import { getPdfLocally, getPdfStreamUrlIfAvailable } from '../lib/offlineStorage';
+import { dbPut } from '../lib/localDb';
+import { fetchOfficialCdcBookPdf } from '../lib/cdcBookFetcher';
+import {
+  getPdfLocally,
+  getPdfStreamUrlIfAvailable,
+  matchCatalogBook,
+  savePdfLocally,
+} from '../lib/offlineStorage';
 import { lookupWordOffline } from '../lib/offlineEngine';
 import {
   getPdfJsDocumentParams,
@@ -142,7 +149,7 @@ export const PdfReaderView: React.FC = () => {
         : null,
     [book?.id, book?.fileName, book?.title]
   );
-  const [forcePdfView, setForcePdfView] = useState(false);
+  const [showSummaryMode, setShowSummaryMode] = useState(false);
   const chapters = book ? chaptersByBook[book.id] || [] : [];
   const progress = book ? readingProgress.find((p) => p.bookId === book.id) : undefined;
 
@@ -290,7 +297,7 @@ export const PdfReaderView: React.FC = () => {
   useEffect(() => {
     if (!book || !user) return;
     let cancelled = false;
-    setForcePdfView(false);
+    setShowSummaryMode(false);
     setPdfError(null);
     setLivePagePhotoUrl(null);
     pagePhotoCacheRef.current.clear();
@@ -298,8 +305,7 @@ export const PdfReaderView: React.FC = () => {
     const startPage = activeBookPage || progress?.lastPage || 1;
     setPageNum(startPage);
     setPageInput(String(startPage));
-    // Always open with real textbook photos & page design visible (Original PDF by default, or Photo+Text if digital_text preferred)
-    setViewMode(book.preferredReadingMode === 'digital_text' ? 'split' : 'pdf');
+    setViewMode('pdf');
 
     // Immediately show any cached offline study companion for this page while PDF opens
     setPageCompanion(getCachedPageCompanion(book.id, startPage));
@@ -311,20 +317,35 @@ export const PdfReaderView: React.FC = () => {
       }
     });
 
-    // 0-MB Instant Offline Illustrated Text + Stickers mode: skip heavy PDF loading when preferredReadingMode is digital_text
-    if (bundledCdcBook && book.preferredReadingMode === 'digital_text') {
-      setPdfDoc(null);
-      setLoadingPdf(false);
-      return () => {
-        cancelled = true;
-      };
-    }
+    const syncRealPdfMetadata = async (numPages: number, byteLen?: number) => {
+      if (numPages <= 0) return;
+      const needsUpdate =
+        book.totalPages !== numPages ||
+        book.preferredReadingMode === 'digital_text' ||
+        (byteLen && byteLen > 1024 && (book.fileSizeBytes || 0) < byteLen);
+      if (!needsUpdate) return;
+      try {
+        await dbPut('books', {
+          ...book,
+          totalPages: numPages,
+          preferredReadingMode: 'original_pdf',
+          fileSizeBytes: byteLen && byteLen > 1024 ? Math.max(book.fileSizeBytes || 0, byteLen) : book.fileSizeBytes,
+          updatedAt: Date.now(),
+        });
+        if (!cancelled) {
+          void refreshAllData();
+        }
+      } catch {
+        // Non-fatal metadata sync failure
+      }
+    };
 
     // Fast path: reuse already-parsed PDFDocumentProxy from LRU cache (0ms reopen!)
     const cachedDoc = pdfDocCache.get(book.id);
     if (cachedDoc) {
       setPdfDoc(cachedDoc);
       setLoadingPdf(false);
+      void syncRealPdfMetadata(cachedDoc.numPages);
       return () => {
         cancelled = true;
       };
@@ -350,15 +371,42 @@ export const PdfReaderView: React.FC = () => {
             rememberPdfDoc(book.id, docProxy);
             setPdfDoc(docProxy);
             setLoadingPdf(false);
+            void syncRealPdfMetadata(docProxy.numPages, streamInfo.sizeBytes);
             return;
           }
         }
 
-        const bytes = await getPdfLocally(book.id, {
+        let bytes = await getPdfLocally(book.id, {
           fileName: book.fileName,
           title: book.title,
         });
         if (cancelled) return;
+
+        // If not in local storage yet and book matches an official Nepal CDC PDF, fetch full multi-page PDF when online
+        if (!bytes && (typeof navigator === 'undefined' || navigator.onLine)) {
+          const matchedCdc = matchCatalogBook(book.id, {
+            fileName: book.fileName,
+            title: book.title,
+          });
+          if (matchedCdc) {
+            try {
+              const fetched = await fetchOfficialCdcBookPdf({
+                bookId: matchedCdc.id,
+                pdfUrl: matchedCdc.pdfUrl,
+                fileName: matchedCdc.fileName,
+              });
+              if (cancelled) return;
+              bytes = fetched.buffer;
+              void savePdfLocally(book.id, bytes.slice(0), {
+                fileName: matchedCdc.fileName,
+                title: matchedCdc.titleNe,
+              }).catch(() => {});
+            } catch {
+              // Fall back cleanly below if offline / static host
+            }
+          }
+        }
+
         if (!bytes) {
           const streamFallback = await getPdfStreamUrlIfAvailable(book.id);
           if (streamFallback) {
@@ -372,6 +420,7 @@ export const PdfReaderView: React.FC = () => {
             rememberPdfDoc(book.id, docProxy);
             setPdfDoc(docProxy);
             setLoadingPdf(false);
+            void syncRealPdfMetadata(docProxy.numPages, streamFallback.sizeBytes);
             return;
           }
           if (bundledCdcBook) {
@@ -395,6 +444,7 @@ export const PdfReaderView: React.FC = () => {
         rememberPdfDoc(book.id, docProxy);
         setPdfDoc(docProxy);
         setLoadingPdf(false);
+        void syncRealPdfMetadata(docProxy.numPages, bytes.byteLength);
       } catch (err) {
         if (!cancelled) {
           setPdfError(err instanceof Error ? err.message : 'Unable to open PDF.');
@@ -704,9 +754,7 @@ export const PdfReaderView: React.FC = () => {
   }
 
   const shouldRenderIllustratedText =
-    Boolean(bundledCdcBook) &&
-    ((book.preferredReadingMode === 'digital_text' && !forcePdfView) ||
-      (!loadingPdf && !pdfDoc));
+    Boolean(bundledCdcBook) && (showSummaryMode || (!loadingPdf && !pdfDoc));
 
   if (shouldRenderIllustratedText && bundledCdcBook) {
     return (
@@ -717,7 +765,14 @@ export const PdfReaderView: React.FC = () => {
           activeBook={book}
           initialPage={pageNum}
           hasLocalPdf={Boolean(pdfDoc)}
-          onSwitchToPdf={pdfDoc ? () => setForcePdfView(true) : undefined}
+          onSwitchToPdf={
+            pdfDoc
+              ? () => {
+                  setShowSummaryMode(false);
+                  setViewMode('pdf');
+                }
+              : undefined
+          }
           onBack={requestCancel}
           onPageChange={(nextPage) => {
             setPageNum(nextPage);
@@ -1092,6 +1147,16 @@ export const PdfReaderView: React.FC = () => {
             >
               Text
             </button>
+            {bundledCdcBook && (
+              <button
+                type="button"
+                onClick={() => setShowSummaryMode(true)}
+                className="rounded-md px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950/60 whitespace-nowrap"
+                title="पाठ सारांश र स्टीकर हेर्नुहोस्"
+              >
+                {isNe ? 'सारांश + स्टीकर' : 'Summary'}
+              </button>
+            )}
           </div>
 
           <button

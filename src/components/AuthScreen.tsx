@@ -188,13 +188,20 @@ export const AuthScreen: React.FC = () => {
     setGmailError(null);
     setParentError(null);
     setGmailLoading(true);
+    let redirecting = false;
     try {
       const res = await loginWithGmail();
+      if (res.redirecting) {
+        redirecting = true;
+        return;
+      }
       if (!res.ok) {
         setGmailError(res.error || tr('Gmail लगइन असफल भयो।', 'Google Sign-In failed.', 'گوگل لاگ ان ناکام رہا۔'));
       }
     } finally {
-      setGmailLoading(false);
+      if (!redirecting) {
+        setGmailLoading(false);
+      }
     }
   };
 
