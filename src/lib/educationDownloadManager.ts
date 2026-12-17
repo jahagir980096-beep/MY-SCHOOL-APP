@@ -44,6 +44,8 @@ import {
   mergeWithBuiltInCatalog,
   safeParseJsonResponse,
 } from './builtInEducationCatalog';
+import { getBundledCdcTextbookJsonBytes } from './cdcBundledTextbooks';
+import { fetchOfficialCdcBookPdf } from './cdcBookFetcher';
 import { getPdfLocally, listCachedPdfIds } from './offlineStorage';
 
 const MAX_CONCURRENT_DOWNLOADS = 2;
@@ -583,7 +585,8 @@ export function enqueueBooksForDownload(
   let skippedUnavailableCount = 0;
 
   for (const book of books) {
-    if (!book.published || !book.hasDownloadableFile || book.fileSizeBytes <= 0) {
+    const hasCdcFallback = Boolean(getCdcFallbackInfoForBookId(book.id));
+    if (!book.published || !book.hasDownloadableFile || (book.fileSizeBytes <= 0 && !hasCdcFallback)) {
       skippedUnavailableCount += 1;
       continue;
     }
@@ -842,8 +845,9 @@ async function runDownloadWorker(book: EducationCatalogBook): Promise<void> {
       serverRouteAvailable = false;
     }
 
-    // 2B. Seamless fallback when server route is unavailable/HTML (e.g., older Windows EXE or offline)
+    // 2B. Seamless fallback when server route is unavailable/HTML (e.g., static Cloudflare Worker or offline)
     let fallbackBuffer: ArrayBuffer | null = null;
+    let fallbackIsBundledJson = false;
     if (!serverRouteAvailable) {
       if (isBundledIslamicBookId(book.id)) {
         updateTask(book.id, {
@@ -852,13 +856,13 @@ async function runDownloadWorker(book: EducationCatalogBook): Promise<void> {
           localStorageStatus: 'Preparing verified built-in Islamic book offline...',
         });
         fallbackBuffer = await loadBundledIslamicBookBytes(book.id);
-      } else if (book.format === 'pdf') {
+      } else if (book.format === 'pdf' || book.sourceOrigin === 'nepal-cdc') {
         const cdcItem = getCdcFallbackInfoForBookId(book.id);
         if (cdcItem) {
           updateTask(book.id, {
             status: 'Downloading',
-            progressPercent: 25,
-            localStorageStatus: 'Checking local cache & official Nepal CDC textbook...',
+            progressPercent: 35,
+            localStorageStatus: 'Saving illustrated Nepal CDC textbook (Text + Stickers) offline...',
           });
           const localExisting = await getPdfLocally(cdcItem.id, {
             fileName: cdcItem.fileName,
@@ -867,20 +871,21 @@ async function runDownloadWorker(book: EducationCatalogBook): Promise<void> {
           if (localExisting && isValidPdfBytes(localExisting)) {
             fallbackBuffer = localExisting;
           } else {
-            const cdcResp = await fetch('/api/cdc-books/download', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              signal: controller.signal,
-              body: JSON.stringify({
-                bookId: cdcItem.id,
-                pdfUrl: cdcItem.pdfUrl,
-                fileName: cdcItem.fileName,
-              }),
-            });
-            if (cdcResp.ok && !isHtmlContentType(cdcResp.headers.get('content-type'))) {
-              const cdcBuf = await cdcResp.arrayBuffer();
-              if (isValidPdfBytes(cdcBuf)) {
-                fallbackBuffer = cdcBuf;
+            const bundledTextJson = getBundledCdcTextbookJsonBytes(cdcItem.id);
+            if (bundledTextJson) {
+              fallbackBuffer = bundledTextJson;
+              fallbackIsBundledJson = true;
+            } else {
+              try {
+                const fetched = await fetchOfficialCdcBookPdf({
+                  bookId: cdcItem.id,
+                  pdfUrl: cdcItem.pdfUrl,
+                  fileName: cdcItem.fileName,
+                  signal: controller.signal,
+                });
+                fallbackBuffer = fetched.buffer;
+              } catch {
+                // Handled cleanly below when fallbackBuffer stays null
               }
             }
           }
@@ -891,7 +896,7 @@ async function runDownloadWorker(book: EducationCatalogBook): Promise<void> {
         throw new Error(
           book.module === 'islamic'
             ? 'Book file is not yet available locally on this server.'
-            : 'Textbook PDF could not be reached. Please check internet connection and retry.'
+            : 'Textbook could not be loaded locally right now.'
         );
       }
 
@@ -1018,7 +1023,7 @@ async function runDownloadWorker(book: EducationCatalogBook): Promise<void> {
       throw new Error('Integrity check failed: received an HTML page instead of book content.');
     }
 
-    if (book.format === 'pdf') {
+    if (book.format === 'pdf' && !fallbackIsBundledJson) {
       if (!isValidPdfBytes(assembled)) {
         throw new Error('Integrity check failed: downloaded file is not a valid PDF document.');
       }
@@ -1058,7 +1063,10 @@ async function runDownloadWorker(book: EducationCatalogBook): Promise<void> {
     }
 
     // 6. Commit atomically to IndexedDB + School mirror
-    const savedRecord = await saveVerifiedBookOffline(book, assembledBuffer, finalSha);
+    const bookToSave: EducationCatalogBook = fallbackIsBundledJson
+      ? { ...book, format: 'chapter-json' }
+      : book;
+    const savedRecord = await saveVerifiedBookOffline(bookToSave, assembledBuffer, finalSha);
     snapshot.downloadedById[book.id] = savedRecord;
     delete snapshot.partialsById[book.id];
     delete snapshot.updatesById[book.id];

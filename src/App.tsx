@@ -17,6 +17,7 @@ import {
   FlaskConical,
   Gamepad2,
   Globe,
+  Hand,
   HardDrive,
   Home,
   Info,
@@ -49,6 +50,13 @@ import { APP_INFO } from './lib/appInfo';
 import { normalizeClassLabelForUi, resolveItemClassroomId } from './lib/classroomLogic';
 import { getCdcSubjectMeta } from './lib/nepalCdcGrade1Data';
 import { getNepalDateSnapshot } from './lib/nepalDateUtils';
+import type { HamroPatroCalendarPayload } from './lib/hamroPatroParser';
+import {
+  getCachedCalendarPayload,
+  getTodayHolidayHeadline,
+  loadCalendarSyncSettings,
+  syncNepaliCalendarFromHamroPatro,
+} from './lib/nepaliCalendarSync';
 import { PARENT_LOCK_MESSAGE_NE } from './lib/securityEngine';
 import type { ActiveView, Book } from './types';
 
@@ -89,6 +97,16 @@ const EducationDownloadCenterView = lazy(() =>
 );
 const GrammarStudioView = lazy(() =>
   import('./components/GrammarStudioView').then((m) => ({ default: m.GrammarStudioView }))
+);
+const NepaliSignLanguageView = lazy(() =>
+  import('./components/NepaliSignLanguageView').then((m) => ({
+    default: m.NepaliSignLanguageView,
+  }))
+);
+const NepaliCalendarView = lazy(() =>
+  import('./components/NepaliCalendarView').then((m) => ({
+    default: m.NepaliCalendarView,
+  }))
 );
 const ParentDashboard = lazy(() =>
   import('./components/ParentDashboard').then((m) => ({ default: m.ParentDashboard }))
@@ -193,6 +211,33 @@ function WorkspaceShell() {
     languageOptions.find((l) => l.code === preferredLanguage) || languageOptions[0];
 
   const nepalDate = useMemo(() => getNepalDateSnapshot(), []);
+  const [hamroCalendar, setHamroCalendar] = useState<HamroPatroCalendarPayload | null>(() =>
+    getCachedCalendarPayload()
+  );
+
+  useEffect(() => {
+    let active = true;
+    const runAutoSync = async (force = false) => {
+      const settings = loadCalendarSyncSettings();
+      if (!settings.autoSync && !force) return;
+      const updated = await syncNepaliCalendarFromHamroPatro({ forceRefresh: force });
+      if (active) setHamroCalendar(updated);
+    };
+    void runAutoSync(false);
+    const onOnline = () => void runAutoSync(true);
+    window.addEventListener('online', onOnline);
+    const interval = window.setInterval(() => void runAutoSync(false), 6 * 60 * 60 * 1000);
+    return () => {
+      active = false;
+      window.removeEventListener('online', onOnline);
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  const holidayHeadline = useMemo(
+    () => getTodayHolidayHeadline(hamroCalendar, preferredLanguage),
+    [hamroCalendar, preferredLanguage]
+  );
 
   useEffect(() => {
     const onFsChange = () => {
@@ -326,6 +371,24 @@ function WorkspaceShell() {
       id: 'islamic-education',
       label: tr('इस्लामिक शिक्षा (कक्षा १–१०)', 'ISLAMIC EDUCATION (Class 1–10)', 'اسلامی تعلیم (کلاس ۱–۱۰)'),
       icon: Sparkles,
+    },
+    {
+      id: 'nepali-sign-language',
+      label: tr(
+        'नेपाली सांकेतिक भाषा (Special Ed)',
+        'Special Ed — Nepali Sign Language',
+        'نیپالی اشاراتی زبان (خصوصی تعلیم)'
+      ),
+      icon: Hand,
+    },
+    {
+      id: 'nepali-calendar',
+      label: tr(
+        'नेपाली पात्रो र बिदा (Hamro Patro)',
+        'Nepali Calendar & Holidays',
+        'نیپالی کیلنڈر اور تعطیلات'
+      ),
+      icon: Calendar,
     },
     {
       id: 'download-center',
@@ -468,6 +531,16 @@ function WorkspaceShell() {
       'इस्लामिक शिक्षा — कक्षा १–१० (स्वतन्त्र मोड्युल)',
       'ISLAMIC EDUCATION (Class 1–10 · Independent Module)',
       'اسلامی تعلیم — کلاس ۱ تا ۱۰ (مکمل آف لائن)'
+    ),
+    'nepali-sign-language': tr(
+      'विशेष शिक्षा — नेपाली सांकेतिक भाषा (NSL)',
+      'SPECIAL EDUCATION — NEPALI SIGN LANGUAGE',
+      'خصوصی تعلیم — نیپالی اشاراتی زبان'
+    ),
+    'nepali-calendar': tr(
+      'नेपाली पात्रो र सार्वजनिक बिदा (Hamro Patro Auto-Sync)',
+      'Nepali Calendar & Holidays (Hamro Patro)',
+      'نیپالی کیلنڈر اور تعطیلات'
     ),
     'download-center': tr(
       'डाउनलोड र अफलाइन किताब केन्द्र (School + Islamic)',
@@ -967,10 +1040,22 @@ function WorkspaceShell() {
                   <p className="font-display text-xs sm:text-sm font-bold text-[#171D1C] dark:text-[#F0F5F3] truncate">
                     {viewTitleMap[activeView]}
                   </p>
-                  <p className="hidden md:flex items-center gap-1.5 text-[11px] font-medium text-[#45645F] dark:text-[#ABCDC7] truncate">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectNav('nepali-calendar')}
+                    title="नेपाली पात्रो र छुट्टी विवरण हेर्नुहोस् (Hamro Patro Sync)"
+                    className="hidden md:inline-flex max-w-full items-center gap-1.5 rounded-lg px-1 py-0.5 text-[11px] font-medium text-[#45645F] transition-colors hover:bg-[#EBEFED] dark:text-[#ABCDC7] dark:hover:bg-[#262B2A]"
+                  >
                     <Calendar className="h-3 w-3 shrink-0 text-[#005F56] dark:text-[#7DD6C9]" />
-                    <span className="truncate">{dateChipText}</span>
-                  </p>
+                    <span className="truncate">
+                      {hamroCalendar ? holidayHeadline.label : dateChipText}
+                    </span>
+                    {holidayHeadline.isHoliday && (
+                      <span className="shrink-0 rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-700 dark:bg-rose-950/70 dark:text-rose-200">
+                        {isNe ? 'बिदा' : 'Holiday'}
+                      </span>
+                    )}
+                  </button>
                 </div>
               </div>
 
@@ -1302,6 +1387,13 @@ function WorkspaceShell() {
                 <QuranNepaliBookView onExitReader={() => setActiveView('dashboard')} />
               )}
               {activeView === 'islamic-education' && <IslamicEducationView />}
+              {activeView === 'nepali-sign-language' && <NepaliSignLanguageView />}
+              {activeView === 'nepali-calendar' && (
+                <NepaliCalendarView
+                  initialPayload={hamroCalendar}
+                  onCalendarUpdated={setHamroCalendar}
+                />
+              )}
               {activeView === 'download-center' && <EducationDownloadCenterView />}
               {activeView === 'dictionary' && <DictionaryView />}
               {activeView === 'pdf-loader' && effectiveRole === 'parent' && <PdfLoaderView />}

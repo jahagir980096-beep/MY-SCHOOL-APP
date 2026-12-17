@@ -31,6 +31,7 @@ import {
   buildDynamicQuranPages,
   clampNumber,
   DEFAULT_QURAN_DISPLAY_SETTINGS,
+  groupQuranPageSegments,
   loadQuranDisplaySettings,
   loadQuranReadingProgress,
   normalizeDigitsToLatin,
@@ -175,7 +176,7 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
       window.removeEventListener('orientationchange', measure);
       document.removeEventListener('fullscreenchange', measure);
     };
-  }, [dataset, isFullViewportMode]);
+  }, [dataset, isFullViewportMode, viewMode]);
 
   const updateDisplay = useCallback((patch: Partial<QuranDisplaySettings>) => {
     setDisplaySettings((prev) => {
@@ -254,41 +255,74 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
     return pagination.pages[idx];
   }, [pagination, currentPageNum]);
 
-  // Reset scroll to top on every page turn and re-verify exact DOM fit so ZERO text ever clips!
+  const activeSegments = useMemo(
+    () => (activePage ? groupQuranPageSegments(activePage.items) : []),
+    [activePage]
+  );
+
+  const useMushafFlowMode = Boolean(activePage && activePage.items.length >= 11);
+
+  // Reset scroll to top on every page turn and run fast binary-search Auto-Fit so the ENTIRE
+  // current Mushaf page fits cleanly inside ONE screen from first line to last word!
   useLayoutEffect(() => {
     const viewport = stageViewportRef.current;
     const content = pageContentRef.current;
     if (viewport) viewport.scrollTop = 0;
     if (!viewport || !content || !activePage) return;
 
-    // Start from 1.0 natural scale and shrink smoothly ONLY if actual rendered font overflows viewport
-    let scale = 1.0;
-    content.style.setProperty('--q-fit', '1');
-    const availableH = viewport.clientHeight - 10;
+    const applyFitVars = (s: number) => {
+      content.style.setProperty('--q-fit', s.toFixed(3));
+      content.style.setProperty('--q-pad-y', `${Math.max(2, Math.round(7 * s))}px`);
+      content.style.setProperty('--q-gap', `${Math.max(2, Math.round(6 * s))}px`);
+      content.style.setProperty('--q-ar-lh', (1.28 + 0.37 * s).toFixed(2));
+      content.style.setProperty('--q-tr-lh', (1.16 + 0.24 * s).toFixed(2));
+    };
 
-    if (availableH > 120) {
-      for (let step = 0; step < 4; step++) {
-        const renderedH = content.scrollHeight;
-        if (renderedH <= availableH + 2) break;
-        const ratio = (availableH - 4) / renderedH;
-        scale = Math.max(0.56, Math.min(scale * 0.96, scale * ratio));
-        content.style.setProperty('--q-fit', scale.toFixed(3));
-      }
-      const stillTaller = content.scrollHeight > availableH + 6;
-      setLiveFitScale(Number(scale.toFixed(3)));
-      setAllowEmergencyScroll(stillTaller);
-    } else {
+    const availableH = viewport.clientHeight - 10;
+    if (availableH <= 120) {
+      applyFitVars(1);
       setLiveFitScale(1);
       setAllowEmergencyScroll(true);
+      return;
     }
+
+    // Temporarily release min-height so we measure natural content height accurately
+    const prevMinH = content.style.minHeight;
+    content.style.minHeight = '0px';
+
+    let bestScale = 1.0;
+    applyFitVars(1.0);
+    if (content.scrollHeight > availableH) {
+      let low = 0.38;
+      let high = 1.0;
+      bestScale = low;
+      for (let i = 0; i < 10; i++) {
+        const mid = (low + high) / 2;
+        applyFitVars(mid);
+        if (content.scrollHeight <= availableH) {
+          bestScale = mid;
+          low = mid;
+        } else {
+          high = mid;
+        }
+      }
+      applyFitVars(bestScale);
+    }
+
+    const stillTaller = content.scrollHeight > availableH + 4;
+    content.style.minHeight = prevMinH;
+    setLiveFitScale(Number(bestScale.toFixed(3)));
+    setAllowEmergencyScroll(stillTaller);
   }, [
     activePage,
+    useMushafFlowMode,
     stageSize.width,
     stageSize.height,
     displaySettings.arabicFontPx,
     displaySettings.nepaliFontPx,
     displaySettings.zoomPercent,
     displaySettings.translationMode,
+    viewMode,
   ]);
 
   const navigateToPage = useCallback(
@@ -1258,29 +1292,30 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
               style={
                 {
                   '--q-fit': String(liveFitScale),
+                  '--q-pad-y': `${Math.max(2, Math.round(7 * liveFitScale))}px`,
+                  '--q-gap': `${Math.max(2, Math.round(6 * liveFitScale))}px`,
+                  '--q-ar-lh': (1.28 + 0.37 * liveFitScale).toFixed(2),
+                  '--q-tr-lh': (1.16 + 0.24 * liveFitScale).toFixed(2),
                 } as React.CSSProperties
               }
-              className={`w-full max-w-[1080px] rounded-2xl border px-2.5 py-2 sm:px-4 sm:py-2.5 transition-colors ${themeStyles.paper}`}
+              className={`w-full max-w-[1080px] min-h-full flex flex-col justify-between rounded-2xl border px-2.5 py-2 sm:px-4 sm:py-2.5 transition-colors ${themeStyles.paper}`}
             >
-              <div className="space-y-1.5">
-                {activePage.items.map((item) => {
-                  const isBookmarked = progress.bookmarks.some(
-                    (b) => b.verseKey === item.ayah.k
-                  );
-                  const isHighlighted = highlightedVerseKey === item.ayah.k;
-
-                  return (
-                    <React.Fragment key={item.ayah.k}>
-                      {/* Compact Surah Opening Banner */}
-                      {item.showSurahHeader && (
+              {useMushafFlowMode ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--q-gap, 6px)' }}>
+                  {activeSegments.map((seg) => (
+                    <div
+                      key={`seg_${seg.surahNumber}_${seg.items[0]?.ayah.k}`}
+                      style={{ display: 'flex', flexDirection: 'column', gap: 'var(--q-gap, 5px)' }}
+                    >
+                      {seg.showSurahHeader && (
                         <div
-                          className={`rounded-xl border px-3 py-1.5 text-center shadow-xs ${themeStyles.surahBanner}`}
+                          className={`rounded-xl border px-3 py-1 text-center shadow-xs ${themeStyles.surahBanner}`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="rounded-md bg-white/15 px-2 py-0.5 text-[10px] font-bold">
                               {isNe
-                                ? `सूरह ${toNepaliDigits(item.surah.number)}`
-                                : `Surah ${item.surah.number}`}
+                                ? `सूरह ${toNepaliDigits(seg.surah.number)}`
+                                : `Surah ${seg.surah.number}`}
                             </span>
                             <div className="flex items-center gap-2">
                               <span
@@ -1288,173 +1323,383 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                                 lang="ar"
                                 style={{
                                   fontFamily: QURAN_ARABIC_FONT,
-                                  fontSize: `calc(${Math.round(effectiveArabicPx * 0.95)}px * var(--q-fit, 1))`,
-                                  lineHeight: 1.35,
+                                  fontSize: `calc(${Math.round(effectiveArabicPx * 0.92)}px * var(--q-fit, 1))`,
+                                  lineHeight: 1.3,
                                 }}
                                 className="font-bold tracking-wide"
                               >
-                                {item.surah.arabicName}
+                                {seg.surah.arabicName}
                               </span>
                               <span className="text-[11px] font-extrabold opacity-95">
-                                {item.surah.nepaliName} · {item.surah.englishName}
+                                {seg.surah.nepaliName} · {seg.surah.englishName}
                               </span>
                             </div>
                             <span className="rounded-md bg-white/15 px-2 py-0.5 text-[10px] font-bold">
                               {isNe
-                                ? `${item.surah.revelationPlace} · ${toNepaliDigits(item.surah.ayahCount)} आयत`
-                                : `${item.surah.revelationPlaceEn} · ${item.surah.ayahCount} Ayahs`}
+                                ? `${seg.surah.revelationPlace} · ${toNepaliDigits(seg.surah.ayahCount)} आयत`
+                                : `${seg.surah.revelationPlaceEn} · ${seg.surah.ayahCount} Ayahs`}
                             </span>
                           </div>
                         </div>
                       )}
 
-                      {/* Compact Authentic Bismillah Banner */}
-                      {item.showBismillah && (
+                      {seg.showBismillah && (
                         <div
-                          className={`rounded-lg border px-2.5 py-1 text-center ${themeStyles.bismillahBox}`}
+                          className={`rounded-lg border px-2.5 py-0.5 text-center ${themeStyles.bismillahBox}`}
                         >
                           <p
                             dir="rtl"
                             lang="ar"
                             style={{
                               fontFamily: QURAN_ARABIC_FONT,
-                              fontSize: `calc(${Math.round(effectiveArabicPx * 0.92)}px * var(--q-fit, 1))`,
-                              lineHeight: 1.55,
+                              fontSize: `calc(${Math.round(effectiveArabicPx * 0.88)}px * var(--q-fit, 1))`,
+                              lineHeight: 1.45,
                             }}
                             className="font-bold"
                           >
                             {dataset.bismillahArabic}
                           </p>
-                          {showNepaliTr && (
-                            <p
-                              lang="ne"
-                              style={{
-                                fontSize: `calc(${Math.max(10, Math.round(effectiveNepaliPx * 0.9))}px * var(--q-fit, 1))`,
-                              }}
-                              className="font-medium opacity-85 leading-snug"
-                            >
-                              {dataset.bismillahNepali}
-                            </p>
-                          )}
-                          {showUrduTr && dataset.bismillahUrdu && (
-                            <p
-                              dir="rtl"
-                              lang="ur"
-                              style={{
-                                fontFamily: QURAN_URDU_FONT,
-                                fontSize: `calc(${Math.max(11, Math.round((effectiveNepaliPx + 2) * 0.92))}px * var(--q-fit, 1))`,
-                                lineHeight: 1.75,
-                              }}
-                              className="font-medium opacity-90"
-                            >
-                              {dataset.bismillahUrdu}
-                            </p>
-                          )}
                         </div>
                       )}
 
-                      {/* COMPACT ATOMIC AYAH ROW: Original Arabic TOP + Exact Nepali Translation BELOW */}
-                      <section
-                        className={`rounded-lg border px-2.5 py-1.5 sm:px-3 sm:py-1.5 transition-all ${
-                          isHighlighted ? themeStyles.ayahCardHighlight : themeStyles.ayahCard
-                        }`}
+                      {/* Continuous Authentic Mushaf Arabic Page Flow */}
+                      <div
+                        dir="rtl"
+                        lang="ar"
+                        style={{
+                          fontFamily: QURAN_ARABIC_FONT,
+                          fontSize: `calc(${effectiveArabicPx.toFixed(1)}px * var(--q-fit, 1))`,
+                          lineHeight: 'var(--q-ar-lh, 1.58)',
+                          paddingTop: 'var(--q-pad-y, 6px)',
+                          paddingBottom: 'var(--q-pad-y, 6px)',
+                        }}
+                        className={`rounded-xl border px-3 text-justify select-text ${themeStyles.ayahCard} ${themeStyles.arabicText}`}
                       >
-                        {/* TOP: Compact inline Verse Badge + Bookmark on Left, Uthmani Arabic RTL on Right */}
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex shrink-0 items-center gap-1 pt-0.5">
-                            <span className="inline-flex items-center rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-bold text-white font-mono-num">
-                              {isNe
-                                ? `${toNepaliDigits(item.surahNumber)}:${toNepaliDigits(item.ayah.n)}`
-                                : item.ayah.k}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                toggleBookmark(
-                                  item.surahNumber,
-                                  item.ayah.n,
-                                  item.ayah.k,
-                                  item.surah.nepaliName,
-                                  item.surah.englishName
-                                )
-                              }
-                              className={`rounded p-0.5 transition-colors ${
-                                isBookmarked
-                                  ? 'text-amber-600 bg-amber-50'
-                                  : `${themeStyles.mutedText} hover:text-emerald-700`
+                        {seg.items.map((item) => {
+                          const isBookmarked = progress.bookmarks.some(
+                            (b) => b.verseKey === item.ayah.k
+                          );
+                          const isHighlighted = highlightedVerseKey === item.ayah.k;
+                          return (
+                            <span
+                              key={item.ayah.k}
+                              onClick={() => setHighlightedVerseKey(item.ayah.k)}
+                              className={`cursor-pointer rounded px-0.5 transition-colors ${
+                                isHighlighted ? 'bg-emerald-500/20' : ''
                               }`}
-                              title={isNe ? 'बुकमार्क सेभ गर्नुहोस्' : 'Bookmark Ayah'}
                             >
-                              {isBookmarked ? (
-                                <BookmarkCheck className="h-3.5 w-3.5" />
-                              ) : (
-                                <Bookmark className="h-3.5 w-3.5" />
-                              )}
-                            </button>
+                              {item.ayah.a}{' '}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleBookmark(
+                                    item.surahNumber,
+                                    item.ayah.n,
+                                    item.ayah.k,
+                                    item.surah.nepaliName,
+                                    item.surah.englishName
+                                  );
+                                }}
+                                title={
+                                  isNe
+                                    ? `आयत ${item.ayah.k} बुकमार्क गर्नुहोस्`
+                                    : `Bookmark Ayah ${item.ayah.k}`
+                                }
+                                className={`mx-0.5 inline-flex items-center justify-center rounded-full px-1 text-[0.72em] font-bold align-middle transition-colors ${
+                                  isBookmarked
+                                    ? 'bg-amber-500/25 text-amber-600'
+                                    : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/15'
+                                }`}
+                              >
+                                ﴿{toArabicIndicDigits(item.ayah.n)}﴾
+                              </button>{' '}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+
+                  {/* Compact Paired Translations Below Mushaf Arabic */}
+                  {(showNepaliTr || showUrduTr) && (
+                    <div
+                      style={{
+                        paddingTop: 'var(--q-pad-y, 6px)',
+                        paddingBottom: 'var(--q-pad-y, 6px)',
+                      }}
+                      className={`rounded-xl border px-3 ${themeStyles.ayahCard}`}
+                    >
+                      <div
+                        className={
+                          activePage.items.length >= 12
+                            ? 'grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-0.5'
+                            : 'space-y-0.5'
+                        }
+                      >
+                        {activePage.items.map((item) => (
+                          <div
+                            key={`tr_${item.ayah.k}`}
+                            className={`py-0.5 border-b last:border-b-0 ${themeStyles.divider}`}
+                          >
+                            {showNepaliTr && (
+                              <p
+                                lang="ne"
+                                dir="ltr"
+                                style={{
+                                  fontSize: `calc(${effectiveNepaliPx.toFixed(1)}px * var(--q-fit, 1))`,
+                                  lineHeight: 'var(--q-tr-lh, 1.32)',
+                                }}
+                                className={`text-left font-medium break-words ${themeStyles.nepaliText}`}
+                              >
+                                <span className="mr-1 font-bold text-emerald-700 dark:text-emerald-400">
+                                  ({toNepaliDigits(item.surahNumber)}:{toNepaliDigits(item.ayah.n)})
+                                </span>
+                                {item.ayah.t}
+                              </p>
+                            )}
+                            {showUrduTr && item.ayah.u && (
+                              <p
+                                lang="ur"
+                                dir="rtl"
+                                style={{
+                                  fontFamily: QURAN_URDU_FONT,
+                                  fontSize: `calc(${(effectiveNepaliPx + 1.5).toFixed(1)}px * var(--q-fit, 1))`,
+                                  lineHeight: 'var(--q-ar-lh, 1.55)',
+                                }}
+                                className={`text-right font-normal break-words ${themeStyles.nepaliText}`}
+                              >
+                                <span className="ml-1 font-bold text-emerald-700 dark:text-emerald-400">
+                                  ({toArabicIndicDigits(item.ayah.n)})
+                                </span>
+                                {item.ayah.u}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--q-gap, 6px)' }}>
+                  {activePage.items.map((item) => {
+                    const isBookmarked = progress.bookmarks.some(
+                      (b) => b.verseKey === item.ayah.k
+                    );
+                    const isHighlighted = highlightedVerseKey === item.ayah.k;
+
+                    return (
+                      <React.Fragment key={item.ayah.k}>
+                        {/* Compact Surah Opening Banner */}
+                        {item.showSurahHeader && (
+                          <div
+                            className={`rounded-xl border px-3 py-1.5 text-center shadow-xs ${themeStyles.surahBanner}`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="rounded-md bg-white/15 px-2 py-0.5 text-[10px] font-bold">
+                                {isNe
+                                  ? `सूरह ${toNepaliDigits(item.surah.number)}`
+                                  : `Surah ${item.surah.number}`}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <span
+                                  dir="rtl"
+                                  lang="ar"
+                                  style={{
+                                    fontFamily: QURAN_ARABIC_FONT,
+                                    fontSize: `calc(${Math.round(effectiveArabicPx * 0.95)}px * var(--q-fit, 1))`,
+                                    lineHeight: 1.35,
+                                  }}
+                                  className="font-bold tracking-wide"
+                                >
+                                  {item.surah.arabicName}
+                                </span>
+                                <span className="text-[11px] font-extrabold opacity-95">
+                                  {item.surah.nepaliName} · {item.surah.englishName}
+                                </span>
+                              </div>
+                              <span className="rounded-md bg-white/15 px-2 py-0.5 text-[10px] font-bold">
+                                {isNe
+                                  ? `${item.surah.revelationPlace} · ${toNepaliDigits(item.surah.ayahCount)} आयत`
+                                  : `${item.surah.revelationPlaceEn} · ${item.surah.ayahCount} Ayahs`}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Compact Authentic Bismillah Banner */}
+                        {item.showBismillah && (
+                          <div
+                            className={`rounded-lg border px-2.5 py-1 text-center ${themeStyles.bismillahBox}`}
+                          >
+                            <p
+                              dir="rtl"
+                              lang="ar"
+                              style={{
+                                fontFamily: QURAN_ARABIC_FONT,
+                                fontSize: `calc(${Math.round(effectiveArabicPx * 0.92)}px * var(--q-fit, 1))`,
+                                lineHeight: 1.5,
+                              }}
+                              className="font-bold"
+                            >
+                              {dataset.bismillahArabic}
+                            </p>
+                            {showNepaliTr && (
+                              <p
+                                lang="ne"
+                                style={{
+                                  fontSize: `calc(${Math.max(10, Math.round(effectiveNepaliPx * 0.9))}px * var(--q-fit, 1))`,
+                                }}
+                                className="font-medium opacity-85 leading-snug"
+                              >
+                                {dataset.bismillahNepali}
+                              </p>
+                            )}
+                            {showUrduTr && dataset.bismillahUrdu && (
+                              <p
+                                dir="rtl"
+                                lang="ur"
+                                style={{
+                                  fontFamily: QURAN_URDU_FONT,
+                                  fontSize: `calc(${Math.max(11, Math.round((effectiveNepaliPx + 2) * 0.92))}px * var(--q-fit, 1))`,
+                                  lineHeight: 1.65,
+                                }}
+                                className="font-medium opacity-90"
+                              >
+                                {dataset.bismillahUrdu}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {/* COMPACT ATOMIC AYAH ROW: Original Arabic TOP + Exact Nepali Translation BELOW */}
+                        <section
+                          style={{
+                            paddingTop: 'var(--q-pad-y, 6px)',
+                            paddingBottom: 'var(--q-pad-y, 6px)',
+                          }}
+                          className={`rounded-lg border px-2.5 sm:px-3 transition-all ${
+                            isHighlighted ? themeStyles.ayahCardHighlight : themeStyles.ayahCard
+                          }`}
+                        >
+                          {/* TOP: Compact inline Verse Badge + Bookmark on Left, Uthmani Arabic RTL on Right */}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex shrink-0 items-center gap-1 pt-0.5">
+                              <span className="inline-flex items-center rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-bold text-white font-mono-num">
+                                {isNe
+                                  ? `${toNepaliDigits(item.surahNumber)}:${toNepaliDigits(item.ayah.n)}`
+                                  : item.ayah.k}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  toggleBookmark(
+                                    item.surahNumber,
+                                    item.ayah.n,
+                                    item.ayah.k,
+                                    item.surah.nepaliName,
+                                    item.surah.englishName
+                                  )
+                                }
+                                className={`rounded p-0.5 transition-colors ${
+                                  isBookmarked
+                                    ? 'text-amber-600 bg-amber-50'
+                                    : `${themeStyles.mutedText} hover:text-emerald-700`
+                                }`}
+                                title={isNe ? 'बुकमार्क सेभ गर्नुहोस्' : 'Bookmark Ayah'}
+                              >
+                                {isBookmarked ? (
+                                  <BookmarkCheck className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Bookmark className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </div>
+
+                            <p
+                              dir="rtl"
+                              lang="ar"
+                              style={{
+                                fontFamily: QURAN_ARABIC_FONT,
+                                fontSize: `calc(${effectiveArabicPx.toFixed(1)}px * var(--q-fit, 1))`,
+                                lineHeight: 'var(--q-ar-lh, 1.62)',
+                              }}
+                              className={`flex-1 text-right font-normal break-words ${themeStyles.arabicText}`}
+                            >
+                              {item.ayah.a}{' '}
+                              <span
+                                className="inline-block px-0.5 text-emerald-700 dark:text-emerald-400 font-bold select-none"
+                                aria-label={`Ayah ${item.ayah.n}`}
+                              >
+                                ﴿{toArabicIndicDigits(item.ayah.n)}﴾
+                              </span>
+                            </p>
                           </div>
 
-                          <p
-                            dir="rtl"
-                            lang="ar"
-                            style={{
-                              fontFamily: QURAN_ARABIC_FONT,
-                              fontSize: `calc(${effectiveArabicPx.toFixed(1)}px * var(--q-fit, 1))`,
-                              lineHeight: 1.65,
-                            }}
-                            className={`flex-1 text-right font-normal break-words ${themeStyles.arabicText}`}
-                          >
-                            {item.ayah.a}{' '}
-                            <span
-                              className="inline-block px-0.5 text-emerald-700 dark:text-emerald-400 font-bold select-none"
-                              aria-label={`Ayah ${item.ayah.n}`}
-                            >
-                              ﴿{toArabicIndicDigits(item.ayah.n)}﴾
-                            </span>
-                          </p>
-                        </div>
+                          {/* BOTTOM: Paired Nepali + Urdu Translations (Both or Single Language) */}
+                          {(showNepaliTr || (showUrduTr && item.ayah.u)) && (
+                            <div className={`mt-1 pt-1 border-t space-y-0.5 ${themeStyles.divider}`}>
+                              {showNepaliTr && (
+                                <p
+                                  lang="ne"
+                                  dir="ltr"
+                                  style={{
+                                    fontSize: `calc(${effectiveNepaliPx.toFixed(1)}px * var(--q-fit, 1))`,
+                                    lineHeight: 'var(--q-tr-lh, 1.36)',
+                                  }}
+                                  className={`text-left font-medium break-words ${themeStyles.nepaliText}`}
+                                >
+                                  <span className="mr-1 font-bold text-emerald-700 dark:text-emerald-400">
+                                    {toNepaliDigits(item.ayah.n)}.
+                                  </span>
+                                  {item.ayah.t}
+                                </p>
+                              )}
+                              {showUrduTr && item.ayah.u && (
+                                <p
+                                  lang="ur"
+                                  dir="rtl"
+                                  style={{
+                                    fontFamily: QURAN_URDU_FONT,
+                                    fontSize: `calc(${(effectiveNepaliPx + 2).toFixed(1)}px * var(--q-fit, 1))`,
+                                    lineHeight: 'var(--q-ar-lh, 1.68)',
+                                  }}
+                                  className={`text-right font-normal break-words ${
+                                    showNepaliTr ? `pt-0.5 border-t border-dashed ${themeStyles.divider}` : ''
+                                  } ${themeStyles.nepaliText}`}
+                                >
+                                  <span className="ml-1 font-bold text-emerald-700 dark:text-emerald-400">
+                                    {toArabicIndicDigits(item.ayah.n)}.
+                                  </span>
+                                  {item.ayah.u}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </section>
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              )}
 
-                        {/* BOTTOM: Paired Nepali + Urdu Translations (Both or Single Language) */}
-                        <div className={`mt-1 pt-1 border-t space-y-1 ${themeStyles.divider}`}>
-                          {showNepaliTr && (
-                            <p
-                              lang="ne"
-                              dir="ltr"
-                              style={{
-                                fontSize: `calc(${effectiveNepaliPx.toFixed(1)}px * var(--q-fit, 1))`,
-                                lineHeight: 1.38,
-                              }}
-                              className={`text-left font-medium break-words ${themeStyles.nepaliText}`}
-                            >
-                              <span className="mr-1 font-bold text-emerald-700 dark:text-emerald-400">
-                                {toNepaliDigits(item.ayah.n)}.
-                              </span>
-                              {item.ayah.t}
-                            </p>
-                          )}
-                          {showUrduTr && item.ayah.u && (
-                            <p
-                              lang="ur"
-                              dir="rtl"
-                              style={{
-                                fontFamily: QURAN_URDU_FONT,
-                                fontSize: `calc(${(effectiveNepaliPx + 2).toFixed(1)}px * var(--q-fit, 1))`,
-                                lineHeight: 1.72,
-                              }}
-                              className={`text-right font-normal break-words ${
-                                showNepaliTr ? `pt-0.5 border-t border-dashed ${themeStyles.divider}` : ''
-                              } ${themeStyles.nepaliText}`}
-                            >
-                              <span className="ml-1 font-bold text-emerald-700 dark:text-emerald-400">
-                                {toArabicIndicDigits(item.ayah.n)}.
-                              </span>
-                              {item.ayah.u}
-                            </p>
-                          )}
-                        </div>
-                      </section>
-                    </React.Fragment>
-                  );
-                })}
+              {/* Subtle Authentic Medina Mushaf Page Footer Inside Paper Frame */}
+              <div
+                className={`mt-2 pt-1.5 border-t flex items-center justify-between text-[11px] font-bold ${themeStyles.divider} ${themeStyles.mutedText}`}
+              >
+                <span>
+                  {isUr
+                    ? `پارہ ${toArabicIndicDigits(activeParaInfo.para)} · صفحہ ${toArabicIndicDigits(activePage.pageNumber)}`
+                    : isNe
+                      ? `मुसहफ पृष्ठ ${toNepaliDigits(activePage.pageNumber)} / ${toNepaliDigits(totalPages)} · पारा ${toNepaliDigits(activeParaInfo.para)}`
+                      : `Mushaf Page ${activePage.pageNumber} / ${totalPages} · Juz ${activeParaInfo.para}`}
+                </span>
+                <span>
+                  {isNe
+                    ? `आयत ${activePage.firstVerseKey} – ${activePage.lastVerseKey}`
+                    : `Ayah ${activePage.firstVerseKey} – ${activePage.lastVerseKey}`}
+                </span>
               </div>
             </article>
           )}

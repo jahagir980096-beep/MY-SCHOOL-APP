@@ -49,6 +49,13 @@ import {
   looksLikeHtmlBytes,
 } from '../lib/builtInEducationCatalog';
 import { getPdfLocally } from '../lib/offlineStorage';
+import { fetchOfficialCdcBookPdf } from '../lib/cdcBookFetcher';
+import {
+  getBundledCdcTextbook,
+  getBundledCdcTextbookJsonBytes,
+  type SerializedCdcEducationChapter,
+} from '../lib/cdcBundledTextbooks';
+import { CdcStickerBadge, type CdcStickerId } from './CdcStickerSvg';
 import { useSchool } from '../context/SchoolContext';
 
 if (typeof window !== 'undefined' && typeof pdfWorkerUrl === 'string' && pdfWorkerUrl.length > 0) {
@@ -67,7 +74,16 @@ interface EducationOfflineReaderProps {
 interface ParsedChapterJsonBook {
   title?: string;
   titleRtl?: string;
-  chapters?: EducationBookChapter[];
+  chapters?: SerializedCdcEducationChapter[];
+}
+
+function isJsonBufferBytes(bytes: ArrayBuffer | Uint8Array | null | undefined): boolean {
+  if (!bytes || bytes.byteLength < 2) return false;
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const head = new TextDecoder('utf-8', { fatal: false })
+    .decode(view.subarray(0, Math.min(view.byteLength, 32)))
+    .trimStart();
+  return head.startsWith('{') || head.startsWith('[');
 }
 
 type RtlBookBlock =
@@ -179,13 +195,14 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
   // PDF reader state
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
+  const [resolvedFormat, setResolvedFormat] = useState<EducationCatalogBook['format']>(book.format);
   const [totalPages, setTotalPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(initialPage && initialPage > 0 ? initialPage : 1);
   const [zoom, setZoom] = useState(1.2);
   const [renderingPage, setRenderingPage] = useState(false);
 
   // Chapter-JSON reader state
-  const [chapters, setChapters] = useState<EducationBookChapter[]>(book.chapters || []);
+  const [chapters, setChapters] = useState<SerializedCdcEducationChapter[]>(book.chapters || []);
   const [activeChapterId, setActiveChapterId] = useState<string>(
     initialChapterId || book.chapters?.[0]?.id || ''
   );
@@ -244,23 +261,26 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
         let bytes = await getOfflineBookFile(book.id);
         let usedMode: 'offline' | 'online-stream' = 'offline';
 
-        // Guard against any previously corrupted HTML blob stored in IndexedDB
-        if (bytes && (looksLikeHtmlBytes(bytes) || (book.format === 'pdf' && !isValidPdfBytes(bytes)))) {
+        // Guard against HTML blobs; allow both %PDF and bundled CDC chapter-JSON
+        if (bytes && looksLikeHtmlBytes(bytes)) {
+          bytes = null;
+        }
+        if (bytes && book.format === 'pdf' && !isValidPdfBytes(bytes) && !isJsonBufferBytes(bytes)) {
           bytes = null;
         }
 
-        // Fast local fallback for School CDC textbooks already cached in School Library
-        if (!bytes && book.format === 'pdf') {
-          const cdcItem = getCdcFallbackInfoForBookId(book.id);
-          if (cdcItem) {
-            const localCdc = await getPdfLocally(cdcItem.id, {
-              fileName: cdcItem.fileName,
-              title: cdcItem.titleNe,
-            });
-            if (localCdc && isValidPdfBytes(localCdc)) {
-              bytes = localCdc;
-              usedMode = 'offline';
-            }
+        // Fast local fallback for School CDC textbooks (check local PDF first, else 0-MB bundled Text + Stickers!)
+        const cdcItem = getCdcFallbackInfoForBookId(book.id);
+        const hasBundledCdc = Boolean(cdcItem || getBundledCdcTextbook(book.id, { fileName: book.fileName, title: book.title }));
+
+        if (!bytes && cdcItem) {
+          const localCdc = await getPdfLocally(cdcItem.id, {
+            fileName: cdcItem.fileName,
+            title: cdcItem.titleNe,
+          });
+          if (localCdc && isValidPdfBytes(localCdc)) {
+            bytes = localCdc;
+            usedMode = 'offline';
           }
         }
 
@@ -269,6 +289,15 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
           const localBundle = await loadBundledIslamicBookBytes(book.id);
           if (localBundle) {
             bytes = localBundle;
+            usedMode = 'offline';
+          }
+        }
+
+        // Fast local bundled illustrated Text + Stickers fallback for CDC school books (zero HTTP 405!)
+        if (!bytes && hasBundledCdc) {
+          const bundledJson = getBundledCdcTextbookJsonBytes(cdcItem?.id || book.id);
+          if (bundledJson) {
+            bytes = bundledJson;
             usedMode = 'offline';
           }
         }
@@ -288,43 +317,35 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
               const candidate = await resp.arrayBuffer();
               if (
                 !looksLikeHtmlBytes(candidate) &&
-                (book.format !== 'pdf' || isValidPdfBytes(candidate))
+                (book.format !== 'pdf' || isValidPdfBytes(candidate) || isJsonBufferBytes(candidate))
               ) {
                 bytes = candidate;
                 usedMode = 'online-stream';
               }
             }
           } catch {
-            // Try CDC fallback below if applicable
+            // Handled below
           }
 
-          // Fallback for School CDC PDFs on older Windows EXE servers via /api/cdc-books/download
-          if (!bytes && book.format === 'pdf') {
-            const cdcItem = getCdcFallbackInfoForBookId(book.id);
-            if (cdcItem) {
-              const cdcResp = await fetch('/api/cdc-books/download', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  bookId: cdcItem.id,
-                  pdfUrl: cdcItem.pdfUrl,
-                  fileName: cdcItem.fileName,
-                }),
+          // Fallback for School CDC PDFs via resilient CDC fetcher
+          if (!bytes && book.format === 'pdf' && cdcItem) {
+            try {
+              const fetched = await fetchOfficialCdcBookPdf({
+                bookId: cdcItem.id,
+                pdfUrl: cdcItem.pdfUrl,
+                fileName: cdcItem.fileName,
               });
-              if (cdcResp.ok && !isHtmlContentType(cdcResp.headers.get('content-type'))) {
-                const cdcBuf = await cdcResp.arrayBuffer();
-                if (isValidPdfBytes(cdcBuf)) {
-                  bytes = cdcBuf;
-                  usedMode = 'online-stream';
-                }
-              }
+              bytes = fetched.buffer;
+              usedMode = 'online-stream';
+            } catch {
+              // Error surfaced below when bytes remains null
             }
           }
 
           if (!bytes) {
             throw new Error(
               book.format === 'pdf'
-                ? 'Could not load this PDF textbook right now. Please download it from Book Library or check your internet connection.'
+                ? 'Could not load this textbook right now. Please open it from Digital Book Library.'
                 : 'Book file is currently unavailable. Please open the built-in reader or download the book offline.'
             );
           }
@@ -333,10 +354,10 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
         if (cancelled) return;
         setSourceMode(usedMode);
 
-        if (book.format === 'pdf') {
-          if (!isValidPdfBytes(bytes)) {
-            throw new Error('This file is not a valid PDF document. Please re-download the book.');
-          }
+        const isPdfPayload = book.format === 'pdf' && isValidPdfBytes(bytes);
+        setResolvedFormat(isPdfPayload ? 'pdf' : 'chapter-json');
+
+        if (isPdfPayload) {
           const params = getPdfJsDocumentParams(new Uint8Array(bytes.slice(0)));
           const loadingTask = pdfjsLib.getDocument(params);
           const doc = await loadingTask.promise;
@@ -348,7 +369,7 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
           setTotalPages(doc.numPages);
           setCurrentPage((prev) => Math.min(Math.max(1, prev), doc.numPages));
         } else {
-          // JSON-based book (chapter-json, quran-json, amma-para-json, qaida-json)
+          // JSON-based book (chapter-json, CDC bundled text+stickers, quran-json, amma-para-json, qaida-json)
           if (looksLikeHtmlBytes(bytes)) {
             throw new Error('This book could not be read from the server. Please use the offline built-in reader.');
           }
@@ -392,7 +413,7 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
 
   // Render active PDF page onto canvas
   useEffect(() => {
-    if (book.format !== 'pdf' || loading || !pdfDocRef.current || !canvasRef.current) return;
+    if (resolvedFormat !== 'pdf' || loading || !pdfDocRef.current || !canvasRef.current) return;
     let cancelled = false;
     setRenderingPage(true);
 
@@ -425,7 +446,7 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [book.format, currentPage, zoom, loading]);
+  }, [resolvedFormat, currentPage, zoom, loading]);
 
   // Persist last page / chapter progress for Islamic books
   useEffect(() => {
@@ -624,7 +645,7 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
                 {isNe ? 'अफलाइनको लागि डाउनलोड गर्नुहोस्' : 'Download Now for Offline Use'}
               </button>
             </div>
-          ) : book.format === 'pdf' ? (
+          ) : resolvedFormat === 'pdf' ? (
             <div className="flex flex-col gap-3 flex-1">
               {/* PDF Controls */}
               <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2">
@@ -917,8 +938,59 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
                           </div>
                         )}
 
+                        {/* Illustrated CDC Stickers & Picture Strip (when bundled) */}
+                        {((activeChapter.stickers && activeChapter.stickers.length > 0) || activeChapter.imageUrl) && (
+                          <div className="flex flex-wrap items-center gap-3">
+                            {(activeChapter.stickers || []).map((stk, sIdx) => (
+                              <CdcStickerBadge
+                                key={`${stk.stickerId}_${sIdx}`}
+                                stickerId={stk.stickerId as CdcStickerId}
+                                label={stk.label}
+                                sublabel={stk.sublabel}
+                                size="sm"
+                              />
+                            ))}
+                            {activeChapter.imageUrl && (
+                              <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xs dark:border-slate-700 dark:bg-slate-800">
+                                <img
+                                  src={activeChapter.imageUrl}
+                                  alt={activeChapter.imageCaption || activeChapter.title}
+                                  className="h-16 w-20 rounded-lg object-cover"
+                                />
+                                {activeChapter.imageCaption && (
+                                  <span className="max-w-[140px] pr-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                                    {activeChapter.imageCaption}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Main LTR Printed Lesson Text (for Nepali / English / School Textbooks) */}
+                        {rtlBlocks.length === 0 && activeChapter.content && (
+                          <div className="space-y-4">
+                            <div
+                              className="whitespace-pre-line font-medium text-slate-800 dark:text-slate-100 leading-relaxed"
+                              style={{ fontSize: `${Math.max(15, bookFontPx - 2)}px`, lineHeight: 1.8 }}
+                            >
+                              {activeChapter.content}
+                            </div>
+                            {activeChapter.exampleBox && (
+                              <div className="rounded-xl border border-amber-300/80 bg-amber-50/75 px-4 py-3 dark:border-amber-800/60 dark:bg-amber-950/30">
+                                <p className="text-xs font-extrabold text-amber-900 dark:text-amber-300">
+                                  {activeChapter.exampleBox.title}
+                                </p>
+                                <pre className="mt-1 whitespace-pre-wrap font-mono text-xs text-slate-800 dark:text-amber-100">
+                                  {activeChapter.exampleBox.content}
+                                </pre>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         {/* Optional Bilingual Explanations (Hidden in Pure Book Page Mode) */}
-                        {bookViewMode === 'bilingual' && (
+                        {rtlBlocks.length > 0 && bookViewMode === 'bilingual' && (
                           <div className="space-y-3 pt-3 border-t border-amber-200/80 dark:border-slate-800">
                             {activeChapter.translationNe && (
                               <div className="rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-800 px-4 py-3">

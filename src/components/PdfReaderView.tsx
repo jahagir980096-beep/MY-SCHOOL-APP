@@ -64,6 +64,8 @@ import {
 import { useUnsavedCancelGuard } from '../hooks/useUnsavedCancelGuard';
 import { BookStudyCompanionPanel } from './BookStudyCompanionPanel';
 import { CancelConfirmDialog } from './CancelConfirmDialog';
+import { CdcIllustratedBookView } from './CdcIllustratedBookView';
+import { getBundledCdcTextbook } from '../lib/cdcBundledTextbooks';
 import type { HighlightItem, StudyLanguage, TextChunk } from '../types';
 
 if (typeof window !== 'undefined' && typeof pdfWorkerUrl === 'string' && pdfWorkerUrl.length > 0) {
@@ -133,6 +135,14 @@ export const PdfReaderView: React.FC = () => {
 
   const isNe = preferredLanguage === 'ne';
   const book = useMemo(() => books.find((b) => b.id === activeBookId) ?? null, [books, activeBookId]);
+  const bundledCdcBook = useMemo(
+    () =>
+      book
+        ? getBundledCdcTextbook(book.id, { fileName: book.fileName, title: book.title })
+        : null,
+    [book?.id, book?.fileName, book?.title]
+  );
+  const [forcePdfView, setForcePdfView] = useState(false);
   const chapters = book ? chaptersByBook[book.id] || [] : [];
   const progress = book ? readingProgress.find((p) => p.bookId === book.id) : undefined;
 
@@ -280,6 +290,7 @@ export const PdfReaderView: React.FC = () => {
   useEffect(() => {
     if (!book || !user) return;
     let cancelled = false;
+    setForcePdfView(false);
     setPdfError(null);
     setLivePagePhotoUrl(null);
     pagePhotoCacheRef.current.clear();
@@ -299,6 +310,15 @@ export const PdfReaderView: React.FC = () => {
         setBookChunks(chunks);
       }
     });
+
+    // 0-MB Instant Offline Illustrated Text + Stickers mode: skip heavy PDF loading when preferredReadingMode is digital_text
+    if (bundledCdcBook && book.preferredReadingMode === 'digital_text') {
+      setPdfDoc(null);
+      setLoadingPdf(false);
+      return () => {
+        cancelled = true;
+      };
+    }
 
     // Fast path: reuse already-parsed PDFDocumentProxy from LRU cache (0ms reopen!)
     const cachedDoc = pdfDocCache.get(book.id);
@@ -351,6 +371,11 @@ export const PdfReaderView: React.FC = () => {
             }
             rememberPdfDoc(book.id, docProxy);
             setPdfDoc(docProxy);
+            setLoadingPdf(false);
+            return;
+          }
+          if (bundledCdcBook) {
+            setPdfError(null);
             setLoadingPdf(false);
             return;
           }
@@ -675,6 +700,40 @@ export const PdfReaderView: React.FC = () => {
           Go to Digital Library
         </button>
       </div>
+    );
+  }
+
+  const shouldRenderIllustratedText =
+    Boolean(bundledCdcBook) &&
+    ((book.preferredReadingMode === 'digital_text' && !forcePdfView) ||
+      (!loadingPdf && !pdfDoc));
+
+  if (shouldRenderIllustratedText && bundledCdcBook) {
+    return (
+      <>
+        <CdcIllustratedBookView
+          bookId={book.id}
+          textbook={bundledCdcBook}
+          activeBook={book}
+          initialPage={pageNum}
+          hasLocalPdf={Boolean(pdfDoc)}
+          onSwitchToPdf={pdfDoc ? () => setForcePdfView(true) : undefined}
+          onBack={requestCancel}
+          onPageChange={(nextPage) => {
+            setPageNum(nextPage);
+            setPageInput(String(nextPage));
+            void saveReadingProgress(book, { lastPage: nextPage });
+          }}
+          onAskTeacher={(chapterTitle, prompt) =>
+            openAiTeacherWithContext({
+              bookId: book.id,
+              chapterTitle,
+              initialQuestion: prompt,
+            })
+          }
+        />
+        <CancelConfirmDialog open={confirmOpen} onConfirmYes={confirmYes} onCancelNo={cancelNo} />
+      </>
     );
   }
 

@@ -545,6 +545,8 @@ export type ActiveView =
   | 'parent'
   | 'update-center'
   | 'setup-guide'
+  | 'nepali-sign-language'
+  | 'nepali-calendar'
   | 'about';
 
 export interface AmmaParaAyah {

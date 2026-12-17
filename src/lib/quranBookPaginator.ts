@@ -302,14 +302,41 @@ function countVisualNepaliChars(nepali: string): number {
   return Math.ceil(count);
 }
 
+export interface QuranPageSurahSegment {
+  surahNumber: number;
+  surah: CompleteQuranSurah;
+  showSurahHeader: boolean;
+  showBismillah: boolean;
+  items: QuranPageItem[];
+}
+
+export function groupQuranPageSegments(items: QuranPageItem[]): QuranPageSurahSegment[] {
+  const segments: QuranPageSurahSegment[] = [];
+  for (const item of items) {
+    const prev = segments[segments.length - 1];
+    if (prev && prev.surahNumber === item.surahNumber) {
+      prev.items.push(item);
+    } else {
+      segments.push({
+        surahNumber: item.surahNumber,
+        surah: item.surah,
+        showSurahHeader: item.showSurahHeader,
+        showBismillah: item.showBismillah,
+        items: [item],
+      });
+    }
+  }
+  return segments;
+}
+
 /**
- * Dynamically builds page-by-page layout for the ENTIRE 114-Surah / 6,236-Ayah Quran
- * calibrated to the exact reading viewport, Arabic font size, Nepali font size, and Zoom.
+ * Builds the canonical 604-page Medina Mushaf layout for the ENTIRE 114-Surah / 6,236-Ayah Quran.
  *
  * Strictly enforces:
- * - Every Ayah + its complete Nepali translation stays together on the SAME page.
- * - Never splits an Ayah across two pages.
- * - Runs in ~8–15ms across all 6,236 Ayahs so screen resize & font slider updates feel instant.
+ * - Authentic 1-to-1 printed Mushaf page boundaries (`ayah.p`: Page 1 to Page 604).
+ * - Page 1 is strictly Surah Al-Fatihah (1:1–1:7) ONLY; Page 2 begins Surah Al-Baqarah (2:1–2:5) with Bismillah.
+ * - A Surah or Mushaf page NEVER leaks onto the previous or next page.
+ * - Every Ayah + its complete Nepali/Urdu translation stays together on its exact Mushaf page.
  */
 export function buildDynamicQuranPages(
   dataset: CompleteQuranDataset,
@@ -323,67 +350,23 @@ export function buildDynamicQuranPages(
   const showNe = trMode === 'both' || trMode === 'ne';
   const showUr = trMode === 'both' || trMode === 'ur';
 
-  // Reading paper max width matches component (`max-w-[1080px]`) minus horizontal padding
   const paperWidth = Math.max(250, Math.min(params.stageWidth - 16, 1080));
   const cardInnerWidth = Math.max(210, paperWidth - 28);
-
-  // Clean usable page height budget so many ayahs fit cleanly without clipping
-  const usableHeight = Math.max(260, params.stageHeight - 18);
-
-  // Accurate compact chars-per-line estimates
   const arCharsPerLine = Math.max(14, Math.floor((cardInnerWidth - 52) / (effArPx * 0.56)));
   const neCharsPerLine = Math.max(20, Math.floor(cardInnerWidth / (effNePx * 0.54)));
   const urCharsPerLine = Math.max(20, Math.floor(cardInnerWidth / (effUrPx * 0.46)));
 
-  const arLineHeight = effArPx * 1.62; // Crisp Harakat + Tajweed vertical room without excess gaps
+  const arLineHeight = effArPx * 1.62;
   const neLineHeight = effNePx * 1.36;
   const urLineHeight = effUrPx * 1.68;
-  const cardBaseChrome = trMode === 'both' ? 22 : 16; // Compact ayah card padding + divider + inter-card gap
+  const cardBaseChrome = trMode === 'both' ? 22 : 16;
   const surahBannerHeight = Math.round(38 + effArPx * 0.55);
   const bismillahBannerHeight = Math.round(
     24 + effArPx * 0.82 + (showNe ? effNePx * 1.05 : 0) + (showUr ? effUrPx * 1.35 : 0)
   );
 
-  const pages: QuranDynamicPage[] = [];
-  const verseKeyToPage = new Map<string, number>();
-  const surahToStartPage = new Map<number, number>();
-  const juzToStartPage = new Map<number, number>();
-
-  let currentItems: QuranPageItem[] = [];
-  let currentUsedHeight = 0;
-
-  const flushPage = () => {
-    if (currentItems.length === 0) return;
-    const pageNumber = pages.length + 1;
-    const first = currentItems[0];
-    const last = currentItems[currentItems.length - 1];
-    const isLongSingleAyah =
-      currentItems.length === 1 && currentItems[0].estimatedHeightPx > usableHeight;
-
-    for (const item of currentItems) {
-      verseKeyToPage.set(item.ayah.k, pageNumber);
-      if (!surahToStartPage.has(item.surahNumber)) {
-        surahToStartPage.set(item.surahNumber, pageNumber);
-      }
-      if (!juzToStartPage.has(item.ayah.j)) {
-        juzToStartPage.set(item.ayah.j, pageNumber);
-      }
-    }
-
-    pages.push({
-      pageNumber,
-      items: currentItems,
-      firstSurahNumber: first.surahNumber,
-      lastSurahNumber: last.surahNumber,
-      firstVerseKey: first.ayah.k,
-      lastVerseKey: last.ayah.k,
-      juzNumber: first.ayah.j,
-      isLongSingleAyah,
-    });
-
-    currentItems = [];
-    currentUsedHeight = 0;
-  };
+  // Group strictly by canonical Medina Mushaf page number `ayah.p` (1..604)
+  const itemsByMushafPage = new Map<number, QuranPageItem[]>();
 
   for (let sIdx = 0; sIdx < dataset.surahs.length; sIdx++) {
     const surah = dataset.surahs[sIdx];
@@ -391,10 +374,14 @@ export function buildDynamicQuranPages(
 
     for (let aIdx = 0; aIdx < ayahs.length; aIdx++) {
       const ayah = ayahs[aIdx];
+      const mushafPage =
+        typeof ayah.p === 'number' && Number.isFinite(ayah.p) && ayah.p >= 1
+          ? Math.round(ayah.p)
+          : 1;
       const showSurahHeader = aIdx === 0;
       const showBismillah = showSurahHeader && surah.bismillahPre;
 
-      const arVisual = countVisualArabicChars(ayah.a) + 5; // +5 for ornamental Ayah badge ﴿١﴾
+      const arVisual = countVisualArabicChars(ayah.a) + 5;
       const neVisual = showNe ? countVisualNepaliChars(ayah.t) + 4 : 0;
       const urVisual = showUr && ayah.u ? countVisualArabicChars(ayah.u) + 4 : 0;
 
@@ -413,17 +400,12 @@ export function buildDynamicQuranPages(
           cardBaseChrome
       );
 
-      // Start new Surah on a fresh page if current page is already >55% full for clean book feel
-      if (showSurahHeader && currentItems.length > 0 && currentUsedHeight > usableHeight * 0.55) {
-        flushPage();
+      let list = itemsByMushafPage.get(mushafPage);
+      if (!list) {
+        list = [];
+        itemsByMushafPage.set(mushafPage, list);
       }
-
-      // Atomic rule: if whole [Header + Arabic Ayah + Nepali Translation] does not fit, move ALL to next page
-      if (currentItems.length > 0 && currentUsedHeight + estimatedHeightPx > usableHeight) {
-        flushPage();
-      }
-
-      currentItems.push({
+      list.push({
         surahNumber: surah.number,
         surah,
         ayah,
@@ -431,16 +413,44 @@ export function buildDynamicQuranPages(
         showBismillah,
         estimatedHeightPx,
       });
-      currentUsedHeight += estimatedHeightPx;
-
-      // If this single huge ayah already fills/exceeds the screen, give it its own clean dedicated page
-      if (currentUsedHeight >= usableHeight * 0.94) {
-        flushPage();
-      }
     }
   }
 
-  flushPage();
+  const sortedMushafPages = Array.from(itemsByMushafPage.keys()).sort((a, b) => a - b);
+  const pages: QuranDynamicPage[] = [];
+  const verseKeyToPage = new Map<string, number>();
+  const surahToStartPage = new Map<number, number>();
+  const juzToStartPage = new Map<number, number>();
+
+  for (let i = 0; i < sortedMushafPages.length; i++) {
+    const items = itemsByMushafPage.get(sortedMushafPages[i]) || [];
+    if (items.length === 0) continue;
+
+    const pageNumber = i + 1;
+    const first = items[0];
+    const last = items[items.length - 1];
+
+    for (const item of items) {
+      verseKeyToPage.set(item.ayah.k, pageNumber);
+      if (!surahToStartPage.has(item.surahNumber)) {
+        surahToStartPage.set(item.surahNumber, pageNumber);
+      }
+      if (!juzToStartPage.has(item.ayah.j)) {
+        juzToStartPage.set(item.ayah.j, pageNumber);
+      }
+    }
+
+    pages.push({
+      pageNumber,
+      items,
+      firstSurahNumber: first.surahNumber,
+      lastSurahNumber: last.surahNumber,
+      firstVerseKey: first.ayah.k,
+      lastVerseKey: last.ayah.k,
+      juzNumber: first.ayah.j,
+      isLongSingleAyah: items.length === 1,
+    });
+  }
 
   return {
     pages,

@@ -2,6 +2,7 @@ import {
   NEPAL_CDC_CLASS_1_TO_10_CATALOG,
   type NepalCdcCatalogBook,
 } from './nepalCdcCatalog';
+import { fetchOfficialCdcBookPdf } from './cdcBookFetcher';
 
 const DB_NAME = 'my_smart_school_ai_offline';
 const DB_VERSION = 1;
@@ -36,11 +37,20 @@ function isValidPdfBuffer(buf: ArrayBuffer | null | undefined): buf is ArrayBuff
   return header[0] === 0x25 && header[1] === 0x50 && header[2] === 0x44 && header[3] === 0x46; // %PDF
 }
 
+function isCloudHostedDomain(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = (window.location.hostname || '').toLowerCase();
+  return /\.(workers\.dev|pages\.dev|web\.app|firebaseapp\.com|github\.io|netlify\.app|vercel\.app)$/i.test(
+    host
+  );
+}
+
 function canUseLocalServerHttp(): boolean {
   return (
     typeof window !== 'undefined' &&
     typeof fetch === 'function' &&
-    (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+    (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+    !isCloudHostedDomain()
   );
 }
 
@@ -522,42 +532,38 @@ async function recoverPdfFromLocalDisk(
   bookId: string,
   fallbackMeta?: PdfRecoveryMeta
 ): Promise<ArrayBuffer | null> {
-  if (!canUseLocalServerHttp()) return null;
-
   const matched = matchCatalogBook(bookId, fallbackMeta);
 
-  // Step 1: Try persistent local disk store (/api/local-pdfs/:bookId and canonical CDC ID)
-  const keysToTry = matched && matched.id !== bookId ? [bookId, matched.id] : [bookId];
-  for (const key of keysToTry) {
-    const buf = await fetchValidLocalDiskPdf(key);
-    if (buf) {
-      if (await hasIndexedDbQuotaFor(buf.byteLength)) {
-        await putPdfInIndexedDb(bookId, buf).catch(() => {});
-        if (matched && matched.id !== bookId) {
-          await putPdfInIndexedDb(matched.id, buf).catch(() => {});
+  // Step 1: Try persistent local disk store (/api/local-pdfs/:bookId) ONLY on local desktop/LAN servers
+  if (canUseLocalServerHttp()) {
+    const keysToTry = matched && matched.id !== bookId ? [bookId, matched.id] : [bookId];
+    for (const key of keysToTry) {
+      const buf = await fetchValidLocalDiskPdf(key);
+      if (buf) {
+        if (await hasIndexedDbQuotaFor(buf.byteLength)) {
+          await putPdfInIndexedDb(bookId, buf).catch(() => {});
+          if (matched && matched.id !== bookId) {
+            await putPdfInIndexedDb(matched.id, buf).catch(() => {});
+          }
         }
+        return buf;
       }
-      return buf;
     }
   }
 
-  // Step 2: Zero-internet recovery from existing PersistentData/cdc-pdf-cache
-  // Works even on existing v1.0.x Windows EXE installations after an Offline ZIP update!
+  // Step 2: Zero-internet / cloud recovery from CDC cache or Worker stream
   if (!matched) return null;
+  if (typeof window === 'undefined' || (window.location.protocol !== 'http:' && window.location.protocol !== 'https:')) {
+    return null;
+  }
 
   try {
-    const resp = await fetch('/api/cdc-books/download', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        bookId: matched.id,
-        pdfUrl: matched.pdfUrl,
-        fileName: matched.fileName,
-      }),
+    const fetched = await fetchOfficialCdcBookPdf({
+      bookId: matched.id,
+      pdfUrl: matched.pdfUrl,
+      fileName: matched.fileName,
     });
-    if (!resp.ok) return null;
-    const buf = await resp.arrayBuffer();
-    if (!isValidPdfBuffer(buf)) return null;
+    const buf = fetched.buffer;
     if (await hasIndexedDbQuotaFor(buf.byteLength)) {
       await putPdfInIndexedDb(bookId, buf).catch(() => {});
       if (matched.id !== bookId) {

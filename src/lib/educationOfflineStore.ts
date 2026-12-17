@@ -5,6 +5,7 @@
 // offline catalog snapshots, and completely independent Islamic Education learning state.
 
 import { savePdfLocally } from './offlineStorage';
+import { isValidPdfBytes } from './builtInEducationCatalog';
 import type {
   DownloadedBookRecord,
   EducationCatalogBook,
@@ -164,7 +165,12 @@ export async function saveVerifiedBookOffline(
 
   // Mirror verified School PDFs into existing School Education offline store so
   // the existing School Education PDF reader can also open them seamlessly offline.
-  if (book.module === 'school' && book.format === 'pdf' && bytes.byteLength >= 1024) {
+  if (
+    book.module === 'school' &&
+    book.format === 'pdf' &&
+    bytes.byteLength >= 1024 &&
+    isValidPdfBytes(bytes)
+  ) {
     try {
       await savePdfLocally(book.id, bytes.slice(0));
     } catch {

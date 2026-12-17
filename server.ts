@@ -24,6 +24,10 @@ import {
 import { ParentAuthEngine } from './src/server/authEngine.ts';
 import { SilentBackupEngine, type SilentBackupTrigger } from './src/server/silentBackupEngine.ts';
 import { registerEducationHubRoutes } from './src/server/educationHubEngine.ts';
+import {
+  fetchHamroPatroCalendarFromUpstream,
+  type HamroPatroCalendarPayload,
+} from './src/lib/hamroPatroParser.ts';
 
 const SERVER_FILENAME =
   typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url.startsWith('file:')
@@ -2194,12 +2198,27 @@ Requirements:
     }
   });
 
-  app.post('/api/cdc-books/download', async (req: Request, res: Response) => {
+  const handleCdcDownload = async (req: Request, res: Response) => {
     try {
-      const body = req.body as { bookId?: unknown; pdfUrl?: unknown; fileName?: unknown };
-      const pdfUrl = typeof body.pdfUrl === 'string' ? body.pdfUrl.trim() : '';
-      const rawBookId = typeof body.bookId === 'string' ? body.bookId.trim() : '';
-      const rawFileName = typeof body.fileName === 'string' ? body.fileName.trim() : 'textbook.pdf';
+      const body = (req.body || {}) as { bookId?: unknown; pdfUrl?: unknown; fileName?: unknown };
+      const pdfUrl =
+        typeof body.pdfUrl === 'string' && body.pdfUrl.trim()
+          ? body.pdfUrl.trim()
+          : typeof req.query.pdfUrl === 'string'
+            ? req.query.pdfUrl.trim()
+            : '';
+      const rawBookId =
+        typeof body.bookId === 'string' && body.bookId.trim()
+          ? body.bookId.trim()
+          : typeof req.query.bookId === 'string'
+            ? req.query.bookId.trim()
+            : '';
+      const rawFileName =
+        typeof body.fileName === 'string' && body.fileName.trim()
+          ? body.fileName.trim()
+          : typeof req.query.fileName === 'string' && req.query.fileName.trim()
+            ? req.query.fileName.trim()
+            : 'textbook.pdf';
 
       if (!pdfUrl || !isAllowedOfficialCdcPdfUrl(pdfUrl)) {
         res.status(400).json({ error: 'Only official Nepal CDC / E-Pustakalaya PDF URLs are allowed.' });
@@ -2305,7 +2324,10 @@ Requirements:
     } catch (err) {
       res.status(502).json({ error: safeErrorMessage(err) });
     }
-  });
+  };
+
+  app.get('/api/cdc-books/download', handleCdcDownload);
+  app.post('/api/cdc-books/download', handleCdcDownload);
 
   // Persistent local disk storage for all textbook PDFs (survives port changes, cache clears, and app updates)
   const localPdfsDir = path.join(updatePaths.persistentDataDir, 'pdfs');
@@ -2797,6 +2819,39 @@ Requirements:
     cdcPdfCacheDir,
     requireParentAuth,
     expressRawPdf: educationHubRawParser,
+  });
+
+  // Live Hamro Patro Nepali Calendar & Holiday Auto-Sync (30-min cache)
+  const hamroPatroMemoryCache = new Map<string, { payload: HamroPatroCalendarPayload; expiresAt: number }>();
+  app.get('/api/nepali-calendar', async (req: Request, res: Response) => {
+    try {
+      const yearRaw = Number(req.query.year);
+      const monthRaw = Number(req.query.month);
+      const yearBs = Number.isInteger(yearRaw) && yearRaw >= 2070 && yearRaw <= 2095 ? yearRaw : undefined;
+      const monthBs = Number.isInteger(monthRaw) && monthRaw >= 1 && monthRaw <= 12 ? monthRaw : undefined;
+      const force = String(req.query.refresh || '') === '1';
+      const cacheKey = yearBs && monthBs ? `${yearBs}-${monthBs}` : 'current';
+
+      const cached = hamroPatroMemoryCache.get(cacheKey);
+      if (!force && cached && cached.expiresAt > Date.now()) {
+        res.setHeader('Cache-Control', 'public, max-age=900');
+        res.json(cached.payload);
+        return;
+      }
+
+      const payload = await withTimeout(
+        fetchHamroPatroCalendarFromUpstream(yearBs, monthBs),
+        12000,
+        'Hamro Patro calendar sync'
+      );
+      hamroPatroMemoryCache.set(cacheKey, { payload, expiresAt: Date.now() + 30 * 60 * 1000 });
+      res.setHeader('Cache-Control', 'public, max-age=900');
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({
+        error: safeErrorMessage(err),
+      });
+    }
   });
 
   // Ensure /api/* errors (e.g. 413 Payload Too Large, malformed JSON) ALWAYS return JSON instead of HTML <!DOCTYPE>
