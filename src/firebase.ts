@@ -819,3 +819,303 @@ export async function deleteCloudChild(childId: string): Promise<void> {
   }
 }
 
+// =============================================================================
+// SUPER ADMIN & SECURITY SYSTEM — CLOUD FIRESTORE HELPERS
+// =============================================================================
+
+export async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  const fbUser = auth.currentUser;
+  if (!fbUser) return null;
+  try {
+    return await fbUser.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
+export interface CloudUserDirectoryEntry {
+  uid: string;
+  email: string;
+  displayName: string;
+  studentName: string;
+  activeGrade: number;
+  accountType: 'student' | 'parent';
+  stars: number;
+  streakDays: number;
+  childrenCount: number;
+  children: Array<{
+    id: string;
+    name: string;
+    loginId: string;
+    gradeNumber: number;
+    academicYear: string;
+  }>;
+}
+
+/**
+ * Fetches real Parent & Student accounts from Firestore for Super Admin / permitted Admin dashboards.
+ * Strictly guarded by Firestore Security Rules (`hasAdminPermission('manageUsers')`).
+ */
+export async function fetchAllCloudUsersForAdmin(): Promise<{
+  users: CloudUserDirectoryEntry[];
+  totalParents: number;
+  totalStudents: number;
+}> {
+  const fbUser = auth.currentUser;
+  if (!canUseCloudSync(fbUser)) return { users: [], totalParents: 0, totalStudents: 0 };
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { users: [], totalParents: 0, totalStudents: 0 };
+  }
+
+  try {
+    const usersSnap = await getDocs(query(collection(db, 'users'), limit(150)));
+    const entries: CloudUserDirectoryEntry[] = [];
+    let totalParents = 0;
+    let totalStudents = 0;
+
+    for (const userDoc of usersSnap.docs) {
+      const data = userDoc.data() as Partial<CloudUserProfile>;
+      const uid = userDoc.id;
+      const children: CloudUserDirectoryEntry['children'] = [];
+
+      try {
+        const childSnap = await getDocs(query(collection(db, 'users', uid, 'children'), limit(25)));
+        childSnap.forEach((cDoc) => {
+          const cData = cDoc.data() as Partial<CloudChildProfile>;
+          children.push({
+            id: cDoc.id,
+            name: String(cData.name || 'Student'),
+            loginId: String(cData.loginId || cDoc.id),
+            gradeNumber: typeof cData.gradeNumber === 'number' ? cData.gradeNumber : 1,
+            academicYear: String(cData.academicYear || ''),
+          });
+        });
+      } catch {
+        // continue if subcollection empty or unavailable
+      }
+
+      const accountType: 'student' | 'parent' = data.accountType === 'parent' ? 'parent' : 'student';
+      if (accountType === 'parent' || children.length > 0) {
+        totalParents += 1;
+      }
+      totalStudents += children.length > 0 ? children.length : 1;
+
+      entries.push({
+        uid,
+        email: String(data.email || ''),
+        displayName: String(data.displayName || 'User'),
+        studentName: String(data.studentName || ''),
+        activeGrade: typeof data.activeGrade === 'number' ? data.activeGrade : 1,
+        accountType,
+        stars: typeof data.stars === 'number' ? data.stars : 0,
+        streakDays: typeof data.streakDays === 'number' ? data.streakDays : 0,
+        childrenCount: children.length,
+        children,
+      });
+    }
+
+    return { users: entries, totalParents, totalStudents };
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) {
+      return { users: [], totalParents: 0, totalStudents: 0 };
+    }
+    handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+}
+
+export async function syncAdminRecordToFirestore(admin: {
+  id: string;
+  uid?: string;
+  email: string;
+  name: string;
+  status: 'pending' | 'active' | 'suspended' | 'blocked';
+  permissions: {
+    manageUsers: boolean;
+    manageBooks: boolean;
+    manageClasses: boolean;
+    manageIslamic: boolean;
+    manageComputer: boolean;
+    manageDigitalTeacher: boolean;
+    viewAuditLogs: boolean;
+    manageSecurity: boolean;
+    manageSettings: boolean;
+  };
+  createdBy: string;
+  loginCount: number;
+}): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!canUseCloudSync(fbUser)) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const docId = sanitizeDocId(admin.uid || admin.id, 'adm');
+  const path = `admins/${docId}`;
+  const ref = doc(db, 'admins', docId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      const base = {
+        ...(admin.uid ? { uid: clampString(admin.uid, 128) } : {}),
+        name: clampString(admin.name, 120, 'Admin'),
+        status: admin.status,
+        permissions: {
+          manageUsers: Boolean(admin.permissions.manageUsers),
+          manageBooks: Boolean(admin.permissions.manageBooks),
+          manageClasses: Boolean(admin.permissions.manageClasses),
+          manageIslamic: Boolean(admin.permissions.manageIslamic),
+          manageComputer: Boolean(admin.permissions.manageComputer),
+          manageDigitalTeacher: Boolean(admin.permissions.manageDigitalTeacher),
+          viewAuditLogs: Boolean(admin.permissions.viewAuditLogs),
+          manageSecurity: Boolean(admin.permissions.manageSecurity),
+          manageSettings: Boolean(admin.permissions.manageSettings),
+        },
+        loginCount: clampInt(admin.loginCount || 0, 0, 1000000),
+        updatedAt: serverTimestamp(),
+      };
+      if (snap.exists()) {
+        tx.update(ref, base);
+      } else {
+        tx.set(ref, {
+          ...base,
+          email: clampString(admin.email.toLowerCase(), 254),
+          role: 'admin',
+          createdBy: clampString(admin.createdBy, 254, fbUser.email || 'owner'),
+          createdAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return;
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudAdminRecord(adminIdOrUid: string): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!canUseCloudSync(fbUser)) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const docId = sanitizeDocId(adminIdOrUid, 'adm');
+  const path = `admins/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'admins', docId));
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return;
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function appendCloudSecurityAuditLog(entry: {
+  actorRole: 'super_admin' | 'admin' | 'parent' | 'student' | 'anonymous';
+  eventType: string;
+  action: string;
+  outcome: 'success' | 'blocked' | 'failed';
+  targetEmail?: string;
+  details: string;
+}): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!canUseCloudSync(fbUser)) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const email = resolveFirebaseUserEmail(fbUser);
+  if (!email) return;
+
+  const logId = sanitizeDocId(`log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, 'log');
+  const path = `securityAuditLogs/${logId}`;
+  try {
+    await setDoc(doc(db, 'securityAuditLogs', logId), {
+      actorUid: fbUser.uid,
+      actorEmail: clampString(email.toLowerCase(), 254),
+      actorRole: entry.actorRole,
+      eventType: clampString(entry.eventType, 80, 'security_event'),
+      action: clampString(entry.action, 180, 'Security action'),
+      outcome: entry.outcome,
+      ...(entry.targetEmail ? { targetEmail: clampString(entry.targetEmail.toLowerCase(), 254) } : {}),
+      details: clampString(entry.details, 400, 'Recorded event'),
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // non-fatal cloud mirror
+  }
+}
+
+export async function syncBlockedAccountToFirestore(record: {
+  id: string;
+  uid?: string;
+  email: string;
+  reason: string;
+  blockedBy: string;
+  active: boolean;
+}): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!canUseCloudSync(fbUser)) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const docId = sanitizeDocId(record.uid || record.id, 'blk');
+  const path = `blockedAccounts/${docId}`;
+  const ref = doc(db, 'blockedAccounts', docId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists()) {
+        tx.update(ref, {
+          ...(record.uid ? { uid: clampString(record.uid, 128) } : {}),
+          reason: clampString(record.reason, 240, 'Blocked by administrator'),
+          blockedBy: clampString(record.blockedBy, 254),
+          active: Boolean(record.active),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(ref, {
+          email: clampString(record.email.toLowerCase(), 254),
+          ...(record.uid ? { uid: clampString(record.uid, 128) } : {}),
+          reason: clampString(record.reason, 240, 'Blocked by administrator'),
+          blockedBy: clampString(record.blockedBy, 254),
+          active: Boolean(record.active),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return;
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveCloudPlatformSettings(settings: {
+  allowStudentRegistration: boolean;
+  allowParentRegistration: boolean;
+  requireEmailVerification: boolean;
+  maxFailedLoginAttempts: number;
+  lockoutDurationMinutes: number;
+  minPasswordLength: number;
+  requireStrongPasswordSymbol: boolean;
+  maintenanceMode: boolean;
+  updatedBy: string;
+}): Promise<void> {
+  const fbUser = auth.currentUser;
+  if (!canUseCloudSync(fbUser)) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const path = 'platformSettings/global';
+  try {
+    await setDoc(doc(db, 'platformSettings', 'global'), {
+      allowStudentRegistration: Boolean(settings.allowStudentRegistration),
+      allowParentRegistration: Boolean(settings.allowParentRegistration),
+      requireEmailVerification: Boolean(settings.requireEmailVerification),
+      maxFailedLoginAttempts: clampInt(settings.maxFailedLoginAttempts, 3, 10),
+      lockoutDurationMinutes: clampInt(settings.lockoutDurationMinutes, 5, 120),
+      minPasswordLength: clampInt(settings.minPasswordLength, 8, 20),
+      requireStrongPasswordSymbol: Boolean(settings.requireStrongPasswordSymbol),
+      maintenanceMode: Boolean(settings.maintenanceMode),
+      updatedBy: clampString(settings.updatedBy, 254, fbUser.email || 'owner'),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) return;
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+

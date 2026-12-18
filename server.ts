@@ -22,6 +22,13 @@ import {
   writeEngineState,
 } from './src/server/updateEngine.ts';
 import { ParentAuthEngine } from './src/server/authEngine.ts';
+import {
+  SuperAdminSecurityEngine,
+  sanitizePublicError,
+  verifyFirebaseIdToken,
+  type VerifiedFirebaseTokenClaims,
+} from './src/server/superAdminEngine.ts';
+import type { AdminPermissions, PlatformRole } from './src/types/superAdmin.ts';
 import { SilentBackupEngine, type SilentBackupTrigger } from './src/server/silentBackupEngine.ts';
 import { registerEducationHubRoutes } from './src/server/educationHubEngine.ts';
 import {
@@ -152,7 +159,7 @@ function safeErrorMessage(err: unknown): string {
     if (msg.toLowerCase().includes('timed out')) {
       return 'Connection timed out. Please check your internet or continue in Offline Mode.';
     }
-    return msg.slice(0, 240);
+    return sanitizePublicError(err, 'Study request failed.');
   }
   return 'Study request failed.';
 }
@@ -679,9 +686,10 @@ export async function startServer(options?: { port?: number; host?: string }) {
     }
   });
 
-  // 6b. PARENT AUTH ENGINE, SILENT BACKUP ENGINE & UPDATE PATHS (Initialized before protected routes)
+  // 6b. PARENT AUTH ENGINE, SUPER ADMIN SECURITY ENGINE, SILENT BACKUP ENGINE & UPDATE PATHS
   const updatePaths = createUpdateEnginePaths();
   const authEngine = new ParentAuthEngine(updatePaths.persistentDataDir);
+  const superAdminEngine = new SuperAdminSecurityEngine(updatePaths.persistentDataDir);
   const silentBackupEngine = new SilentBackupEngine(updatePaths.persistentDataDir);
   const updateJsonParser = express.json({ limit: '150mb' });
   const silentBackupTextParser = express.text({ type: 'text/plain', limit: '150mb' });
@@ -1235,13 +1243,580 @@ export async function startServer(options?: { port?: number; host?: string }) {
     });
   });
 
-  // Development / Testing Mode ONLY: restores Parent session without repeated password prompts on reload.
-  // Strictly returns 403 Forbidden in Production builds (NODE_ENV=production or MY_SMART_SCHOOL_PROD=1).
-  app.post('/api/auth/dev-session', (_req: Request, res: Response) => {
-    if (!IS_DEV_TESTING_MODE) {
+  const getClientIp = (req: Request): string =>
+    ((req.ip || req.socket?.remoteAddress || 'unknown').replace(/^::ffff:/, '')).slice(0, 64);
+
+  const extractBearerToken = (req: Request): string => {
+    const authHeader = req.headers.authorization || '';
+    if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return '';
+    return authHeader.slice(7).trim();
+  };
+
+  interface VerifiedPortalContext {
+    claims: VerifiedFirebaseTokenClaims;
+    role: PlatformRole;
+    isSuperAdmin: boolean;
+    isAdmin: boolean;
+    permissions: AdminPermissions | null;
+    ip: string;
+  }
+
+  /**
+   * Server-side cryptographic verification middleware for Super Admin & Normal Admin APIs.
+   * NEVER trusts client-supplied roles or frontend email checks.
+   */
+  const requireVerifiedFirebaseAdmin = async (
+    req: Request,
+    res: Response,
+    options?: { superAdminOnly?: boolean; requiredPermission?: keyof AdminPermissions }
+  ): Promise<VerifiedPortalContext | null> => {
+    const ip = getClientIp(req);
+    const rateCheck = superAdminEngine.checkRateLimitAndLockout(`api_admin:${ip}`, 90);
+    if (!rateCheck.allowed) {
+      res.status(429).json({
+        ok: false,
+        error: rateCheck.reason || 'Too many requests. Please wait briefly.',
+        retryAfterSeconds: rateCheck.retryAfterSeconds,
+      });
+      return null;
+    }
+
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({
+        ok: false,
+        error: 'Authentication required. Please sign in with your verified Google account.',
+      });
+      return null;
+    }
+
+    const verified = await verifyFirebaseIdToken(token);
+    if (!verified.ok) {
+      superAdminEngine.appendAuditLog({
+        eventType: 'unauthorized_access_attempt',
+        actorEmail: 'unverified_token',
+        actorRole: 'anonymous',
+        action: `Rejected invalid Firebase token on ${req.method} ${req.path}`,
+        outcome: 'blocked',
+        details: verified.error,
+        ip,
+      });
+      res.status(401).json({ ok: false, error: verified.error });
+      return null;
+    }
+
+    const { claims } = verified;
+    if (!claims.emailVerified) {
       res.status(403).json({
         ok: false,
-        error: 'Testing session auto-restore is disabled in production builds.',
+        error: 'Verified Google email address is strictly required.',
+      });
+      return null;
+    }
+
+    const identity = superAdminEngine.resolveVerifiedIdentity(claims);
+    if (identity.blocked) {
+      res.status(403).json({
+        ok: false,
+        error: 'This account is suspended or blocked by the App Owner.',
+      });
+      return null;
+    }
+
+    if (options?.superAdminOnly && !identity.isSuperAdmin) {
+      superAdminEngine.appendAuditLog({
+        eventType: 'privilege_escalation_blocked',
+        actorUid: claims.uid,
+        actorEmail: claims.email,
+        actorName: claims.name,
+        actorRole: identity.role,
+        action: `Blocked non-owner access to ${req.method} ${req.path}`,
+        outcome: 'blocked',
+        details: 'Endpoint requires verified Super Admin (App Owner) authorization.',
+        ip,
+      });
+      res.status(403).json({
+        ok: false,
+        error: 'Access Denied: Only the Super Admin (App Owner) is authorized for this action.',
+      });
+      return null;
+    }
+
+    if (!identity.isAdmin && !identity.isSuperAdmin) {
+      superAdminEngine.appendAuditLog({
+        eventType: 'unauthorized_access_attempt',
+        actorUid: claims.uid,
+        actorEmail: claims.email,
+        actorName: claims.name,
+        actorRole: identity.role,
+        action: `Blocked non-admin access to ${req.method} ${req.path}`,
+        outcome: 'blocked',
+        details: 'Authenticated user is not an active Admin or Super Admin.',
+        ip,
+      });
+      res.status(403).json({
+        ok: false,
+        error: 'Access Denied: Administrative permission required.',
+      });
+      return null;
+    }
+
+    if (
+      options?.requiredPermission &&
+      !identity.isSuperAdmin &&
+      (!identity.permissions || !identity.permissions[options.requiredPermission])
+    ) {
+      superAdminEngine.appendAuditLog({
+        eventType: 'unauthorized_access_attempt',
+        actorUid: claims.uid,
+        actorEmail: claims.email,
+        actorName: claims.name,
+        actorRole: identity.role,
+        action: `Blocked missing permission (${options.requiredPermission}) on ${req.method} ${req.path}`,
+        outcome: 'blocked',
+        details: `Admin lacks required permission: ${options.requiredPermission}.`,
+        ip,
+      });
+      res.status(403).json({
+        ok: false,
+        error: 'Access Denied: You do not have permission for this module.',
+      });
+      return null;
+    }
+
+    return {
+      claims,
+      role: identity.role,
+      isSuperAdmin: identity.isSuperAdmin,
+      isAdmin: identity.isAdmin,
+      permissions: identity.permissions,
+      ip,
+    };
+  };
+
+  // --- Super Admin & Normal Admin Server-Verified API ---
+  app.post('/api/super-admin/verify-session', async (req: Request, res: Response) => {
+    try {
+      const ip = getClientIp(req);
+      const rateCheck = superAdminEngine.checkRateLimitAndLockout(`portal_login:${ip}`, 20);
+      if (!rateCheck.allowed) {
+        res.status(429).json({
+          ok: false,
+          error: rateCheck.reason || 'Too many login attempts. Please wait before trying again.',
+          retryAfterSeconds: rateCheck.retryAfterSeconds,
+        });
+        return;
+      }
+
+      const token = extractBearerToken(req);
+      if (!token) {
+        res.status(401).json({
+          ok: false,
+          error: 'Google authentication token is required.',
+        });
+        return;
+      }
+
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified.ok) {
+        superAdminEngine.recordFailedAttempt(`portal_login:${ip}`, 'invalid_token', ip, verified.error);
+        res.status(401).json({ ok: false, error: verified.error });
+        return;
+      }
+
+      const body = (req.body || {}) as { portal?: unknown };
+      const portal: 'super_admin' | 'admin' = body.portal === 'admin' ? 'admin' : 'super_admin';
+      const userAgent = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined;
+      const result = superAdminEngine.verifyPortalLogin(verified.claims, portal, ip, userAgent);
+
+      res.status(result.status).json({
+        ok: result.ok,
+        role: result.role,
+        isSuperAdmin: result.isSuperAdmin,
+        isAdmin: result.isAdmin,
+        uid: verified.claims.uid,
+        email: verified.claims.email,
+        name: verified.claims.name,
+        emailVerified: verified.claims.emailVerified,
+        permissions: result.permissions,
+        superAdminCount: superAdminEngine.getSuperAdminCount(),
+        verifiedAt: Date.now(),
+        error: result.error,
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizePublicError(err, 'Unable to verify portal session.') });
+    }
+  });
+
+  app.post('/api/super-admin/heartbeat', async (req: Request, res: Response) => {
+    try {
+      const ip = getClientIp(req);
+      const rateCheck = superAdminEngine.checkRateLimitAndLockout(`heartbeat:${ip}`, 60);
+      if (!rateCheck.allowed) {
+        res.status(429).json({ ok: false, error: 'Too many requests.' });
+        return;
+      }
+
+      const token = extractBearerToken(req);
+      if (!token) {
+        res.status(401).json({ ok: false, error: 'Authentication required.' });
+        return;
+      }
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified.ok) {
+        res.status(401).json({ ok: false, error: verified.error });
+        return;
+      }
+
+      const identity = superAdminEngine.resolveVerifiedIdentity(verified.claims);
+      if (identity.blocked) {
+        res.status(403).json({ ok: false, blocked: true, error: 'Account is blocked by the App Owner.' });
+        return;
+      }
+
+      const body = (req.body || {}) as { activeView?: unknown; clientRole?: unknown };
+      const resolvedRole: PlatformRole =
+        identity.isSuperAdmin
+          ? 'super_admin'
+          : identity.isAdmin
+            ? 'admin'
+            : body.clientRole === 'student'
+              ? 'student'
+              : 'parent';
+
+      superAdminEngine.touchOnlineSession({
+        uid: verified.claims.uid,
+        email: verified.claims.email,
+        name: verified.claims.name,
+        role: resolvedRole,
+        activeView: typeof body.activeView === 'string' ? body.activeView.slice(0, 60) : undefined,
+      });
+
+      res.json({
+        ok: true,
+        role: resolvedRole,
+        isSuperAdmin: identity.isSuperAdmin,
+        isAdmin: identity.isAdmin,
+        permissions: identity.permissions,
+        settings: superAdminEngine.getSettings(),
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizePublicError(err, 'Heartbeat failed.') });
+    }
+  });
+
+  app.get('/api/super-admin/overview', async (req: Request, res: Response) => {
+    try {
+      const ctx = await requireVerifiedFirebaseAdmin(req, res);
+      if (!ctx) return;
+      const overview = superAdminEngine.getOverview();
+      // Normal admins without viewAuditLogs cannot see full audit log list
+      if (!ctx.isSuperAdmin && !ctx.permissions?.viewAuditLogs) {
+        overview.auditLogs = [];
+      }
+      res.json({ ok: true, overview });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizePublicError(err, 'Unable to load dashboard overview.') });
+    }
+  });
+
+  app.get('/api/super-admin/admins', async (req: Request, res: Response) => {
+    try {
+      const ctx = await requireVerifiedFirebaseAdmin(req, res, { superAdminOnly: true });
+      if (!ctx) return;
+      res.json({
+        ok: true,
+        ownerEmail: superAdminEngine.getOwnerEmail(),
+        superAdminCount: superAdminEngine.getSuperAdminCount(),
+        admins: superAdminEngine.getAdmins(),
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizePublicError(err, 'Unable to list admins.') });
+    }
+  });
+
+  app.post('/api/super-admin/admins', async (req: Request, res: Response) => {
+    try {
+      const ctx = await requireVerifiedFirebaseAdmin(req, res, { superAdminOnly: true });
+      if (!ctx) return;
+      const body = (req.body || {}) as {
+        email?: unknown;
+        name?: unknown;
+        status?: unknown;
+        permissions?: unknown;
+        notes?: unknown;
+      };
+      const result = superAdminEngine.createOrApproveAdmin(
+        ctx.claims,
+        {
+          email: typeof body.email === 'string' ? body.email : '',
+          name: typeof body.name === 'string' ? body.name : '',
+          status:
+            body.status === 'pending' ||
+            body.status === 'active' ||
+            body.status === 'suspended' ||
+            body.status === 'blocked'
+              ? body.status
+              : 'active',
+          permissions:
+            body.permissions && typeof body.permissions === 'object'
+              ? (body.permissions as Partial<AdminPermissions>)
+              : undefined,
+          notes: typeof body.notes === 'string' ? body.notes : undefined,
+        },
+        ctx.ip
+      );
+      if (!result.ok) {
+        res.status(result.status).json({ ok: false, error: result.error });
+        return;
+      }
+      res.status(201).json({ ok: true, admin: result.admin });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizePublicError(err, 'Unable to create admin account.') });
+    }
+  });
+
+  app.patch('/api/super-admin/admins/:id', async (req: Request, res: Response) => {
+    try {
+      const ctx = await requireVerifiedFirebaseAdmin(req, res, { superAdminOnly: true });
+      if (!ctx) return;
+      const adminId = String(req.params.id || '').trim().slice(0, 128);
+      if (!adminId) {
+        res.status(400).json({ ok: false, error: 'Admin ID is required.' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        name?: unknown;
+        status?: unknown;
+        permissions?: unknown;
+        role?: unknown;
+        notes?: unknown;
+      };
+      const result = superAdminEngine.updateAdmin(
+        ctx.claims,
+        adminId,
+        {
+          name: typeof body.name === 'string' ? body.name : undefined,
+          status:
+            body.status === 'pending' ||
+            body.status === 'active' ||
+            body.status === 'suspended' ||
+            body.status === 'blocked'
+              ? body.status
+              : undefined,
+          permissions:
+            body.permissions && typeof body.permissions === 'object'
+              ? (body.permissions as Partial<AdminPermissions>)
+              : undefined,
+          role: typeof body.role === 'string' ? body.role : undefined,
+          notes: typeof body.notes === 'string' ? body.notes : undefined,
+        },
+        ctx.ip
+      );
+      if (!result.ok) {
+        res.status(result.status).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, admin: result.admin });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizePublicError(err, 'Unable to update admin account.') });
+    }
+  });
+
+  app.delete('/api/super-admin/admins/:id', async (req: Request, res: Response) => {
+    try {
+      const ctx = await requireVerifiedFirebaseAdmin(req, res, { superAdminOnly: true });
+      if (!ctx) return;
+      const adminId = String(req.params.id || '').trim().slice(0, 128);
+      if (!adminId) {
+        res.status(400).json({ ok: false, error: 'Admin ID is required.' });
+        return;
+      }
+      const result = superAdminEngine.deleteAdmin(ctx.claims, adminId, ctx.ip);
+      if (!result.ok) {
+        res.status(result.status).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, deletedEmail: result.deletedEmail, deletedUid: result.deletedUid });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizePublicError(err, 'Unable to delete admin account.') });
+    }
+  });
+
+  app.post('/api/super-admin/blocked-accounts', async (req: Request, res: Response) => {
+    try {
+      const ctx = await requireVerifiedFirebaseAdmin(req, res, { requiredPermission: 'manageSecurity' });
+      if (!ctx) return;
+      const body = (req.body || {}) as {
+        email?: unknown;
+        uid?: unknown;
+        displayName?: unknown;
+        reason?: unknown;
+      };
+      const result = superAdminEngine.blockAccount(
+        ctx.claims,
+        ctx.role,
+        {
+          email: typeof body.email === 'string' ? body.email : '',
+          uid: typeof body.uid === 'string' ? body.uid : undefined,
+          displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
+          reason: typeof body.reason === 'string' ? body.reason : 'Blocked by administrator',
+        },
+        ctx.ip
+      );
+      if (!result.ok) {
+        res.status(result.status).json({ ok: false, error: result.error });
+        return;
+      }
+      res.status(201).json({ ok: true, record: result.record });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizePublicError(err, 'Unable to block account.') });
+    }
+  });
+
+  app.delete('/api/super-admin/blocked-accounts/:id', async (req: Request, res: Response) => {
+    try {
+      const ctx = await requireVerifiedFirebaseAdmin(req, res, { requiredPermission: 'manageSecurity' });
+      if (!ctx) return;
+      const blockId = String(req.params.id || '').trim().slice(0, 128);
+      const result = superAdminEngine.unblockAccount(ctx.claims, ctx.role, blockId, ctx.ip);
+      if (!result.ok) {
+        res.status(result.status).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, email: result.email });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizePublicError(err, 'Unable to unblock account.') });
+    }
+  });
+
+  app.get('/api/super-admin/audit-logs', async (req: Request, res: Response) => {
+    try {
+      const ctx = await requireVerifiedFirebaseAdmin(req, res, { requiredPermission: 'viewAuditLogs' });
+      if (!ctx) return;
+      const limitParam = Number(req.query.limit || 200);
+      res.json({ ok: true, logs: superAdminEngine.getAuditLogs(limitParam) });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizePublicError(err, 'Unable to load security audit logs.') });
+    }
+  });
+
+  app.get('/api/super-admin/settings', (_req: Request, res: Response) => {
+    // Public safe read of platform module/registration policy toggles (no secrets or PII)
+    const s = superAdminEngine.getSettings();
+    res.json({
+      ok: true,
+      settings: {
+        allowStudentRegistration: s.allowStudentRegistration,
+        allowParentRegistration: s.allowParentRegistration,
+        requireEmailVerification: s.requireEmailVerification,
+        maxFailedLoginAttempts: s.maxFailedLoginAttempts,
+        lockoutDurationMinutes: s.lockoutDurationMinutes,
+        minPasswordLength: s.minPasswordLength,
+        requireStrongPasswordSymbol: s.requireStrongPasswordSymbol,
+        modules: s.modules,
+        maintenanceMode: s.maintenanceMode,
+        updatedAt: s.updatedAt,
+      },
+    });
+  });
+
+  app.patch('/api/super-admin/settings', async (req: Request, res: Response) => {
+    try {
+      const ctx = await requireVerifiedFirebaseAdmin(req, res, { requiredPermission: 'manageSettings' });
+      if (!ctx) return;
+      const body = (req.body || {}) as Partial<ReturnType<typeof superAdminEngine.getSettings>>;
+      const updated = superAdminEngine.updateSettings(ctx.claims, ctx.role, body, ctx.ip);
+      res.json({ ok: true, settings: updated });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: sanitizePublicError(err, 'Unable to update platform settings.') });
+    }
+  });
+
+  app.post('/api/security/report-event', async (req: Request, res: Response) => {
+    try {
+      const ip = getClientIp(req);
+      const rateCheck = superAdminEngine.checkRateLimitAndLockout(`sec_report:${ip}`, 30);
+      if (!rateCheck.allowed) {
+        res.status(429).json({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        eventType?: unknown;
+        email?: unknown;
+        portal?: unknown;
+        outcome?: unknown;
+        details?: unknown;
+      };
+
+      // If bearer token is present, verify it so actor identity is trustworthy
+      let actorEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase().slice(0, 120) : 'anonymous';
+      let actorUid: string | undefined;
+      let actorRole: PlatformRole | 'anonymous' = 'anonymous';
+      const token = extractBearerToken(req);
+      if (token) {
+        const verified = await verifyFirebaseIdToken(token);
+        if (verified.ok) {
+          actorEmail = verified.claims.email;
+          actorUid = verified.claims.uid;
+          actorRole = superAdminEngine.resolveVerifiedIdentity(verified.claims).role;
+        }
+      }
+
+      const allowedEventTypes = new Set([
+        'user_login_success',
+        'login_failed',
+        'unauthorized_access_attempt',
+        'password_policy_violation',
+      ]);
+      const eventType =
+        typeof body.eventType === 'string' && allowedEventTypes.has(body.eventType)
+          ? (body.eventType as 'user_login_success' | 'login_failed' | 'unauthorized_access_attempt' | 'password_policy_violation')
+          : 'login_failed';
+      const portal =
+        body.portal === 'super_admin' || body.portal === 'admin' || body.portal === 'student'
+          ? body.portal
+          : 'parent';
+      const outcome = body.outcome === 'success' || body.outcome === 'blocked' ? body.outcome : 'failed';
+      const details = typeof body.details === 'string' ? body.details.trim().slice(0, 240) : 'Security event recorded';
+
+      if (eventType === 'user_login_success' || eventType === 'login_failed') {
+        superAdminEngine.recordLoginActivity({
+          email: actorEmail,
+          uid: actorUid,
+          role: actorRole,
+          portal,
+          outcome,
+          reason: outcome === 'success' ? undefined : details,
+          ip,
+        });
+      }
+
+      superAdminEngine.appendAuditLog({
+        eventType,
+        actorUid,
+        actorEmail,
+        actorRole,
+        action: `${portal} ${eventType.replace(/_/g, ' ')}`,
+        outcome,
+        details,
+        ip,
+      });
+
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Unable to record security event.' });
+    }
+  });
+
+  // Development / Testing Mode ONLY: restores Parent session without repeated password prompts on reload.
+  // Strictly restricted to loopback clients AND disabled in Production builds.
+  app.post('/api/auth/dev-session', (req: Request, res: Response) => {
+    if (!IS_DEV_TESTING_MODE || !isLoopbackClient(req)) {
+      res.status(403).json({
+        ok: false,
+        error: 'Testing session auto-restore is disabled.',
       });
       return;
     }
@@ -1250,6 +1825,16 @@ export async function startServer(options?: { port?: number; host?: string }) {
   });
 
   app.post('/api/auth/setup', (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const limit = superAdminEngine.checkRateLimitAndLockout(`auth_setup:${ip}`, 10);
+    if (!limit.allowed) {
+      res.status(429).json({ ok: false, error: limit.reason || 'Too many requests.' });
+      return;
+    }
+    if (!isLoopbackClient(req)) {
+      res.status(403).json({ ok: false, error: 'Local device account setup is restricted to this computer.' });
+      return;
+    }
     const body = (req.body || {}) as {
       parentName?: unknown;
       password?: unknown;
@@ -1270,6 +1855,16 @@ export async function startServer(options?: { port?: number; host?: string }) {
   });
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const limit = superAdminEngine.checkRateLimitAndLockout(`auth_login:${ip}`, 15);
+    if (!limit.allowed) {
+      res.status(429).json({
+        ok: false,
+        error: limit.reason || 'Too many failed login attempts. Please wait before trying again.',
+        lockoutRemainingSeconds: limit.retryAfterSeconds,
+      });
+      return;
+    }
     const body = (req.body || {}) as {
       secret?: unknown;
       password?: unknown;
@@ -1281,10 +1876,40 @@ export async function startServer(options?: { port?: number; host?: string }) {
           ? body.secret
           : '';
     const result = authEngine.authenticateParent({ secret });
+    if (!result.ok) {
+      superAdminEngine.recordFailedAttempt(`auth_login:${ip}`, 'local_parent', ip, 'Incorrect parent password');
+      superAdminEngine.recordLoginActivity({
+        email: 'local_parent_account',
+        role: 'parent',
+        portal: 'parent',
+        outcome: 'failed',
+        reason: 'Incorrect local parent password',
+        ip,
+      });
+    } else {
+      superAdminEngine.clearFailedAttempts(`auth_login:${ip}`);
+      superAdminEngine.recordLoginActivity({
+        email: 'local_parent_account',
+        role: 'parent',
+        portal: 'parent',
+        outcome: 'success',
+        ip,
+      });
+    }
     res.status(result.status).json(result);
   });
 
   app.post('/api/auth/verify-password', (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const limit = superAdminEngine.checkRateLimitAndLockout(`auth_verify:${ip}`, 15);
+    if (!limit.allowed) {
+      res.status(429).json({
+        ok: false,
+        error: limit.reason || 'Too many attempts. Please wait.',
+        lockoutRemainingSeconds: limit.retryAfterSeconds,
+      });
+      return;
+    }
     const body = (req.body || {}) as { password?: unknown; secret?: unknown };
     const password =
       typeof body.password === 'string'
@@ -1293,10 +1918,21 @@ export async function startServer(options?: { port?: number; host?: string }) {
           ? body.secret
           : '';
     const result = authEngine.verifyPasswordOnly(password);
+    if (!result.ok) {
+      superAdminEngine.recordFailedAttempt(`auth_verify:${ip}`, 'local_parent', ip, 'Failed password verification');
+    } else {
+      superAdminEngine.clearFailedAttempts(`auth_verify:${ip}`);
+    }
     res.status(result.ok ? 200 : result.lockoutRemainingSeconds ? 429 : 401).json(result);
   });
 
   app.post('/api/auth/recover', (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const limit = superAdminEngine.checkRateLimitAndLockout(`auth_recover:${ip}`, 10);
+    if (!limit.allowed) {
+      res.status(429).json({ ok: false, error: limit.reason || 'Too many recovery attempts.' });
+      return;
+    }
     const body = (req.body || {}) as {
       method?: unknown;
       proof?: unknown;
@@ -1345,6 +1981,10 @@ export async function startServer(options?: { port?: number; host?: string }) {
   });
 
   app.post('/api/auth/reset-device', (req: Request, res: Response) => {
+    if (!isLoopbackClient(req)) {
+      res.status(403).json({ ok: false, error: 'Device reset is restricted to this local machine.' });
+      return;
+    }
     const body = (req.body || {}) as { currentPassword?: unknown; secret?: unknown };
     const secret =
       typeof body.currentPassword === 'string'

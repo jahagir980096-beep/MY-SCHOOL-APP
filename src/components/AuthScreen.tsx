@@ -89,6 +89,7 @@ export const AuthScreen: React.FC = () => {
     lockoutRemainingSeconds,
     preferredLanguage,
     setPreferredLanguage,
+    openAdminPortalLogin,
     showToast,
   } = useSchool();
 
@@ -103,6 +104,22 @@ export const AuthScreen: React.FC = () => {
   const [authView, setAuthView] = useState<AuthModeView>(
     authScreenIntent === 'recovery' ? 'recovery' : 'main'
   );
+
+  // Invisible 5-tap secret trigger for App Owner (zero visible UI hints for students/parents)
+  const secretTapRef = useRef<{ count: number; lastTapAt: number }>({ count: 0, lastTapAt: 0 });
+  const handleSecretOwnerTap = () => {
+    const now = Date.now();
+    if (now - secretTapRef.current.lastTapAt > 2500) {
+      secretTapRef.current.count = 1;
+    } else {
+      secretTapRef.current.count += 1;
+    }
+    secretTapRef.current.lastTapAt = now;
+    if (secretTapRef.current.count >= 5) {
+      secretTapRef.current.count = 0;
+      openAdminPortalLogin('super_admin');
+    }
+  };
 
   // Selected child & individual child password state
   const [selectedChildId, setSelectedChildId] = useState<string>(activeStudent?.id || '');
@@ -763,7 +780,9 @@ export const AuthScreen: React.FC = () => {
         <section className="hidden lg:col-span-6 lg:flex lg:flex-col lg:justify-between rounded-3xl mss-emerald-hero p-9 text-white shadow-lg">
           <div className="space-y-6">
             <div className="flex items-center gap-3">
-              <BrandLogo size="lg" framed className="ring-white/30" />
+              <div onClick={handleSecretOwnerTap} className="select-none">
+                <BrandLogo size="lg" framed className="ring-white/30" />
+              </div>
               <div>
                 <p className="text-xs font-medium text-[#ACFFF2]">
                   {tr('नेपाल CDC कक्षा १–१० · एकीकृत स्मार्ट विद्यालय', 'Nepal CDC Grades 1–10 · Unified Smart Learning', 'نیپال سی ڈی سی کلاس ۱–۱۰')}
@@ -829,7 +848,7 @@ export const AuthScreen: React.FC = () => {
           <div className="mss-glass-card mx-auto w-full max-w-md rounded-3xl p-6 sm:p-8 animate-fade-slide">
             {/* Mobile Brand Mark */}
             <div className="flex flex-col items-center text-center lg:items-start lg:text-left">
-              <div className="lg:hidden mb-3">
+              <div onClick={handleSecretOwnerTap} className="lg:hidden mb-3 select-none">
                 <BrandLogo size="xl" framed />
               </div>
               <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#181C1B] dark:text-white">
@@ -1273,13 +1292,20 @@ export const AuthScreen: React.FC = () => {
         </section>
       </main>
 
-      {/* Quiet Footer */}
+      {/* Quiet Footer (Super Admin & Admin Portal completely hidden from public view) */}
       <footer className="relative z-10 px-4 py-4 text-center text-xs text-[#6E7977] dark:text-[#889390]">
-        <span>{APP_INFO.appName}</span>
-        <span className="mx-2" aria-hidden="true">·</span>
-        <span>{APP_INFO.developerCredit}</span>
-        <span className="mx-2" aria-hidden="true">·</span>
-        <span className="font-mono-num">v{APP_INFO.version}</span>
+        <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5">
+          <span>{APP_INFO.appName}</span>
+          <span aria-hidden="true">·</span>
+          <span>{APP_INFO.developerCredit}</span>
+          <span aria-hidden="true">·</span>
+          <span
+            onClick={handleSecretOwnerTap}
+            className="font-mono-num select-none"
+          >
+            v{APP_INFO.version}
+          </span>
+        </div>
       </footer>
     </div>
   );

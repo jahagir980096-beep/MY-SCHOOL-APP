@@ -64,6 +64,7 @@ import {
   auth as firebaseAuth,
   consumeGmailRedirectResult,
   deleteCloudChild,
+  getFirebaseIdToken,
   loadCloudChildren,
   loadCloudReadingProgress,
   loadCloudStudySessions,
@@ -82,6 +83,11 @@ import {
   type CloudStudySessionRecord,
   type CloudUserProfile,
 } from '../firebase';
+import type {
+  AdminPermissions,
+  PlatformSecurityAndModuleSettings,
+  VerifiedAdminSessionResponse,
+} from '../types/superAdmin';
 import type {
   ActiveView,
   AiConversation,
@@ -587,6 +593,25 @@ interface SchoolContextValue {
   exportBackup: (includePdfs?: boolean) => Promise<OfflineBackupPayload>;
   restoreBackup: (payload: OfflineBackupPayload) => Promise<{ booksRestored: number; pdfsRestored: number }>;
 
+  // Super Admin & Normal Admin Server-Verified Portal State
+  adminPortalOpen: boolean;
+  adminPortalRequestedTab: 'super_admin' | 'admin';
+  openAdminPortalLogin: (tab?: 'super_admin' | 'admin') => void;
+  closeAdminPortalLogin: () => void;
+  adminRole: 'super_admin' | 'admin' | null;
+  adminPermissions: AdminPermissions | null;
+  adminSessionVerified: boolean;
+  adminVerifiedEmail: string | null;
+  adminVerifiedName: string | null;
+  superAdminCount: number;
+  platformSettings: PlatformSecurityAndModuleSettings | null;
+  verifyAdminPortalSession: (
+    portal: 'super_admin' | 'admin',
+    triggerGooglePopup?: boolean
+  ) => Promise<{ ok: boolean; role?: 'super_admin' | 'admin'; error?: string }>;
+  logoutAdminPortal: () => Promise<void>;
+  refreshPlatformSettings: () => Promise<void>;
+
   preferredLanguage: StudyLanguage;
   setPreferredLanguage: (lang: StudyLanguage) => void;
   toastMessage: string | null;
@@ -613,6 +638,34 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const [studentViewMode, setStudentViewMode] = useState(false);
   const [activeView, setActiveViewState] = useState<ActiveView>('dashboard');
+
+  // Super Admin & Normal Admin Server-Verified Session State (NEVER trusted from localStorage)
+  const [adminPortalOpen, setAdminPortalOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const h = (window.location.hash || '').toLowerCase();
+    const p = (window.location.pathname || '').toLowerCase();
+    return (
+      h.includes('owner-vault') ||
+      h.includes('super-admin') ||
+      h.includes('admin-portal') ||
+      p.includes('/super-admin') ||
+      p.includes('/admin-portal')
+    );
+  });
+  const [adminPortalRequestedTab, setAdminPortalRequestedTab] = useState<'super_admin' | 'admin'>(() => {
+    if (typeof window === 'undefined') return 'super_admin';
+    const h = (window.location.hash || '').toLowerCase();
+    const p = (window.location.pathname || '').toLowerCase();
+    return h.includes('admin-portal') || p.includes('/admin-portal') ? 'admin' : 'super_admin';
+  });
+  const [adminRole, setAdminRole] = useState<'super_admin' | 'admin' | null>(null);
+  const [adminPermissions, setAdminPermissions] = useState<AdminPermissions | null>(null);
+  const [adminSessionVerified, setAdminSessionVerified] = useState(false);
+  const [adminVerifiedEmail, setAdminVerifiedEmail] = useState<string | null>(null);
+  const [adminVerifiedName, setAdminVerifiedName] = useState<string | null>(null);
+  const [superAdminCount, setSuperAdminCount] = useState<number>(1);
+  const [platformSettings, setPlatformSettings] = useState<PlatformSecurityAndModuleSettings | null>(null);
+
   const navHistoryRef = useRef<Array<{ view: ActiveView; cdcSubject?: CdcSubjectId }>>([
     { view: 'dashboard' },
   ]);
@@ -4943,6 +4996,223 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [verifyParentCredentials, refreshSecurityAuditLogs, showToast]
   );
 
+  const openAdminPortalLogin = useCallback((tab: 'super_admin' | 'admin' = 'super_admin') => {
+    setAdminPortalRequestedTab(tab);
+    setAdminPortalOpen(true);
+  }, []);
+
+  const closeAdminPortalLogin = useCallback(() => {
+    setAdminPortalOpen(false);
+    if (typeof window !== 'undefined' && window.location.hash) {
+      const h = window.location.hash.toLowerCase();
+      if (h.includes('owner-vault') || h.includes('super-admin') || h.includes('admin-portal')) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    }
+    if (activeView === 'super-admin' || activeView === 'admin-portal') {
+      setActiveView('dashboard');
+    }
+  }, [activeView, setActiveView]);
+
+  const refreshPlatformSettings = useCallback(async () => {
+    try {
+      const res = await fetch('/api/super-admin/settings', { method: 'GET' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { ok?: boolean; settings?: PlatformSecurityAndModuleSettings };
+      if (data.ok && data.settings) {
+        setPlatformSettings(data.settings);
+      }
+    } catch {
+      // offline mode: keep cached/default settings
+    }
+  }, []);
+
+  const verifyAdminPortalSession = useCallback(
+    async (
+      portal: 'super_admin' | 'admin',
+      triggerGooglePopup = true
+    ): Promise<{ ok: boolean; role?: 'super_admin' | 'admin'; error?: string }> => {
+      try {
+        if (triggerGooglePopup) {
+          const outcome = await signInWithGmailPopup();
+          if (outcome.redirected) {
+            return { ok: false, error: 'Google sign-in redirected. Please complete login.' };
+          }
+          if (!outcome.user) {
+            return { ok: false, error: 'Google sign-in was cancelled.' };
+          }
+        }
+
+        const idToken = await getFirebaseIdToken(true);
+        if (!idToken) {
+          return { ok: false, error: 'Verified Google account sign-in is required.' };
+        }
+
+        const res = await fetch('/api/super-admin/verify-session', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ portal }),
+        });
+
+        const payload = (await res.json().catch(() => ({}))) as Partial<VerifiedAdminSessionResponse>;
+        if (!res.ok || !payload.ok || (payload.role !== 'super_admin' && payload.role !== 'admin')) {
+          setAdminSessionVerified(false);
+          setAdminRole(null);
+          setAdminPermissions(null);
+          return {
+            ok: false,
+            error: payload.error || 'Access Denied: Verified administrative authorization required.',
+          };
+        }
+
+        setAdminRole(payload.role);
+        setAdminPermissions(payload.permissions || null);
+        setAdminSessionVerified(true);
+        setAdminVerifiedEmail(payload.email || null);
+        setAdminVerifiedName(payload.name || null);
+        setSuperAdminCount(typeof payload.superAdminCount === 'number' ? payload.superAdminCount : 1);
+        setAdminPortalOpen(false);
+        setActiveView(payload.role === 'super_admin' ? 'super-admin' : 'admin-portal');
+        showToast(
+          payload.role === 'super_admin'
+            ? 'Super Admin (App Owner) verified securely.'
+            : 'Admin Portal verified securely.'
+        );
+        return { ok: true, role: payload.role };
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.includes('popup-closed-by-user')
+            ? 'Google sign-in popup was closed before finishing.'
+            : 'Unable to verify Google account on server. Please try again.';
+        return { ok: false, error: msg };
+      }
+    },
+    [setActiveView, showToast]
+  );
+
+  const logoutAdminPortal = useCallback(async () => {
+    setAdminSessionVerified(false);
+    setAdminRole(null);
+    setAdminPermissions(null);
+    setAdminVerifiedEmail(null);
+    setAdminVerifiedName(null);
+    setAdminPortalOpen(false);
+    if (typeof window !== 'undefined' && window.location.hash) {
+      const h = window.location.hash.toLowerCase();
+      if (h.includes('owner-vault') || h.includes('super-admin') || h.includes('admin-portal')) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    }
+    setActiveView('dashboard');
+    await signOutFirebase().catch(() => {});
+  }, [setActiveView]);
+
+  // Fetch global platform settings & listen for secret Owner shortcut (Alt+Shift+S) or hash
+  useEffect(() => {
+    void refreshPlatformSettings();
+    const onHashChange = () => {
+      const h = (window.location.hash || '').toLowerCase();
+      if (h.includes('owner-vault') || h.includes('super-admin')) {
+        setAdminPortalRequestedTab('super_admin');
+        setAdminPortalOpen(true);
+      } else if (h.includes('admin-portal')) {
+        setAdminPortalRequestedTab('admin');
+        setAdminPortalOpen(true);
+      }
+    };
+    const onSecretShortcut = (e: KeyboardEvent) => {
+      if (e.altKey && e.shiftKey && (e.key === 'S' || e.key === 's')) {
+        e.preventDefault();
+        setAdminPortalRequestedTab('super_admin');
+        setAdminPortalOpen(true);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    window.addEventListener('keydown', onSecretShortcut);
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('keydown', onSecretShortcut);
+    };
+  }, [refreshPlatformSettings]);
+
+  // Live online presence heartbeat & silent server role check when signed into Firebase
+  useEffect(() => {
+    if (!firebaseUser?.uid) {
+      setAdminSessionVerified(false);
+      setAdminRole(null);
+      setAdminPermissions(null);
+      return;
+    }
+
+    let cancelled = false;
+    const sendHeartbeat = async () => {
+      if (cancelled || typeof navigator !== 'undefined' && !navigator.onLine) return;
+      try {
+        const idToken = await getFirebaseIdToken(false);
+        if (!idToken || cancelled) return;
+        const res = await fetch('/api/super-admin/heartbeat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            activeView,
+            clientRole: effectiveRole,
+          }),
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { blocked?: boolean };
+          if (data.blocked && !cancelled) {
+            setAdminSessionVerified(false);
+            setAdminRole(null);
+            setAdminPermissions(null);
+            showToast('Your account has been suspended by the App Owner.');
+            await signOutFirebase().catch(() => {});
+          }
+          return;
+        }
+        const data = (await res.json()) as {
+          ok?: boolean;
+          isSuperAdmin?: boolean;
+          isAdmin?: boolean;
+          role?: string;
+          permissions?: AdminPermissions | null;
+          settings?: PlatformSecurityAndModuleSettings;
+        };
+        if (cancelled || !data.ok) return;
+        if (data.settings) setPlatformSettings(data.settings);
+        if (data.isSuperAdmin) {
+          setAdminRole('super_admin');
+          setAdminPermissions(data.permissions || null);
+          setAdminVerifiedEmail(firebaseUser.email);
+          setAdminVerifiedName(firebaseUser.displayName);
+        } else if (data.isAdmin) {
+          setAdminRole('admin');
+          setAdminPermissions(data.permissions || null);
+          setAdminVerifiedEmail(firebaseUser.email);
+          setAdminVerifiedName(firebaseUser.displayName);
+        } else {
+          setAdminRole(null);
+          setAdminPermissions(null);
+          setAdminSessionVerified(false);
+        }
+      } catch {
+        // ignore network hiccups in offline-first mode
+      }
+    };
+
+    void sendHeartbeat();
+    const timer = window.setInterval(() => void sendHeartbeat(), 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeView, effectiveRole, firebaseUser, showToast]);
+
   const value: SchoolContextValue = {
     user,
     firebaseUser,
@@ -5092,6 +5362,20 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     logCdcStudyMinutes,
     updateDailyPlan,
     updateNepalSettings,
+    adminPortalOpen,
+    adminPortalRequestedTab,
+    openAdminPortalLogin,
+    closeAdminPortalLogin,
+    adminRole,
+    adminPermissions,
+    adminSessionVerified,
+    adminVerifiedEmail,
+    adminVerifiedName,
+    superAdminCount,
+    platformSettings,
+    verifyAdminPortalSession,
+    logoutAdminPortal,
+    refreshPlatformSettings,
     preferredLanguage,
     setPreferredLanguage: handleSetLanguage,
     toastMessage,

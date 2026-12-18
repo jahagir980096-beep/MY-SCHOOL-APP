@@ -377,20 +377,142 @@
     },
     "AdminRecord": {
       "title": "AdminRecord",
-      "description": "System administrator marker document managed via console/bootstrap only.",
+      "description": "Normal Admin account managed strictly by the primary Super Admin (App Owner).",
       "type": "object",
       "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
         "email": {
           "type": "string",
           "format": "email",
           "maxLength": 254
         },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "active", "suspended", "blocked"]
+        },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "manageUsers": { "type": "boolean" },
+            "manageBooks": { "type": "boolean" },
+            "manageClasses": { "type": "boolean" },
+            "manageIslamic": { "type": "boolean" },
+            "manageComputer": { "type": "boolean" },
+            "manageDigitalTeacher": { "type": "boolean" },
+            "viewAuditLogs": { "type": "boolean" },
+            "manageSecurity": { "type": "boolean" },
+            "manageSettings": { "type": "boolean" }
+          }
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "loginCount": {
+          "type": "integer"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
           "type": "string",
           "format": "date-time"
         }
       },
-      "required": ["email", "createdAt"]
+      "required": ["email", "name", "role", "status", "permissions", "createdBy", "loginCount", "createdAt", "updatedAt"]
+    },
+    "SecurityAuditLogRecord": {
+      "title": "SecurityAuditLogRecord",
+      "description": "Immutable append-only security audit trail for logins, admin modifications, blocks, and unauthorized attempts.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "actorRole": { "type": "string", "enum": ["super_admin", "admin", "parent", "student", "anonymous"] },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "action": { "type": "string", "maxLength": 180 },
+        "outcome": { "type": "string", "enum": ["success", "blocked", "failed"] },
+        "targetEmail": { "type": "string", "maxLength": 254 },
+        "details": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorRole", "eventType", "action", "outcome", "details", "createdAt"]
+    },
+    "LoginActivityRecord": {
+      "title": "LoginActivityRecord",
+      "description": "Append-only login activity ledger for monitoring active logins and failed attempts.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "parent", "student", "anonymous"] },
+        "portal": { "type": "string", "enum": ["super_admin", "admin", "parent", "student"] },
+        "outcome": { "type": "string", "enum": ["success", "failed", "blocked"] },
+        "reason": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "email", "role", "portal", "outcome", "createdAt"]
+    },
+    "BlockedAccountRecord": {
+      "title": "BlockedAccountRecord",
+      "description": "Blocked user or admin accounts enforced by Super Admin / Security Admins.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 254 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "blockedBy": { "type": "string", "maxLength": 254 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "reason", "blockedBy", "active", "createdAt", "updatedAt"]
+    },
+    "PlatformSettingsRecord": {
+      "title": "PlatformSettingsRecord",
+      "description": "Global platform module switches and security policy configuration managed by Super Admin.",
+      "type": "object",
+      "properties": {
+        "allowStudentRegistration": { "type": "boolean" },
+        "allowParentRegistration": { "type": "boolean" },
+        "requireEmailVerification": { "type": "boolean" },
+        "maxFailedLoginAttempts": { "type": "integer" },
+        "lockoutDurationMinutes": { "type": "integer" },
+        "minPasswordLength": { "type": "integer" },
+        "requireStrongPasswordSymbol": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "allowStudentRegistration",
+        "allowParentRegistration",
+        "requireEmailVerification",
+        "maxFailedLoginAttempts",
+        "lockoutDurationMinutes",
+        "minPasswordLength",
+        "requireStrongPasswordSymbol",
+        "maintenanceMode",
+        "updatedBy",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -420,7 +542,23 @@
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
-      "description": "Read-only admin membership registry for RBAC lookups."
+      "description": "Admin membership and granular permission registry managed strictly by Super Admin."
+    },
+    "/securityAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SecurityAuditLogRecord" },
+      "description": "Append-only security audit trail."
+    },
+    "/loginActivity/{activityId}": {
+      "schema": { "$ref": "#/entities/LoginActivityRecord" },
+      "description": "Append-only login activity ledger."
+    },
+    "/blockedAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/BlockedAccountRecord" },
+      "description": "Blocked accounts managed by Super Admin or Security Admin."
+    },
+    "/platformSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSettingsRecord" },
+      "description": "Global platform security and module settings."
     }
   }
 }

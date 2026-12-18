@@ -46,7 +46,9 @@ import {
 } from '../lib/offlineStorage';
 import { lookupWordOffline } from '../lib/offlineEngine';
 import {
+  extractOrderedTextFromPdfPage,
   getPdfJsDocumentParams,
+  renderPdfPageToCanvas,
   saveManualPageTextOffline,
   searchPdfPages,
   type PdfSearchMatch,
@@ -173,8 +175,10 @@ export const PdfReaderView: React.FC = () => {
   const [printingPdf, setPrintingPdf] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [viewMode, setViewMode] = useState<'pdf' | 'split' | 'reflow'>('pdf');
+  const [renderingCanvas, setRenderingCanvas] = useState(false);
   const [livePagePhotoUrl, setLivePagePhotoUrl] = useState<string | null>(null);
   const [renderingPagePhoto, setRenderingPagePhoto] = useState(false);
+  const [showReflowPhoto, setShowReflowPhoto] = useState(false);
   const [zoomedPhoto, setZoomedPhoto] = useState<{ src: string; caption: string } | null>(null);
   const [fontSize, setFontSize] = useState<number>(17);
   const [sidebarTab, setSidebarTab] = useState<'chapters' | 'study' | 'assistant' | 'notes'>('chapters');
@@ -202,6 +206,7 @@ export const PdfReaderView: React.FC = () => {
   const [lookupResult, setLookupResult] = useState<OfflineLookupResult | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const activeCanvasRenderRef = useRef<{ cancel: () => void; promise: Promise<void> } | null>(null);
   const pdfContainerRef = useRef<HTMLDivElement | null>(null);
   const readerRootRef = useRef<HTMLDivElement | null>(null);
   const usingNativeFullscreenRef = useRef(false);
@@ -505,7 +510,7 @@ export const PdfReaderView: React.FC = () => {
   useEffect(() => {
     if (!pdfDoc || !book || loadingPdf || pdfError) return;
     let cancelled = false;
-    let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
+    let localRenderTask: { cancel: () => void; promise: Promise<void> } | null = null;
 
     const safePage = Math.max(1, Math.min(pdfDoc.numPages, pageNum));
     if (safePage !== pageNum) {
@@ -516,14 +521,29 @@ export const PdfReaderView: React.FC = () => {
     setEditingPageText(false);
     setPageRenderError(null);
 
+    const needsPhotoRender =
+      viewMode === 'split' || (viewMode === 'reflow' && showReflowPhoto);
+
     void (async () => {
       try {
+        // Cancel and await any previous render task on the same canvas to prevent blank-canvas race errors
+        if (viewMode === 'pdf' && activeCanvasRenderRef.current) {
+          const prevTask = activeCanvasRenderRef.current;
+          activeCanvasRenderRef.current = null;
+          try {
+            prevTask.cancel();
+            await prevTask.promise;
+          } catch {
+            // Expected RenderingCancelledException
+          }
+          if (cancelled) return;
+        }
+
         const page = await pdfDoc.getPage(safePage);
         if (cancelled) return;
 
         if (viewMode === 'pdf' && canvasRef.current) {
-          // Cap DPR at 2 for crisp textbook rendering
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          setRenderingCanvas(true);
           const baseViewport = page.getViewport({ scale: 1, rotation });
           let effectiveScale = zoom;
 
@@ -542,28 +562,29 @@ export const PdfReaderView: React.FC = () => {
 
           const viewport = page.getViewport({ scale: effectiveScale, rotation });
           const canvas = canvasRef.current;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) return;
+          if (!canvas || cancelled) return;
 
-          canvas.width = Math.floor(viewport.width * dpr);
-          canvas.height = Math.floor(viewport.height * dpr);
-          canvas.style.width = `${Math.floor(viewport.width)}px`;
-          canvas.style.height = `${Math.floor(viewport.height)}px`;
-
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          // Fill white page background so dark-mode / transparent PDFs never render blank or black
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, viewport.width, viewport.height);
-
-          renderTask = page.render({ canvasContext: ctx, viewport, canvas });
-          await renderTask.promise;
-
-          // Silently warm up next page in pdf.js so flipping forward is instant
-          if (!cancelled && safePage < pdfDoc.numPages) {
-            void pdfDoc.getPage(safePage + 1).catch(() => {});
+          localRenderTask = renderPdfPageToCanvas({
+            page,
+            canvas,
+            viewport,
+            setCssSize: true,
+          });
+          activeCanvasRenderRef.current = localRenderTask;
+          await localRenderTask.promise;
+          if (activeCanvasRenderRef.current === localRenderTask) {
+            activeCanvasRenderRef.current = null;
           }
-        } else if (viewMode === 'split' || viewMode === 'reflow') {
-          const photoCacheKey = `${safePage}_${rotation}`;
+
+          if (!cancelled) {
+            setRenderingCanvas(false);
+            // Silently warm up next page in pdf.js so flipping forward is instant
+            if (safePage < pdfDoc.numPages) {
+              void pdfDoc.getPage(safePage + 1).catch(() => {});
+            }
+          }
+        } else if (needsPhotoRender) {
+          const photoCacheKey = `${book.id}_${safePage}_${rotation}_hq`;
           const cached = pagePhotoCacheRef.current.get(photoCacheKey);
           if (cached) {
             if (!cancelled) {
@@ -571,32 +592,43 @@ export const PdfReaderView: React.FC = () => {
               setRenderingPagePhoto(false);
             }
           } else {
-            if (!cancelled) setRenderingPagePhoto(true);
+            if (!cancelled) {
+              // Clear previous page's photo immediately so Photo and Text are ALWAYS synced to the exact same page
+              setLivePagePhotoUrl(null);
+              setRenderingPagePhoto(true);
+            }
             const baseVp = page.getViewport({ scale: 1, rotation });
-            const targetW = viewMode === 'split' ? 840 : 720;
-            const snapScale = Math.max(0.85, Math.min(1.65, targetW / Math.max(1, baseVp.width)));
+            const targetW = 1280;
+            const snapScale = Math.max(1.0, Math.min(2.2, targetW / Math.max(1, baseVp.width)));
             const snapVp = page.getViewport({ scale: snapScale, rotation });
             const offCanvas = document.createElement('canvas');
-            offCanvas.width = Math.floor(snapVp.width);
-            offCanvas.height = Math.floor(snapVp.height);
-            const offCtx = offCanvas.getContext('2d');
-            if (offCtx) {
-              offCtx.fillStyle = '#ffffff';
-              offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
-              renderTask = page.render({ canvasContext: offCtx, viewport: snapVp, canvas: offCanvas });
-              await renderTask.promise;
-              if (!cancelled) {
-                const url = offCanvas.toDataURL('image/jpeg', 0.86);
-                pagePhotoCacheRef.current.set(photoCacheKey, url);
-                setLivePagePhotoUrl(url);
-                setRenderingPagePhoto(false);
+
+            localRenderTask = renderPdfPageToCanvas({
+              page,
+              canvas: offCanvas,
+              viewport: snapVp,
+              requestedDpr: 1,
+              setCssSize: false,
+            });
+            await localRenderTask.promise;
+
+            if (!cancelled) {
+              const url = offCanvas.toDataURL('image/jpeg', 0.92);
+              // Cap photo cache size to avoid memory bloat on mobile devices
+              if (pagePhotoCacheRef.current.size >= 20) {
+                const oldestPhotoKey = pagePhotoCacheRef.current.keys().next().value;
+                if (oldestPhotoKey) pagePhotoCacheRef.current.delete(oldestPhotoKey);
               }
+              pagePhotoCacheRef.current.set(photoCacheKey, url);
+              setLivePagePhotoUrl(url);
+              setRenderingPagePhoto(false);
             }
           }
         }
       } catch (err) {
         if (!cancelled && !(err instanceof Error && err.name === 'RenderingCancelledException')) {
           console.error('Page render error:', err);
+          setRenderingCanvas(false);
           setRenderingPagePhoto(false);
           setPageRenderError(
             err instanceof Error
@@ -614,7 +646,7 @@ export const PdfReaderView: React.FC = () => {
     return () => {
       cancelled = true;
       window.clearTimeout(saveTimer);
-      renderTask?.cancel();
+      localRenderTask?.cancel();
     };
   }, [
     pdfDoc,
@@ -626,17 +658,18 @@ export const PdfReaderView: React.FC = () => {
     rotation,
     fitMode,
     viewMode,
+    showReflowPhoto,
     book?.id,
     stageSize.w,
     stageSize.h,
   ]);
 
-  // 2. NON-BLOCKING TEXT EXTRACTION + AUTO-OFFLINE STUDY COMPANION (Q&A, Words, Grammar)
+  // 2. NON-BLOCKING PAGE-SYNCED ORDERED TEXT EXTRACTION + AUTO-OFFLINE STUDY COMPANION
   useEffect(() => {
     if (!book) return;
     let cancelled = false;
     const safePage = Math.max(1, Math.min(totalPagesCount, pageNum));
-    const cacheKey = `${book.id}_${safePage}`;
+    const cacheKey = `${book.id}_${safePage}_${rotation}_ordered_v2`;
 
     // Instant 0ms offline cache hit while text refreshes in background
     const offlineCached = getCachedPageCompanion(book.id, safePage);
@@ -644,12 +677,16 @@ export const PdfReaderView: React.FC = () => {
       setPageCompanion(offlineCached);
     }
 
+    const pageChunksForCurrent = bookChunks
+      .filter((c) => c.pageNumber === safePage)
+      .sort((a, b) => a.chunkIndex - b.chunkIndex);
+
+    const hasManualOrOcrChunk = pageChunksForCurrent.some(
+      (c) => c.sourceType === 'manual_text' || c.sourceType === 'ocr_tesseract'
+    );
+
     const indexedPageText = normalizeNepaliPdfText(
-      bookChunks
-        .filter((c) => c.pageNumber === safePage)
-        .sort((a, b) => a.chunkIndex - b.chunkIndex)
-        .map((c) => c.text)
-        .join('\n\n')
+      pageChunksForCurrent.map((c) => c.text).join('\n\n')
     );
 
     const buildFromText = (finalText: string) => {
@@ -666,9 +703,15 @@ export const PdfReaderView: React.FC = () => {
       setLoadingCompanionText(false);
     };
 
+    // If a parent manually edited or OCR'd this exact page, honor that override immediately
+    if (hasManualOrOcrChunk && indexedPageText.trim().length > 0) {
+      buildFromText(indexedPageText);
+      return;
+    }
+
     const cachedRaw = pageTextCache.get(cacheKey);
     if (cachedRaw !== undefined) {
-      buildFromText(indexedPageText.length >= cachedRaw.length ? indexedPageText : cachedRaw);
+      buildFromText(cachedRaw.trim().length > 0 ? cachedRaw : indexedPageText);
       return;
     }
 
@@ -686,25 +729,11 @@ export const PdfReaderView: React.FC = () => {
       try {
         const page = await pdfDoc.getPage(safePage);
         if (cancelled) return;
-        const textContent = await page.getTextContent();
+        const orderedText = await extractOrderedTextFromPdfPage(page, rotation);
         if (cancelled) return;
-
-        let rawLineText = '';
-        let lastY: number | null = null;
-        for (const item of textContent.items) {
-          if (!('str' in item)) continue;
-          const y = Array.isArray(item.transform) ? Math.round(item.transform[5]) : null;
-          if (lastY !== null && y !== null && Math.abs(y - lastY) > 6) {
-            rawLineText += '\n';
-          } else if (rawLineText && !rawLineText.endsWith(' ') && !rawLineText.endsWith('\n')) {
-            rawLineText += ' ';
-          }
-          rawLineText += item.str;
-          if (y !== null) lastY = y;
-        }
-        const rawText = normalizeNepaliPdfText(rawLineText);
-        rememberPageText(cacheKey, rawText);
-        buildFromText(indexedPageText.length >= rawText.length ? indexedPageText : rawText);
+        rememberPageText(cacheKey, orderedText);
+        // Prefer strictly top-to-bottom visually ordered live text over older unsorted chunks
+        buildFromText(orderedText.trim().length > 0 ? orderedText : indexedPageText);
       } catch {
         if (!cancelled) {
           buildFromText(indexedPageText);
@@ -715,7 +744,7 @@ export const PdfReaderView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [book?.id, pdfDoc, pageNum, totalPagesCount, bookChunks, activePart?.id, currentApprovedPack?.id]);
+  }, [book?.id, pdfDoc, pageNum, rotation, totalPagesCount, bookChunks, activePart?.id, currentApprovedPack?.id]);
 
   useEffect(() => {
     if (!book) return;
@@ -1345,6 +1374,13 @@ export const PdfReaderView: React.FC = () => {
                   className="block rounded-lg bg-white shadow-lg ring-1 ring-slate-900/5"
                 />
 
+                {renderingCanvas && !pageRenderError && (
+                  <div className="pointer-events-none absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-slate-700 shadow-sm dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-200">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                    <span>{isNe ? `पृष्ठ ${pageNum} लोड हुँदैछ...` : `Loading Page ${pageNum}...`}</span>
+                  </div>
+                )}
+
                 {pageRenderError && (
                   <div className="absolute inset-4 flex flex-col items-center justify-center gap-3 rounded-xl border border-rose-200 bg-white/95 p-6 text-center shadow-md">
                     <p className="max-w-md text-sm font-semibold text-rose-700">{pageRenderError}</p>
@@ -1385,14 +1421,46 @@ export const PdfReaderView: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className="flex flex-col bg-white p-4 sm:p-6 dark:bg-slate-900">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {viewMode === 'split'
-                    ? 'किताबको मूल फोटो/डिजाइन + सफा टेक्स्ट (Original Book Design + Text)'
-                    : 'Accessible Text Mode · Select any word or sentence to look up or highlight'}
-                </span>
-                <div className="flex items-center gap-3">
+            <div className="flex flex-col bg-slate-50/70 p-3 sm:p-4 dark:bg-slate-950/60">
+              {/* Balanced Top Action Strip */}
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="inline-flex shrink-0 items-center rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700 dark:bg-blue-950/70 dark:text-blue-300">
+                    {isNe ? `पृष्ठ ${pageNum} / ${totalPages}` : `Page ${pageNum} / ${totalPages}`}
+                  </span>
+                  <span className="truncate text-xs font-medium text-slate-600 dark:text-slate-300">
+                    {viewMode === 'split'
+                      ? isNe
+                        ? 'किताबको मूल फोटो र पृष्ठ अनुसार बराबर टेक्स्ट'
+                        : 'Equal-Size Book Page Photo & Page-Synced Text'
+                      : isNe
+                        ? 'पृष्ठ अनुसार सफा र क्रमबद्ध टेक्स्ट'
+                        : 'Page-Synced Clean Ordered Text'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {viewMode === 'reflow' && (
+                    <button
+                      type="button"
+                      onClick={() => setShowReflowPhoto((v) => !v)}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        showReflowPhoto
+                          ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      <BookOpen className="h-3.5 w-3.5" />
+                      <span>
+                        {showReflowPhoto
+                          ? isNe
+                            ? 'फोटो लुकाउनुहोस्'
+                            : 'Hide Photo'
+                          : isNe
+                            ? 'पृष्ठ फोटो हेर्नुहोस्'
+                            : 'Show Page Photo'}
+                      </span>
+                    </button>
+                  )}
                   {effectiveRole === 'parent' && !editingPageText && (
                     <button
                       type="button"
@@ -1414,7 +1482,7 @@ export const PdfReaderView: React.FC = () => {
                       max={26}
                       value={fontSize}
                       onChange={(e) => setFontSize(Number(e.target.value))}
-                      className="w-24 accent-blue-700"
+                      className="w-20 sm:w-24 accent-blue-700"
                       aria-label="Adjust reading text size"
                     />
                     <span className="font-mono-num text-xs text-slate-500">{fontSize}px</span>
@@ -1423,7 +1491,7 @@ export const PdfReaderView: React.FC = () => {
               </div>
 
               {editingPageText ? (
-                <div className="space-y-3">
+                <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
                   <p className="text-xs text-slate-500">
                     Paste or type text for Page {pageNum} (useful for scanned PDFs). It will be indexed immediately for Offline Digital Teacher &amp; Practice Exams.
                   </p>
@@ -1451,163 +1519,277 @@ export const PdfReaderView: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              ) : (
-                <div
-                  className={
-                    viewMode === 'split'
-                      ? 'grid grid-cols-1 gap-5 xl:grid-cols-2 items-start'
-                      : 'space-y-6'
-                  }
-                >
-                  {/* Live Original Textbook Page Photo & Design (rendered straight from PDF — always shows real photos!) */}
-                  <div className="rounded-2xl border border-slate-200 bg-slate-50/90 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-                    <div className="mb-2 flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
-                        Original Textbook Image · Page {pageNum}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        {livePagePhotoUrl && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setZoomedPhoto({
-                                src: livePagePhotoUrl,
-                                caption: `${book.title} — पृष्ठ ${pageNum} (मूल किताबको फोटो र डिजाइन)`,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                          >
-                            <ZoomIn className="h-3 w-3" />
-                            बढाएर हेर्नुहोस्
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setViewMode('pdf')}
-                          className="rounded-md bg-blue-700 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-blue-800"
-                        >
-                          Full PDF
-                        </button>
-                      </div>
-                    </div>
+              ) : (() => {
+                const showPhotoPane = viewMode === 'split' || showReflowPhoto;
+                const equalPaneHeightClass =
+                  'h-[460px] sm:h-[540px] md:h-[calc(100vh-265px)] md:min-h-[520px] md:max-h-[820px]';
+                const cleanParagraphs = pageExtractedText
+                  ? pageExtractedText
+                      .split(/\n{2,}/)
+                      .map((block) => block.trim())
+                      .filter(Boolean)
+                  : [];
+                const pageSpecificAssets = chapterAssets.filter(
+                  (a) => a.bookId === book.id && a.pageNumber === pageNum
+                );
 
-                    {renderingPagePhoto && !livePagePhotoUrl ? (
-                      <div className="flex h-64 items-center justify-center rounded-xl bg-white dark:bg-slate-900">
-                        <Loader2 className="h-6 w-6 animate-spin text-blue-700" />
-                      </div>
-                    ) : livePagePhotoUrl ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setZoomedPhoto({
-                            src: livePagePhotoUrl,
-                            caption: `${book.title} — पृष्ठ ${pageNum} (मूल किताबको फोटो र डिजाइन)`,
-                          })
-                        }
-                        className="block w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs transition-transform hover:scale-[1.005] dark:border-slate-800"
-                        title="फोटो ठूलो बनाएर हेर्न क्लिक गर्नुहोस्"
+                return (
+                  <div
+                    className={
+                      showPhotoPane
+                        ? 'grid grid-cols-1 gap-4 md:grid-cols-2 items-stretch'
+                        : 'mx-auto w-full max-w-4xl'
+                    }
+                  >
+                    {/* LEFT PANEL: Crisp Original Book Page Photo (exact equal height & aligned with Text) */}
+                    {showPhotoPane && (
+                      <section
+                        className={`${equalPaneHeightClass} flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900`}
                       >
-                        <img
-                          src={livePagePhotoUrl}
-                          alt={`${book.title} Page ${pageNum} Original Book Page`}
-                          className={`w-full bg-white object-contain ${
-                            viewMode === 'split' ? 'max-h-[62vh]' : 'max-h-[420px]'
-                          }`}
-                        />
-                      </button>
-                    ) : null}
-                  </div>
+                        <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/90 px-3.5 dark:border-slate-800 dark:bg-slate-900/90">
+                          <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                            {isNe ? `मूल किताबको फोटो · पृष्ठ ${pageNum}` : `Book Page Photo · Page ${pageNum}`}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {livePagePhotoUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setZoomedPhoto({
+                                    src: livePagePhotoUrl,
+                                    caption: `${book.title} — पृष्ठ ${pageNum} (मूल किताबको फोटो र डिजाइन)`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                              >
+                                <ZoomIn className="h-3 w-3" />
+                                <span className="hidden sm:inline">{isNe ? 'बढाएर हेर्नुहोस्' : 'Zoom'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setViewMode('pdf')}
+                              className="rounded-md bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                            >
+                              Full PDF
+                            </button>
+                          </div>
+                        </div>
 
-                  {/* Readable Digital Text + Extracted Figures */}
-                  <div className="space-y-5">
-                    {book.conversionStatus === 'ocr_needed' && !pageExtractedText && (
-                      <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-                        <p className="font-bold">
-                          यस पृष्ठको टेक्स्ट सफासँग निकाल्न सकिएन (Scanned PDF Page)
-                        </p>
-                        <p className="mt-1">
-                          तपाईं मूल PDF पृष्ठ सिधै पढ्न सक्नुहुन्छ वा Parent Control Center बाट OCR पुनः चलाउन सक्नुहुन्छ।
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setViewMode('pdf')}
-                          className="mt-2.5 rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white hover:bg-amber-700"
-                        >
-                          View Original PDF Page
-                        </button>
-                      </div>
+                        <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-slate-100/75 p-2.5 sm:p-3 dark:bg-slate-950/60">
+                          {renderingPagePhoto && !livePagePhotoUrl ? (
+                            <div className="flex h-full w-full flex-col items-center justify-center gap-2 rounded-xl border border-slate-200/80 bg-white dark:border-slate-800 dark:bg-slate-900">
+                              <Loader2 className="h-6 w-6 animate-spin text-blue-700" />
+                              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                                {isNe ? `पृष्ठ ${pageNum} को सफा फोटो तयार हुँदैछ...` : `Rendering Page ${pageNum}...`}
+                              </span>
+                            </div>
+                          ) : livePagePhotoUrl ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setZoomedPhoto({
+                                  src: livePagePhotoUrl,
+                                  caption: `${book.title} — पृष्ठ ${pageNum} (मूल किताबको फोटो र डिजाइन)`,
+                                })
+                              }
+                              className="flex h-full w-full items-center justify-center rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                              title="फोटो ठूलो बनाएर हेर्न क्लिक गर्नुहोस्"
+                            >
+                              <img
+                                src={livePagePhotoUrl}
+                                alt={`${book.title} Page ${pageNum} Original Book Page`}
+                                className="max-h-full max-w-full w-auto h-auto rounded-lg bg-white object-contain shadow-sm ring-1 ring-slate-900/10"
+                              />
+                            </button>
+                          ) : (
+                            <div className="flex h-full w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-white p-4 text-center dark:border-slate-700 dark:bg-slate-900">
+                              <p className="text-xs font-medium text-slate-500">
+                                {isNe ? 'पृष्ठको फोटो उपलब्ध छैन।' : 'Page image unavailable.'}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setRenderRetryCount((c) => c + 1)}
+                                className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
+                              >
+                                {isNe ? 'पुनः लोड गर्नुहोस्' : 'Reload Photo'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex h-9 shrink-0 items-center justify-between border-t border-slate-100 bg-slate-50/70 px-3.5 text-[11px] font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-400">
+                          <span>
+                            {isNe ? `पृष्ठ ${pageNum} / ${totalPages}` : `Page ${pageNum} of ${totalPages}`}
+                          </span>
+                          <span>{isNe ? 'ठूलो हेर्न फोटोमा क्लिक गर्नुहोस्' : 'Tap photo to zoom'}</span>
+                        </div>
+                      </section>
                     )}
 
-                    <div
-                      onMouseUp={handleTextSelectionInReflow}
-                      style={{ fontSize: `${fontSize}px`, lineHeight: 1.85 }}
-                      className="max-w-[72ch] whitespace-pre-wrap text-slate-800 dark:text-slate-100"
+                    {/* RIGHT PANEL: Page-Synced Top-to-Bottom Ordered Text (exact equal height with Photo) */}
+                    <section
+                      className={`${
+                        showPhotoPane ? equalPaneHeightClass : 'min-h-[520px]'
+                      } flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900`}
                     >
-                      {pageExtractedText ||
-                        (currentChapter?.digitalText ? normalizeNepaliPdfText(currentChapter.digitalText) : '') ||
-                        'यस पृष्ठमा मुख्य रूपमा चित्र/डिजाइन छ। माथिको मूल किताबको फोटो वा "Full PDF" बाट पूरा पृष्ठ हेर्नुहोस्।'}
-                    </div>
+                      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/90 px-3.5 dark:border-slate-800 dark:bg-slate-900/90">
+                        <span className="inline-flex items-center gap-1.5 rounded-md bg-blue-100 px-2 py-0.5 text-[11px] font-bold text-blue-800 dark:bg-blue-950/70 dark:text-blue-300">
+                          {isNe ? `पृष्ठको सफा टेक्स्ट · पृष्ठ ${pageNum}` : `Synced Page Text · Page ${pageNum}`}
+                        </span>
+                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          {loadingCompanionText
+                            ? isNe
+                              ? 'पृष्ठ पढ्दै...'
+                              : 'Extracting...'
+                            : cleanParagraphs.length > 0
+                              ? isNe
+                                ? 'माथिदेखि तल क्रमबद्ध'
+                                : 'Top-to-Bottom Ordered'
+                              : isNe
+                                ? 'चित्र मुख्य पृष्ठ'
+                                : 'Visual / Diagram Page'}
+                        </span>
+                      </div>
 
-                    {/* Chapter / Page Images & Educational Illustrations (Original vs Generated clearly labeled) */}
-                    {(() => {
-                      const pageAssets = chapterAssets.filter(
-                        (a) =>
-                          a.bookId === book.id &&
-                          (a.pageNumber === pageNum ||
-                            (currentChapter && a.chapterId === currentChapter.id))
-                      );
-                      if (pageAssets.length === 0) return null;
-                      return (
-                        <div className="border-t border-slate-100 pt-5 space-y-3 dark:border-slate-800">
-                          <p className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                            पाठका चित्र र शैक्षिक डायग्राम (Textbook Figures &amp; Illustrations)
-                          </p>
-                          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                            {pageAssets.map((asset) => {
-                              const isGenerated = asset.sourceType === 'generated_illustration';
-                              const imgSrc = asset.enhancedDataUrl || asset.dataUrl;
+                      <div
+                        onMouseUp={handleTextSelectionInReflow}
+                        className="min-h-0 flex-1 overflow-y-auto bg-white px-5 py-4 sm:px-6 sm:py-5 dark:bg-slate-900"
+                      >
+                        {book.conversionStatus === 'ocr_needed' && !pageExtractedText && (
+                          <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                            <p className="font-bold">
+                              यस पृष्ठको टेक्स्ट सफासँग निकाल्न सकिएन (Scanned PDF Page)
+                            </p>
+                            <p className="mt-1">
+                              बायाँको मूल किताबको फोटो वा Full PDF बाट सफासँग पढ्न सक्नुहुन्छ।
+                            </p>
+                          </div>
+                        )}
+
+                        {loadingCompanionText && cleanParagraphs.length === 0 ? (
+                          <div className="flex h-48 flex-col items-center justify-center gap-2 text-slate-400">
+                            <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
+                            <span className="text-xs font-medium">
+                              {isNe ? `पृष्ठ ${pageNum} को टेक्स्ट मिलाउँदै...` : `Aligning Page ${pageNum} text...`}
+                            </span>
+                          </div>
+                        ) : cleanParagraphs.length > 0 ? (
+                          <div
+                            style={{ fontSize: `${fontSize}px`, lineHeight: 1.8 }}
+                            className="space-y-3.5 font-normal text-slate-800 tabular-nums dark:text-slate-100"
+                          >
+                            {cleanParagraphs.map((paragraph, pIdx) => {
+                              const paraLines = paragraph
+                                .split('\n')
+                                .map((l) => l.trim())
+                                .filter(Boolean);
+                              const isHeadingLine =
+                                paraLines.length === 1 &&
+                                paraLines[0].length <= 68 &&
+                                (pIdx === 0 ||
+                                  /^(?:पाठ|एकाइ|अभ्यास|उदाहरण|Unit|Lesson|Exercise|Chapter|Example|\d+\.)/i.test(
+                                    paraLines[0]
+                                  ));
                               return (
-                                <figure
-                                  key={asset.id}
-                                  className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60"
+                                <div
+                                  key={`${pageNum}_p_${pIdx}`}
+                                  className={
+                                    isHeadingLine
+                                      ? 'border-b border-slate-100 pb-1.5 font-bold text-slate-900 dark:border-slate-800 dark:text-white'
+                                      : 'whitespace-pre-wrap break-words'
+                                  }
                                 >
-                                  <button
-                                    type="button"
-                                    onClick={() => setZoomedPhoto({ src: imgSrc, caption: asset.caption })}
-                                    className="block w-full"
-                                  >
-                                    <img
-                                      src={imgSrc}
-                                      alt={asset.caption}
-                                      className="max-h-56 w-full rounded-lg bg-white object-contain"
-                                    />
-                                  </button>
-                                  <figcaption className="mt-2.5 space-y-1">
-                                    <span
-                                      className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-bold ${
-                                        isGenerated
-                                          ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300'
-                                          : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                                      }`}
-                                    >
-                                      {isGenerated
-                                        ? `Educational Illustration · Ref Page ${asset.pageNumber}`
-                                        : `Original Textbook Image · Page ${asset.pageNumber}${asset.enhancedDataUrl ? ' (Enhanced)' : ''}`}
-                                    </span>
-                                    <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                                      {asset.caption}
-                                    </p>
-                                  </figcaption>
-                                </figure>
+                                  {paraLines.join('\n')}
+                                </div>
                               );
                             })}
                           </div>
-                        </div>
-                      );
-                    })()}
+                        ) : (
+                          <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center dark:border-slate-800 dark:bg-slate-950/40">
+                            <BookOpen className="h-7 w-7 text-slate-400" />
+                            <p className="mt-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200">
+                              {isNe
+                                ? `पृष्ठ ${pageNum} मा मुख्य रूपमा चित्र / गणितको डायग्राम छ।`
+                                : `Page ${pageNum} mainly contains illustrations or math diagrams.`}
+                            </p>
+                            <p className="mt-1 max-w-sm text-xs text-slate-500 dark:text-slate-400">
+                              {isNe
+                                ? 'सफा र पूरा पृष्ठ हेर्न छेउको मूल किताबको फोटो वा "Full PDF" प्रयोग गर्नुहोस्।'
+                                : 'Use the Original Book Page Photo beside this panel or switch to "Full PDF" for full clarity.'}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setViewMode('pdf')}
+                              className="mt-3 rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
+                            >
+                              Full PDF
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Page-Specific Textbook Figures ONLY (strictly matched to current pageNum!) */}
+                        {pageSpecificAssets.length > 0 && (
+                          <div className="mt-5 border-t border-slate-100 pt-4 space-y-3 dark:border-slate-800">
+                            <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                              {isNe
+                                ? `पृष्ठ ${pageNum} का चित्र र डायग्राम`
+                                : `Page ${pageNum} Figures & Diagrams`}
+                            </p>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                              {pageSpecificAssets.map((asset) => {
+                                const isGenerated = asset.sourceType === 'generated_illustration';
+                                const imgSrc = asset.enhancedDataUrl || asset.dataUrl;
+                                return (
+                                  <figure
+                                    key={asset.id}
+                                    className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => setZoomedPhoto({ src: imgSrc, caption: asset.caption })}
+                                      className="block w-full"
+                                    >
+                                      <img
+                                        src={imgSrc}
+                                        alt={asset.caption}
+                                        className="h-40 w-full rounded-lg bg-white object-contain"
+                                      />
+                                    </button>
+                                    <figcaption className="mt-2 space-y-1">
+                                      <span
+                                        className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                          isGenerated
+                                            ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300'
+                                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                        }`}
+                                      >
+                                        {isGenerated
+                                          ? `Illustration · Page ${asset.pageNumber}`
+                                          : `Original Figure · Page ${asset.pageNumber}`}
+                                      </span>
+                                      <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                                        {asset.caption}
+                                      </p>
+                                    </figcaption>
+                                  </figure>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex h-9 shrink-0 items-center justify-between border-t border-slate-100 bg-slate-50/70 px-3.5 text-[11px] font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-400">
+                        <span>
+                          {isNe ? `पृष्ठ ${pageNum} / ${totalPages}` : `Page ${pageNum} of ${totalPages}`}
+                        </span>
+                        <span>{isNe ? 'शब्द छान्दा अर्थ देखिन्छ' : 'Select text to look up or highlight'}</span>
+                      </div>
+                    </section>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
           )}
 

@@ -17,8 +17,10 @@ import { detectChaptersOffline } from './offlineEngine';
 import { savePdfLocally } from './offlineStorage';
 import {
   detectPrintedPageNumber,
+  extractOrderedTextFromPdfPage,
   extractPageHeading,
   getPdfJsDocumentParams,
+  renderPdfPageToCanvas,
   validatePdfBytes,
   type PdfProcessProgress,
 } from './pdfProcessor';
@@ -279,23 +281,8 @@ export async function convertPdfToSmartBookPreview(params: {
     });
 
     const page = await pdfDoc.getPage(p);
-    const textContent = await page.getTextContent();
-
-    let rawPageText = '';
-    let lastY: number | null = null;
-    for (const item of textContent.items) {
-      if (!('str' in item)) continue;
-      const y = Array.isArray(item.transform) ? Math.round(item.transform[5]) : null;
-      if (lastY !== null && y !== null && Math.abs(y - lastY) > 6) {
-        rawPageText += '\n';
-      } else if (rawPageText && !rawPageText.endsWith(' ') && !rawPageText.endsWith('\n')) {
-        rawPageText += ' ';
-      }
-      rawPageText += item.str;
-      if (y !== null) lastY = y;
-    }
-
-    let cleanedText = normalizeDevanagariText(rawPageText);
+    const orderedPageText = await extractOrderedTextFromPdfPage(page, 0);
+    let cleanedText = normalizeDevanagariText(orderedPageText);
     let sourceType: DetectedPageText['sourceType'] = cleanedText.length > 0 ? 'pdf_text' : 'empty';
     let printedPageNumber = detectPrintedPageNumber(cleanedText);
     let heading = extractPageHeading(cleanedText, p);
@@ -343,14 +330,13 @@ export async function convertPdfToSmartBookPreview(params: {
       if (typeof document === 'undefined') return null;
       const viewport = page.getViewport({ scale });
       const canvas = document.createElement('canvas');
-      canvas.width = Math.min(1600, Math.round(viewport.width));
-      canvas.height = Math.min(2200, Math.round(viewport.height));
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return null;
-      // Fill crisp white page background so transparent PDF photos/designs never render black
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+      await renderPdfPageToCanvas({
+        page,
+        canvas,
+        viewport,
+        requestedDpr: 1,
+        setCssSize: false,
+      }).promise;
       renderedCanvas = canvas;
       return canvas;
     };

@@ -41,19 +41,41 @@ export interface PdfProcessProgress {
   totalPages?: number;
 }
 
+function resolvePdfJsAssetBaseUrl(subPath: string): string {
+  const cleanSub = subPath.replace(/^\/+/, '');
+  if (typeof window !== 'undefined' && window.location) {
+    const protocol = window.location.protocol;
+    if (protocol === 'http:' || protocol === 'https:') {
+      // Absolute URL ensures pdf.worker.min.mjs (served from /assets/ or /node_modules/.vite/)
+      // never resolves ./pdfjs/wasm/ relative to the worker script path and 404s.
+      return `${window.location.origin}/${cleanSub}`;
+    }
+    try {
+      return new URL(`./${cleanSub}`, window.location.href).href;
+    } catch {
+      return `./${cleanSub}`;
+    }
+  }
+  return `./${cleanSub}`;
+}
+
 /**
  * Shared PDF.js loading configuration with offline WASM (OpenJPEG JPXDecode, JBIG2, QCMS ICC)
- * + CMap + Standard Font support so Nepali/Math JPXDecode scanned PDFs render cleanly without blank pages.
+ * + CMap + Standard Font + ICC profile support so Nepali/Math scanned & CMYK PDFs render cleanly
+ * without black or blank pages.
  */
 export function getPdfJsDocumentParams(
   source: Uint8Array | { url: string; rangeChunkSize?: number }
 ) {
   const base = {
-    cMapUrl: './pdfjs/cmaps/',
+    cMapUrl: resolvePdfJsAssetBaseUrl('pdfjs/cmaps/'),
     cMapPacked: true,
-    standardFontDataUrl: './pdfjs/standard_fonts/',
-    wasmUrl: './pdfjs/wasm/',
+    standardFontDataUrl: resolvePdfJsAssetBaseUrl('pdfjs/standard_fonts/'),
+    wasmUrl: resolvePdfJsAssetBaseUrl('pdfjs/wasm/'),
+    iccUrl: resolvePdfJsAssetBaseUrl('pdfjs/iccs/'),
     useSystemFonts: true,
+    useWasm: true,
+    useWorkerFetch: true,
     isEvalSupported: false,
   };
   if (source instanceof Uint8Array) {
@@ -66,6 +88,72 @@ export function getPdfJsDocumentParams(
     disableAutoFetch: true,
     disableStream: false,
   };
+}
+
+/**
+ * Maximum physical canvas pixel area (width * height) to prevent iOS Safari / mobile GPU
+ * canvas allocation failures that otherwise paint solid black or blank pages.
+ */
+const MAX_SAFE_CANVAS_PIXELS = 4_500_000;
+
+/**
+ * Safely renders a PDF.js v6 page onto an HTMLCanvasElement with:
+ * - Dynamic DPR capped to device memory limits (crisp up to 2x, never black on iPhone/iPad)
+ * - Exact pdfjs-dist v6 `transform` + `background: '#ffffff'` parameters
+ * - Explicit white page pre-fill across the full physical pixel buffer
+ */
+export function renderPdfPageToCanvas(params: {
+  page: pdfjsLib.PDFPageProxy;
+  canvas: HTMLCanvasElement;
+  viewport: ReturnType<pdfjsLib.PDFPageProxy['getViewport']>;
+  requestedDpr?: number;
+  setCssSize?: boolean;
+}): { cancel: () => void; promise: Promise<void> } {
+  const { page, canvas, viewport, requestedDpr, setCssSize = true } = params;
+  const cssWidth = Math.max(1, Math.floor(viewport.width));
+  const cssHeight = Math.max(1, Math.floor(viewport.height));
+
+  const rawDpr =
+    typeof requestedDpr === 'number' && requestedDpr > 0
+      ? requestedDpr
+      : typeof window !== 'undefined'
+        ? Math.min(window.devicePixelRatio || 1, 2)
+        : 1;
+
+  const baseArea = cssWidth * cssHeight;
+  const maxDprForBudget =
+    baseArea > 0 ? Math.sqrt(MAX_SAFE_CANVAS_PIXELS / baseArea) : 1;
+  const effectiveDpr = Math.max(0.75, Math.min(rawDpr, maxDprForBudget));
+
+  const physicalWidth = Math.max(1, Math.floor(cssWidth * effectiveDpr));
+  const physicalHeight = Math.max(1, Math.floor(cssHeight * effectiveDpr));
+
+  canvas.width = physicalWidth;
+  canvas.height = physicalHeight;
+  if (setCssSize) {
+    canvas.style.width = `${cssWidth}px`;
+    canvas.style.height = `${cssHeight}px`;
+  }
+
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (ctx) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, physicalWidth, physicalHeight);
+  }
+
+  const transform =
+    Math.abs(effectiveDpr - 1) > 0.001
+      ? [effectiveDpr, 0, 0, effectiveDpr, 0, 0]
+      : undefined;
+
+  return page.render({
+    canvas,
+    viewport,
+    transform,
+    background: '#ffffff',
+    intent: 'display',
+  });
 }
 
 function validatePdfHeadAndTail(
@@ -304,25 +392,177 @@ async function runOfflineTesseractOcr(canvas: HTMLCanvasElement): Promise<string
   }
 }
 
-async function extractTextFromPdfPage(page: pdfjsLib.PDFPageProxy): Promise<string> {
+interface VisualTextToken {
+  str: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Multiply two 2D affine transform matrices [a, b, c, d, e, f] (same convention as PDF.js Util.transform).
+ */
+function multiplyAffine(m1: number[], m2: number[]): number[] {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+/**
+ * Extracts text from a PDF page in strict visual reading order (top-to-bottom, left-to-right),
+ * matching the actual printed page layout rather than the arbitrary internal PDF stream order.
+ * Fixes jumbled ("नीचे ऊपर") text in Math/Science/CDC textbooks with boxes, headers, and diagrams.
+ */
+export async function extractOrderedTextFromPdfPage(
+  page: pdfjsLib.PDFPageProxy,
+  rotation = 0
+): Promise<string> {
+  const viewport = page.getViewport({ scale: 1, rotation });
   const textContent = await page.getTextContent();
-  let rawPageText = '';
-  let lastY: number | null = null;
-  for (const item of textContent.items) {
-    if (!('str' in item)) continue;
-    const y = Array.isArray(item.transform) ? Math.round(item.transform[5]) : null;
-    if (lastY !== null && y !== null && Math.abs(y - lastY) > 6) {
-      rawPageText += '\n';
-    } else if (rawPageText && !rawPageText.endsWith(' ') && !rawPageText.endsWith('\n')) {
-      rawPageText += ' ';
-    }
-    rawPageText += item.str;
-    if ('hasEOL' in item && item.hasEOL && !rawPageText.endsWith('\n')) {
-      rawPageText += '\n';
-    }
-    if (y !== null) lastY = y;
+  const vpTransform = Array.isArray(viewport.transform)
+    ? (viewport.transform as number[])
+    : [1, 0, 0, -1, 0, viewport.height];
+
+  const tokens: VisualTextToken[] = [];
+  for (const rawItem of textContent.items) {
+    if (!('str' in rawItem)) continue;
+    const textStr = rawItem.str;
+    if (!textStr || !textStr.trim()) continue;
+
+    const itemTransform = Array.isArray(rawItem.transform)
+      ? (rawItem.transform as number[])
+      : [12, 0, 0, 12, 0, 0];
+    const tx = multiplyAffine(vpTransform, itemTransform);
+
+    const fontHeight = Math.max(
+      6,
+      Math.hypot(tx[2], tx[3]) || Math.hypot(itemTransform[0], itemTransform[1]) || 12
+    );
+    const width =
+      typeof rawItem.width === 'number' && rawItem.width > 0
+        ? rawItem.width
+        : Math.max(4, textStr.length * fontHeight * 0.48);
+
+    // tx[4], tx[5] are the visual baseline coordinates in viewport space (y=0 at top, increasing downward)
+    tokens.push({
+      str: textStr,
+      x: tx[4],
+      y: tx[5],
+      width,
+      height: fontHeight,
+    });
   }
-  return normalizeNepaliPdfText(rawPageText);
+
+  if (tokens.length === 0) return '';
+
+  // Sort roughly top-to-bottom first, then cluster tokens onto the same visual line
+  tokens.sort((a, b) => {
+    const dy = a.y - b.y;
+    if (Math.abs(dy) > 2) return dy;
+    return a.x - b.x;
+  });
+
+  interface VisualLine {
+    y: number;
+    height: number;
+    tokens: VisualTextToken[];
+  }
+
+  const lines: VisualLine[] = [];
+  for (const token of tokens) {
+    let matchedLine: VisualLine | null = null;
+    let bestDy = Number.POSITIVE_INFINITY;
+
+    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 12); i--) {
+      const candidate = lines[i];
+      const tolerance = Math.max(4.5, Math.min(candidate.height, token.height) * 0.55);
+      const dy = Math.abs(token.y - candidate.y);
+      if (dy <= tolerance && dy < bestDy) {
+        bestDy = dy;
+        matchedLine = candidate;
+      }
+    }
+
+    if (matchedLine) {
+      matchedLine.tokens.push(token);
+      // Keep running average Y so slightly tilted scans stay aligned
+      const n = matchedLine.tokens.length;
+      matchedLine.y = (matchedLine.y * (n - 1) + token.y) / n;
+      matchedLine.height = Math.max(matchedLine.height, token.height);
+    } else {
+      lines.push({
+        y: token.y,
+        height: token.height,
+        tokens: [token],
+      });
+    }
+  }
+
+  // Final strict top-to-bottom sort of lines
+  lines.sort((a, b) => a.y - b.y);
+
+  const outputLines: string[] = [];
+  let prevLine: VisualLine | null = null;
+
+  for (const line of lines) {
+    // Sort tokens strictly left-to-right inside each visual line
+    line.tokens.sort((a, b) => a.x - b.x);
+
+    let lineText = '';
+    let prevToken: VisualTextToken | null = null;
+
+    for (const tok of line.tokens) {
+      const cleanTok = tok.str.replace(/\s+/g, ' ');
+      if (!cleanTok.trim()) continue;
+
+      if (prevToken) {
+        const prevRight = prevToken.x + prevToken.width;
+        const gap = tok.x - prevRight;
+        const avgCharW = Math.max(3.5, (prevToken.height + tok.height) * 0.24);
+
+        if (gap > avgCharW * 4.5) {
+          // Wide visual column gap (common in Math tables / exercises)
+          lineText += '   ';
+        } else if (
+          gap > avgCharW * 0.22 &&
+          !lineText.endsWith(' ') &&
+          !cleanTok.startsWith(' ')
+        ) {
+          lineText += ' ';
+        }
+      }
+
+      lineText += cleanTok;
+      prevToken = tok;
+    }
+
+    const trimmedLine = lineText.replace(/[ \t]{4,}/g, '   ').trim();
+    if (!trimmedLine) continue;
+
+    if (prevLine) {
+      const verticalGap = line.y - prevLine.y;
+      const baseLineH = Math.max(10, (prevLine.height + line.height) * 0.5);
+      // Insert a clean blank line when there is a noticeable paragraph / section break on the page
+      if (verticalGap > baseLineH * 1.85) {
+        outputLines.push('');
+      }
+    }
+
+    outputLines.push(trimmedLine);
+    prevLine = line;
+  }
+
+  return normalizeNepaliPdfText(outputLines.join('\n'));
+}
+
+async function extractTextFromPdfPage(page: pdfjsLib.PDFPageProxy): Promise<string> {
+  return extractOrderedTextFromPdfPage(page, 0);
 }
 
 /**
@@ -383,19 +623,18 @@ export async function inspectPdfPagesOffline(params: {
       try {
         const viewport = page.getViewport({ scale: 1.5 });
         const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-          const ocrText = await runOfflineTesseractOcr(canvas);
-          if (ocrText.length > text.length) {
-            text = ocrText;
-            sourceType = 'ocr_tesseract';
-            ocrCount++;
-          }
+        await renderPdfPageToCanvas({
+          page,
+          canvas,
+          viewport,
+          requestedDpr: 1,
+          setCssSize: false,
+        }).promise;
+        const ocrText = await runOfflineTesseractOcr(canvas);
+        if (ocrText.length > text.length) {
+          text = ocrText;
+          sourceType = 'ocr_tesseract';
+          ocrCount++;
         }
       } catch {
         // Continue gracefully
@@ -552,15 +791,14 @@ export async function processAndIndexBookOffline(params: {
       const scale = Math.max(0.4, Math.min(1.3, targetWidth / Math.max(1, baseVp.width)));
       const vp = coverPage.getViewport({ scale });
       const coverCanvas = document.createElement('canvas');
-      coverCanvas.width = Math.round(vp.width);
-      coverCanvas.height = Math.round(vp.height);
-      const coverCtx = coverCanvas.getContext('2d');
-      if (coverCtx) {
-        coverCtx.fillStyle = '#ffffff';
-        coverCtx.fillRect(0, 0, coverCanvas.width, coverCanvas.height);
-        await coverPage.render({ canvasContext: coverCtx, viewport: vp, canvas: coverCanvas }).promise;
-        coverImageDataUrl = coverCanvas.toDataURL('image/jpeg', 0.84);
-      }
+      await renderPdfPageToCanvas({
+        page: coverPage,
+        canvas: coverCanvas,
+        viewport: vp,
+        requestedDpr: 1,
+        setCssSize: false,
+      }).promise;
+      coverImageDataUrl = coverCanvas.toDataURL('image/jpeg', 0.86);
     } catch {
       // Non-fatal — fall back to default subject cover if canvas unavailable
     }
@@ -635,19 +873,18 @@ export async function processAndIndexBookOffline(params: {
       try {
         const viewport = page.getViewport({ scale: 1.5 });
         const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-          const ocrText = await runOfflineTesseractOcr(canvas);
-          if (ocrText.length > extractedText.length) {
-            extractedText = ocrText;
-            sourceType = 'ocr_tesseract';
-            ocrPagesCount++;
-          }
+        await renderPdfPageToCanvas({
+          page,
+          canvas,
+          viewport,
+          requestedDpr: 1,
+          setCssSize: false,
+        }).promise;
+        const ocrText = await runOfflineTesseractOcr(canvas);
+        if (ocrText.length > extractedText.length) {
+          extractedText = ocrText;
+          sourceType = 'ocr_tesseract';
+          ocrPagesCount++;
         }
       } catch {
         // Continue gracefully if scanned page cannot be OCR'd offline

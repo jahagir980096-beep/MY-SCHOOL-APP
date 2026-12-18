@@ -20,7 +20,7 @@ import {
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-import { getPdfJsDocumentParams } from '../lib/pdfProcessor';
+import { getPdfJsDocumentParams, renderPdfPageToCanvas } from '../lib/pdfProcessor';
 import {
   addIslamicNote,
   deleteIslamicNote,
@@ -194,6 +194,7 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
 
   // PDF reader state
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const activeRenderTaskRef = useRef<{ cancel: () => void; promise: Promise<void> } | null>(null);
   const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
   const [resolvedFormat, setResolvedFormat] = useState<EducationCatalogBook['format']>(book.format);
   const [totalPages, setTotalPages] = useState(0);
@@ -431,30 +432,46 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
     };
   }, [book.id, book.format]);
 
-  // Render active PDF page onto canvas
+  // Render active PDF page onto canvas safely with PDF.js v6 transform + white background
   useEffect(() => {
     if (resolvedFormat !== 'pdf' || loading || !pdfDocRef.current || !canvasRef.current) return;
     let cancelled = false;
+    let localRenderTask: { cancel: () => void; promise: Promise<void> } | null = null;
     setRenderingPage(true);
 
     const render = async () => {
       try {
+        if (activeRenderTaskRef.current) {
+          const prevTask = activeRenderTaskRef.current;
+          activeRenderTaskRef.current = null;
+          try {
+            prevTask.cancel();
+            await prevTask.promise;
+          } catch {
+            // Expected cancellation during rapid page turn
+          }
+          if (cancelled) return;
+        }
+
         const doc = pdfDocRef.current;
         if (!doc) return;
         const page = await doc.getPage(currentPage);
         if (cancelled) return;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const viewport = page.getViewport({ scale: zoom });
         const canvas = canvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${Math.floor(viewport.width)}px`;
-        canvas.style.height = `${Math.floor(viewport.height)}px`;
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+        if (!canvas || cancelled) return;
+
+        localRenderTask = renderPdfPageToCanvas({
+          page,
+          canvas,
+          viewport,
+          setCssSize: true,
+        });
+        activeRenderTaskRef.current = localRenderTask;
+        await localRenderTask.promise;
+        if (activeRenderTaskRef.current === localRenderTask) {
+          activeRenderTaskRef.current = null;
+        }
       } catch {
         // non-fatal render abort during rapid page turn
       } finally {
@@ -465,6 +482,7 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
     void render();
     return () => {
       cancelled = true;
+      localRenderTask?.cancel();
     };
   }, [resolvedFormat, currentPage, zoom, loading]);
 

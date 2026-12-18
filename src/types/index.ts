@@ -547,7 +547,9 @@ export type ActiveView =
   | 'setup-guide'
   | 'nepali-sign-language'
   | 'nepali-calendar'
-  | 'about';
+  | 'about'
+  | 'super-admin'
+  | 'admin-portal';
 
 export interface AmmaParaAyah {
   number: number;

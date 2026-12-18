@@ -40,6 +40,7 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SchoolProvider, useSchool } from './context/SchoolContext';
 import { AuthScreen } from './components/AuthScreen';
+import { SuperAdminLoginPortal } from './components/SuperAdminLoginPortal';
 import { BrandLogo } from './components/BrandLogo';
 import { ParentAuthLockModal } from './components/ParentAuthLockModal';
 import { SmartCalculatorPanel, type CalculatorMode } from './components/SmartCalculatorPanel';
@@ -141,6 +142,9 @@ const SetupGuideView = lazy(() =>
 const AboutAppView = lazy(() =>
   import('./components/AboutAppView').then((m) => ({ default: m.AboutAppView }))
 );
+const SuperAdminDashboard = lazy(() =>
+  import('./components/SuperAdminDashboard').then((m) => ({ default: m.SuperAdminDashboard }))
+);
 
 function WorkspaceShell() {
   const {
@@ -175,6 +179,11 @@ function WorkspaceShell() {
     preferredLanguage,
     setPreferredLanguage,
     onlineAiStatus,
+    adminPortalOpen,
+    adminPortalRequestedTab,
+    openAdminPortalLogin,
+    adminRole,
+    adminSessionVerified,
   } = useSchool();
 
   const isNe = preferredLanguage === 'ne';
@@ -195,6 +204,28 @@ function WorkspaceShell() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [calculatorMode, setCalculatorMode] = useState<CalculatorMode>('normal');
+  const secretFooterTapRef = React.useRef<{ count: number; lastTapAt: number }>({
+    count: 0,
+    lastTapAt: 0,
+  });
+
+  const handleSecretFooterTap = () => {
+    const now = Date.now();
+    if (now - secretFooterTapRef.current.lastTapAt > 2500) {
+      secretFooterTapRef.current.count = 1;
+    } else {
+      secretFooterTapRef.current.count += 1;
+    }
+    secretFooterTapRef.current.lastTapAt = now;
+    if (secretFooterTapRef.current.count >= 5) {
+      secretFooterTapRef.current.count = 0;
+      if (adminSessionVerified && (adminRole === 'super_admin' || adminRole === 'admin')) {
+        setActiveView(adminRole === 'super_admin' ? 'super-admin' : 'admin-portal');
+      } else {
+        openAdminPortalLogin('super_admin');
+      }
+    }
+  };
 
   const languageOptions: Array<{
     code: 'ne' | 'en' | 'ur';
@@ -309,6 +340,38 @@ function WorkspaceShell() {
             Loading My Smart School Nepal...
           </p>
         </div>
+      </div>
+    );
+  }
+
+  if (adminPortalOpen) {
+    return <SuperAdminLoginPortal initialTab={adminPortalRequestedTab} />;
+  }
+
+  // Allow verified Super Admin / Normal Admin to access the Master Dashboard directly
+  // without needing a local Student/Parent session first.
+  if (
+    !user &&
+    adminSessionVerified &&
+    (adminRole === 'super_admin' || adminRole === 'admin') &&
+    (activeView === 'super-admin' || activeView === 'admin-portal')
+  ) {
+    return (
+      <div className="min-h-screen bg-[#F6FAF8] p-4 sm:p-6 dark:bg-[#101413]">
+        <Suspense
+          fallback={
+            <div className="flex min-h-[60vh] items-center justify-center text-sm font-semibold text-[#005F56] dark:text-[#7DD6C9]">
+              Loading Administrative Dashboard...
+            </div>
+          }
+        >
+          <SuperAdminDashboard />
+        </Suspense>
+        {toastMessage && (
+          <div className="fixed bottom-5 right-5 z-50 rounded-xl border border-slate-200 bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg dark:border-slate-700 dark:bg-white dark:text-slate-900">
+            {toastMessage}
+          </div>
+        )}
       </div>
     );
   }
@@ -569,6 +632,8 @@ function WorkspaceShell() {
     'update-center': tr('अफलाइन अपडेट केन्द्र', 'Offline Update Center', 'آف لائن اپ ڈیٹ مرکز'),
     'setup-guide': tr('Windows .EXE / .ZIP डाउनलोड', 'Windows .EXE / .ZIP Download', 'ایپ اور فائل ڈاؤن لوڈ'),
     about: tr('MY SMART SCHOOL बारे जानकारी', 'About MY SMART SCHOOL', 'MY SMART SCHOOL کے بارے میں'),
+    'super-admin': tr('Super Admin Master Dashboard', 'Super Admin Master Dashboard', 'سپر ایڈمن ڈیش بورڈ'),
+    'admin-portal': tr('Admin Portal', 'Authorized Admin Portal', 'ایڈمن پورٹل'),
   };
 
   const dateChipText =
@@ -1419,6 +1484,15 @@ function WorkspaceShell() {
               {activeView === 'update-center' && effectiveRole === 'parent' && <UpdateCenterView />}
               {activeView === 'setup-guide' && <SetupGuideView />}
               {activeView === 'about' && <AboutAppView />}
+              {(activeView === 'super-admin' || activeView === 'admin-portal') &&
+                (adminSessionVerified && (adminRole === 'super_admin' || adminRole === 'admin') ? (
+                  <SuperAdminDashboard />
+                ) : (
+                  <SuperAdminLoginPortal
+                    initialTab={activeView === 'admin-portal' ? 'admin' : 'super_admin'}
+                    onBack={() => setActiveView('dashboard')}
+                  />
+                ))}
             </Suspense>
           </main>
 
@@ -1444,10 +1518,27 @@ function WorkspaceShell() {
                   </a>
                 </span>
               </div>
-              <div className="flex items-center justify-center gap-3 text-xs sm:justify-end">
-                <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
+              <div className="flex flex-wrap items-center justify-center gap-3 text-xs sm:justify-end">
+                <span
+                  onClick={handleSecretFooterTap}
+                  className="font-mono-num text-[11px] text-slate-500 select-none dark:text-slate-400"
+                >
                   v{APP_INFO.version}
                 </span>
+                {adminSessionVerified && (adminRole === 'super_admin' || adminRole === 'admin') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveView(adminRole === 'super_admin' ? 'super-admin' : 'admin-portal')
+                    }
+                    className="inline-flex items-center gap-1 font-semibold text-[#005F56] hover:underline dark:text-[#7DD6C9]"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>
+                      {adminRole === 'super_admin' ? 'Super Admin Dashboard' : 'Admin Portal'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setActiveView('about')}
