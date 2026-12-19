@@ -91,6 +91,9 @@ const QuranNepaliBookView = lazy(() =>
 const IslamicEducationView = lazy(() =>
   import('./components/IslamicEducationView').then((m) => ({ default: m.IslamicEducationView }))
 );
+const ArabiHindiKoshView = lazy(() =>
+  import('./components/ArabiHindiKoshView').then((m) => ({ default: m.ArabiHindiKoshView }))
+);
 const EducationDownloadCenterView = lazy(() =>
   import('./components/EducationDownloadCenterView').then((m) => ({
     default: m.EducationDownloadCenterView,
@@ -436,6 +439,11 @@ function WorkspaceShell() {
       icon: Sparkles,
     },
     {
+      id: 'arabi-hindi-kosh',
+      label: tr('अरबी-हिंदी कोश (AR·HI·NE·UR)', 'Arabi-Hindi Kosh (4 Languages)', 'عربی-ہندی لغت (۴ زبانیں)'),
+      icon: Languages,
+    },
+    {
       id: 'nepali-sign-language',
       label: tr(
         'नेपाली सांकेतिक भाषा (Special Ed)',
@@ -584,6 +592,11 @@ function WorkspaceShell() {
       'अम्मा पारा (३०औँ पारा · नेपाली + اردو)',
       'Amma Para (Juz 30 · Nepali + Urdu)',
       'عمّ پارہ (پارہ ۳۰ · نیپالی اور اردو ترجمہ)'
+    ),
+    'arabi-hindi-kosh': tr(
+      'अरबी-हिंदी कोश — २७९ पृष्ठ (AR · HI · NE · UR)',
+      'Arabi-Hindi Kosh — 279 Pages (Arabic · Hindi · Nepali · Urdu)',
+      'عربی-ہندی لغت — ۲۷۹ صفحات (عربی · ہندی · نیپالی · اردو)'
     ),
     'quran-nepali': tr(
       'पवित्र कुरआन — ३० पारा · ११४ सूरह (नेपाली र उर्दू)',
@@ -1448,6 +1461,9 @@ function WorkspaceShell() {
               {activeView === 'grammar' && <GrammarStudioView />}
               {activeView === 'urdu-qaida' && <UrduQaidaView initialTab={urduTab} />}
               {activeView === 'amma-para' && <AmmaParaView />}
+              {activeView === 'arabi-hindi-kosh' && (
+                <ArabiHindiKoshView onBack={() => setActiveView('islamic-education')} />
+              )}
               {activeView === 'quran-nepali' && (
                 <QuranNepaliBookView onExitReader={() => setActiveView('dashboard')} />
               )}
@@ -1590,7 +1606,10 @@ function WorkspaceShell() {
               type="button"
               onClick={() => setActiveView('quran-nepali')}
               className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] sm:text-[11px] font-semibold ${
-                activeView === 'quran-nepali' || activeView === 'islamic-education' || activeView === 'amma-para'
+                activeView === 'quran-nepali' ||
+                activeView === 'islamic-education' ||
+                activeView === 'amma-para' ||
+                activeView === 'arabi-hindi-kosh'
                   ? 'text-[#005F56] dark:text-[#7DD6C9]'
                   : 'text-[#45645F] dark:text-[#889390]'
               }`}

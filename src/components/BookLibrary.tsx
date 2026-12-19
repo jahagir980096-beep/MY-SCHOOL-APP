@@ -350,6 +350,48 @@ export const BookLibrary: React.FC<{
         </button>
       </div>
 
+      {/* Arabi-Hindi Kosh (dli.language.0095 · Arabic · Hindi · Nepali · Urdu · 279 Pages) */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50/70 to-white p-4 sm:flex-row sm:items-center sm:justify-between dark:border-amber-800 dark:from-amber-950/40 dark:via-slate-900 dark:to-slate-900">
+        <div className="flex items-start gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-600 text-white font-bold text-sm shadow-xs">
+            عربي
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                {isNe ? 'अरबी-हिंदी कोश (नेपाली र उर्दू सहित)' : 'Arabi-Hindi Kosh (Arabic · Hindi · Nepali · Urdu)'}
+              </h2>
+              <span className="rounded-md bg-amber-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                279 Pages · dli.language.0095
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+              {isNe
+                ? 'القاموس العربي - الهندي: पृष्ठ n19 बाट सुरु हुने मूल स्क्यान र चारै भाषा (अरबी, हिन्दी, नेपाली, उर्दू) को टेक्स्ट रिडर।'
+                : 'القاموس العربي - الهندي: Original scanned pages (starts at n19 / xix) with 4-language clean text reader & offline caching.'}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveView('arabi-hindi-kosh')}
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-700 whitespace-nowrap"
+          >
+            <BookOpen className="h-4 w-4" />
+            <span>{isNe ? 'अरबी-हिंदी कोश खोल्नुहोस्' : 'Open Arabi-Hindi Kosh'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('islamic-education')}
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200 whitespace-nowrap"
+          >
+            <Sparkles className="h-4 w-4" />
+            <span>{isNe ? 'सबै इस्लामिक किताब' : 'All Islamic Books'}</span>
+          </button>
+        </div>
+      </div>
+
       {/* Official Nepal Government CDC Class 1 - Class 10 Auto-Downloader */}
       <NepalCdcAutoDownloader
         onBooksInstalled={async () => {

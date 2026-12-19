@@ -493,13 +493,15 @@ export function getBookOfflineStatus(book: EducationCatalogBook): {
 // DOWNLOAD SCOPE HELPERS (ALL 8 SCOPES)
 // ============================================================================
 
+function isCatalogBookDownloadable(b: EducationCatalogBook): boolean {
+  if (!b.published || !b.hasDownloadableFile) return false;
+  if (b.fileSizeBytes > 0) return true;
+  return b.sourceOrigin === 'nepal-cdc' || b.sourceOrigin === 'verified-bundle' || Boolean(getCdcFallbackInfoForBookId(b.id));
+}
+
 export function getDownloadableCatalogBooks(module?: EducationModuleId): EducationCatalogBook[] {
   return snapshot.catalog.filter(
-    (b) =>
-      b.published &&
-      b.hasDownloadableFile &&
-      b.fileSizeBytes > 0 &&
-      (!module || b.module === module)
+    (b) => isCatalogBookDownloadable(b) && (!module || b.module === module)
   );
 }
 
@@ -525,7 +527,7 @@ export function computeDownloadEverythingBreakdown(): {
   const islamicBooks = getDownloadableCatalogBooks('islamic');
   const allBooks = [...schoolBooks, ...islamicBooks];
   const unavailableExcludedCount = snapshot.catalog.filter(
-    (b) => !b.published || !b.hasDownloadableFile || b.fileSizeBytes <= 0
+    (b) => !isCatalogBookDownloadable(b)
   ).length;
 
   const schoolTotalBytes = schoolBooks.reduce((s, b) => s + b.fileSizeBytes, 0);

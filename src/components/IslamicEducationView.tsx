@@ -83,7 +83,10 @@ export const IslamicEducationView: React.FC = () => {
   );
 
   const downloadableIslamicBooks = useMemo(
-    () => islamicBooks.filter((b) => b.hasDownloadableFile && b.fileSizeBytes > 0),
+    () =>
+      islamicBooks.filter(
+        (b) => b.hasDownloadableFile && (b.fileSizeBytes > 0 || b.sourceOrigin === 'verified-bundle')
+      ),
     [islamicBooks]
   );
 
@@ -137,7 +140,7 @@ export const IslamicEducationView: React.FC = () => {
     }
   };
 
-  const handleOpenBuiltInView = (view: 'quran-nepali' | 'amma-para' | 'urdu-qaida') => {
+  const handleOpenBuiltInView = (view: 'quran-nepali' | 'amma-para' | 'urdu-qaida' | 'arabi-hindi-kosh') => {
     setActiveReaderBook(null);
     setActiveView(view);
   };
@@ -315,7 +318,7 @@ export const IslamicEducationView: React.FC = () => {
       )}
 
       {/* Quick Launch Verified Core Islamic Books */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <button
           type="button"
           onClick={() => setActiveView('quran-nepali')}
@@ -376,6 +379,27 @@ export const IslamicEducationView: React.FC = () => {
           </p>
           <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
             Arabic &amp; Urdu letters, Makhraj, Harakat, and interactive reading practice
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveView('arabi-hindi-kosh')}
+          className="text-left p-4 rounded-2xl bg-gradient-to-br from-teal-50 to-emerald-100/70 dark:from-teal-950/50 dark:to-emerald-950/40 border border-teal-300 dark:border-teal-700 hover:shadow-md transition"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-extrabold text-teal-800 dark:text-teal-300">
+              279 Pages · 4 Languages
+            </span>
+            <span dir="rtl" className="text-base font-bold text-teal-950 dark:text-teal-200" style={{ fontFamily: "'Amiri', serif" }}>
+              القاموس العربي
+            </span>
+          </div>
+          <p className="text-sm font-extrabold text-slate-900 dark:text-white mt-1">
+            अरबी-हिंदी कोश (AR·HI·NE·UR)
+          </p>
+          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+            dli.language.0095 — Original scan + 4-language text reader (starts at n19)
           </p>
         </button>
       </div>
@@ -746,9 +770,23 @@ export const IslamicEducationView: React.FC = () => {
                         type="button"
                         onClick={() => handleOpenBuiltInView(book.builtInView!)}
                         className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold transition"
-                        title={isNe ? 'पूर्ण मुसहफ / कायदा दृश्य खोल्नुहोस्' : 'Open Dedicated Interactive Mushaf / Qaida View'}
+                        title={
+                          book.builtInView === 'arabi-hindi-kosh'
+                            ? isNe
+                              ? '४-भाषा (अरबी, हिन्दी, नेपाली, उर्दू) रिडर खोल्नुहोस्'
+                              : 'Open 4-Language Reader (Arabic, Hindi, Nepali, Urdu)'
+                            : isNe
+                              ? 'पूर्ण मुसहफ / कायदा दृश्य खोल्नुहोस्'
+                              : 'Open Dedicated Interactive Mushaf / Qaida View'
+                        }
                       >
-                        {isNe ? 'मुसहफ दृश्य' : 'Mushaf View'}
+                        {book.builtInView === 'arabi-hindi-kosh'
+                          ? isNe
+                            ? '४-भाषा रिडर'
+                            : '4-Lang Reader'
+                          : isNe
+                            ? 'मुसहफ दृश्य'
+                            : 'Mushaf View'}
                       </button>
                     )}
 

@@ -5,6 +5,11 @@ import {
   getBundledIslamicCurriculumSpec,
   serializeBundledIslamicCurriculumJson,
 } from './islamicBundledBooks';
+import {
+  ARABI_HINDI_KOSH_BOOK_ID,
+  buildArabiHindiKoshCatalogBook,
+  serializeArabiHindiKoshOfflineJson,
+} from './arabiHindiKoshData';
 import type {
   EducationBookChapter,
   EducationCatalogBook,
@@ -141,6 +146,7 @@ const BUNDLED_ISLAMIC_BOOK_IDS = new Set([
   'islamic_quran_translation_nepali',
   'islamic_amma_para_juz30',
   'islamic_noorani_qaida_urdu',
+  ARABI_HINDI_KOSH_BOOK_ID,
 ]);
 
 export function isBundledIslamicBookId(bookId: string): boolean {
@@ -358,7 +364,8 @@ export function buildClientBuiltInCatalog(): EducationCatalogBook[] {
   ];
 
   const extraIslamicBooks = buildBundledIslamicCurriculumCatalogBooks();
-  return [...islamicBooks, ...extraIslamicBooks, ...schoolBooks];
+  const arabiHindiKoshBook = buildArabiHindiKoshCatalogBook();
+  return [...islamicBooks, arabiHindiKoshBook, ...extraIslamicBooks, ...schoolBooks];
 }
 
 /**
@@ -502,6 +509,9 @@ export async function loadBundledIslamicBookBytes(bookId: string): Promise<Array
         chapters,
       });
       return new TextEncoder().encode(payload).buffer;
+    }
+    if (bookId === ARABI_HINDI_KOSH_BOOK_ID) {
+      return new TextEncoder().encode(serializeArabiHindiKoshOfflineJson()).buffer;
     }
     const curriculumSpec = getBundledIslamicCurriculumSpec(bookId);
     if (curriculumSpec) {

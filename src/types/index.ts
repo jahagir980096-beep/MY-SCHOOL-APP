@@ -532,6 +532,7 @@ export type ActiveView =
   | 'dictionary'
   | 'urdu-qaida'
   | 'amma-para'
+  | 'arabi-hindi-kosh'
   | 'quran-nepali'
   | 'islamic-education'
   | 'download-center'

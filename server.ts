@@ -31,6 +31,7 @@ import {
 import type { AdminPermissions, PlatformRole } from './src/types/superAdmin.ts';
 import { SilentBackupEngine, type SilentBackupTrigger } from './src/server/silentBackupEngine.ts';
 import { registerEducationHubRoutes } from './src/server/educationHubEngine.ts';
+import { registerArchiveBookRoutes } from './src/server/archiveBookRoutes.ts';
 import {
   fetchHamroPatroCalendarFromUpstream,
   type HamroPatroCalendarPayload,
@@ -3571,6 +3572,13 @@ Requirements:
     cdcPdfCacheDir,
     requireParentAuth,
     expressRawPdf: educationHubRawParser,
+  });
+
+  // Archive.org dli.language.0095 (Arabi-Hindi Kosh, 279 pages) proxy, disk cache & 4-language extraction
+  registerArchiveBookRoutes(app, {
+    persistentDataDir: updatePaths.persistentDataDir,
+    ai,
+    hasGeminiKey: () => getGeminiKey().length > 0,
   });
 
   // Live Hamro Patro Nepali Calendar & Holiday Auto-Sync (30-min cache)

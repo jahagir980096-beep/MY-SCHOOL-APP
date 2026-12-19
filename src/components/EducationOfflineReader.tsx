@@ -68,7 +68,7 @@ interface EducationOfflineReaderProps {
   initialPage?: number;
   isOfflineAvailable: boolean;
   onClose: () => void;
-  onOpenBuiltInView?: (view: 'quran-nepali' | 'amma-para' | 'urdu-qaida') => void;
+  onOpenBuiltInView?: (view: 'quran-nepali' | 'amma-para' | 'urdu-qaida' | 'arabi-hindi-kosh') => void;
 }
 
 interface ParsedChapterJsonBook {

@@ -100,7 +100,7 @@ export interface EducationCatalogBook {
   updatedAt: string;
   createdAt: string;
   /** Optional internal link to dedicated built-in offline reader */
-  builtInView?: 'quran-nepali' | 'amma-para' | 'urdu-qaida';
+  builtInView?: 'quran-nepali' | 'amma-para' | 'urdu-qaida' | 'arabi-hindi-kosh';
   /** Marks books pre-populated from official Nepal CDC / verified bundled sources */
   sourceOrigin: 'nepal-cdc' | 'verified-bundle' | 'parent-uploaded';
 }

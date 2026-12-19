@@ -14,6 +14,11 @@ import {
   buildBundledIslamicCurriculumCatalogBooks,
   serializeBundledIslamicCurriculumJson,
 } from '../lib/islamicBundledBooks';
+import {
+  ARABI_HINDI_KOSH_BOOK_ID,
+  buildArabiHindiKoshCatalogBook,
+  serializeArabiHindiKoshOfflineJson,
+} from '../lib/arabiHindiKoshData';
 import type {
   BookContentFormat,
   BookLanguageCode,
@@ -408,6 +413,15 @@ export function registerEducationHubRoutes(
       }
     }
 
+    // 5. Arabi-Hindi Kosh (dli.language.0095 · 279 Pages · Arabic, Hindi, Nepali, Urdu)
+    const koshBook = buildArabiHindiKoshCatalogBook(downloadCounts[ARABI_HINDI_KOSH_BOOK_ID] || 0);
+    const koshBuf = Buffer.from(serializeArabiHindiKoshOfflineJson(), 'utf8');
+    out.push({
+      ...koshBook,
+      fileSizeBytes: koshBuf.length,
+      sha256: sha256Buffer(koshBuf),
+    });
+
     return out;
   };
 
@@ -589,6 +603,20 @@ export function registerEducationHubRoutes(
           fileName: curriculumAsset.fileName,
           sizeBytes: curriculumAsset.buffer.length,
           sha256: curriculumAsset.sha256,
+        },
+      };
+    }
+
+    if (book.id === ARABI_HINDI_KOSH_BOOK_ID) {
+      const koshBuf = Buffer.from(serializeArabiHindiKoshOfflineJson(), 'utf8');
+      return {
+        book,
+        asset: {
+          memoryBuffer: koshBuf,
+          contentType: 'application/json; charset=utf-8',
+          fileName: 'arabi-hindi-kosh-dli0095.json',
+          sizeBytes: koshBuf.length,
+          sha256: sha256Buffer(koshBuf),
         },
       };
     }
