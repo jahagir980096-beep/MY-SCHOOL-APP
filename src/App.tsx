@@ -62,96 +62,34 @@ import {
 import { PARENT_LOCK_MESSAGE_NE } from './lib/securityEngine';
 import type { ActiveView, Book } from './types';
 
-const StudentDashboard = lazy(() =>
-  import('./components/StudentDashboard').then((m) => ({ default: m.StudentDashboard }))
-);
-const CdcSubjectWorkspace = lazy(() =>
-  import('./components/CdcSubjectWorkspace').then((m) => ({ default: m.CdcSubjectWorkspace }))
-);
-const ScienceKnowledgeView = lazy(() =>
-  import('./components/ScienceKnowledgeView').then((m) => ({ default: m.ScienceKnowledgeView }))
-);
-const ComputerSubjectView = lazy(() =>
-  import('./components/ComputerSubjectView').then((m) => ({ default: m.ComputerSubjectView }))
-);
-const GamesArcadeView = lazy(() =>
-  import('./components/GamesArcadeView').then((m) => ({ default: m.GamesArcadeView }))
-);
-const HelloEnglishView = lazy(() =>
-  import('./components/HelloEnglishView').then((m) => ({ default: m.HelloEnglishView }))
-);
-const DictionaryView = lazy(() =>
-  import('./components/DictionaryView').then((m) => ({ default: m.DictionaryView }))
-);
-const UrduQaidaView = lazy(() =>
-  import('./components/UrduQaidaView').then((m) => ({ default: m.UrduQaidaView }))
-);
-const AmmaParaView = lazy(() =>
-  import('./components/AmmaParaView').then((m) => ({ default: m.AmmaParaView }))
-);
-const QuranNepaliBookView = lazy(() =>
-  import('./components/QuranNepaliBookView').then((m) => ({ default: m.QuranNepaliBookView }))
-);
-const IslamicEducationView = lazy(() =>
-  import('./components/IslamicEducationView').then((m) => ({ default: m.IslamicEducationView }))
-);
-const ArabiHindiKoshView = lazy(() =>
-  import('./components/ArabiHindiKoshView').then((m) => ({ default: m.ArabiHindiKoshView }))
-);
-const EducationDownloadCenterView = lazy(() =>
-  import('./components/EducationDownloadCenterView').then((m) => ({
-    default: m.EducationDownloadCenterView,
-  }))
-);
-const GrammarStudioView = lazy(() =>
-  import('./components/GrammarStudioView').then((m) => ({ default: m.GrammarStudioView }))
-);
-const NepaliSignLanguageView = lazy(() =>
-  import('./components/NepaliSignLanguageView').then((m) => ({
-    default: m.NepaliSignLanguageView,
-  }))
-);
-const NepaliCalendarView = lazy(() =>
-  import('./components/NepaliCalendarView').then((m) => ({
-    default: m.NepaliCalendarView,
-  }))
-);
-const ParentDashboard = lazy(() =>
-  import('./components/ParentDashboard').then((m) => ({ default: m.ParentDashboard }))
-);
-const BookLibrary = lazy(() =>
-  import('./components/BookLibrary').then((m) => ({ default: m.BookLibrary }))
-);
-const PdfLoaderView = lazy(() =>
-  import('./components/PdfLoaderView').then((m) => ({ default: m.PdfLoaderView }))
-);
-const PdfReaderView = lazy(() =>
-  import('./components/PdfReaderView').then((m) => ({ default: m.PdfReaderView }))
-);
-const AiTeacherView = lazy(() =>
-  import('./components/AiTeacherView').then((m) => ({ default: m.AiTeacherView }))
-);
-const QuestionAnswerView = lazy(() =>
-  import('./components/QuestionAnswerView').then((m) => ({ default: m.QuestionAnswerView }))
-);
-const PracticeExamView = lazy(() =>
-  import('./components/PracticeExamView').then((m) => ({ default: m.PracticeExamView }))
-);
-const HomeworkView = lazy(() =>
-  import('./components/HomeworkView').then((m) => ({ default: m.HomeworkView }))
-);
-const UpdateCenterView = lazy(() =>
-  import('./components/UpdateCenterView').then((m) => ({ default: m.UpdateCenterView }))
-);
-const SetupGuideView = lazy(() =>
-  import('./components/SetupGuideView').then((m) => ({ default: m.SetupGuideView }))
-);
-const AboutAppView = lazy(() =>
-  import('./components/AboutAppView').then((m) => ({ default: m.AboutAppView }))
-);
-const SuperAdminDashboard = lazy(() =>
-  import('./components/SuperAdminDashboard').then((m) => ({ default: m.SuperAdminDashboard }))
-);
+import { StudentDashboard } from './components/StudentDashboard';
+import { CdcSubjectWorkspace } from './components/CdcSubjectWorkspace';
+import { ScienceKnowledgeView } from './components/ScienceKnowledgeView';
+import { ComputerSubjectView } from './components/ComputerSubjectView';
+import { GamesArcadeView } from './components/GamesArcadeView';
+import { HelloEnglishView } from './components/HelloEnglishView';
+import { DictionaryView } from './components/DictionaryView';
+import { UrduQaidaView } from './components/UrduQaidaView';
+import { AmmaParaView } from './components/AmmaParaView';
+import { QuranNepaliBookView } from './components/QuranNepaliBookView';
+import { IslamicEducationView } from './components/IslamicEducationView';
+import { ArabiHindiKoshView } from './components/ArabiHindiKoshView';
+import { EducationDownloadCenterView } from './components/EducationDownloadCenterView';
+import { GrammarStudioView } from './components/GrammarStudioView';
+import { NepaliSignLanguageView } from './components/NepaliSignLanguageView';
+import { NepaliCalendarView } from './components/NepaliCalendarView';
+import { ParentDashboard } from './components/ParentDashboard';
+import { BookLibrary } from './components/BookLibrary';
+import { PdfLoaderView } from './components/PdfLoaderView';
+import { PdfReaderView } from './components/PdfReaderView';
+import { AiTeacherView } from './components/AiTeacherView';
+import { QuestionAnswerView } from './components/QuestionAnswerView';
+import { PracticeExamView } from './components/PracticeExamView';
+import { HomeworkView } from './components/HomeworkView';
+import { UpdateCenterView } from './components/UpdateCenterView';
+import { SetupGuideView } from './components/SetupGuideView';
+import { AboutAppView } from './components/AboutAppView';
+import { SuperAdminDashboard } from './components/SuperAdminDashboard';
 
 function WorkspaceShell() {
   const {
