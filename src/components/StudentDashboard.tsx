@@ -15,6 +15,7 @@ import {
   Gamepad2,
   Keyboard,
   MessageSquareText,
+  Mic,
   Monitor,
   Play,
   Sparkles,
@@ -446,7 +447,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </div>
           </button>
 
-          {/* Pillar 3: Kids Games & Sports Arena */}
+          {/* Pillar 3: Kids Games & 1,200+ Math Arena */}
           <button
             type="button"
             onClick={() => setActiveView('games')}
@@ -457,15 +458,15 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 <Gamepad2 className="h-5 w-5" />
               </div>
               <span className="font-mono-num text-xs font-bold text-amber-700 dark:text-amber-300">
-                {tr('५ खेलहरू', '5 Games', '۵ گیمز')}
+                {tr('१,२००+ प्रश्न', '1,200+ Math & Games', '۱,۲۰۰+ ریاضی اور گیمز')}
               </span>
             </div>
             <div className="mt-4">
               <h3 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
-                {tr('खेलकूद एरिना', 'Kids Games & Sports', 'کھیل کود ایرینا')}
+                {tr('गणित र खेलकूद एरिना', '1,200+ Math & Sports Games', 'ریاضی اور کھیل کود ایرینا')}
               </h3>
               <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
-                {tr('Math Rocket, Typing Meteor, Memory र Sports GK', 'Math Rocket, Typing Sprint, Memory & Sports GK', 'ریاضی راکٹ، ٹائپنگ، میموری اور اسپورٹس')}
+                {tr('१,२००+ गणित र शब्द समस्या (नेपाली आवाज), १५० लेभल र खेलकूद', '1,200+ Random Math & Word Problems (Nepali Audio), 150 Levels & Sports', '۱,۲۰۰+ ریاضی اور کہانی کے سوالات، ۱۵۰ لیولز اور گیمز')}
               </p>
             </div>
           </button>
@@ -548,6 +549,39 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 {tr('कक्षा १–१० · २६ किताब, दुआ र सीरत', 'Grades 1–10 · 26 Books, Duas & Seerat', 'کلاس ۱–۱۰ · ۲۶ کتابیں اور دعائیں')}
               </p>
             </div>
+          </button>
+          {/* Pillar 7: Hello English Speaking & 1,140+ Games */}
+          <button
+            type="button"
+            onClick={() => setActiveView('hello-english')}
+            className="sm:col-span-2 lg:col-span-3 mss-glass-card group flex flex-wrap items-center justify-between gap-4 rounded-2xl border-[#005F56]/35 p-5 text-left transition hover:-translate-y-0.5 hover:border-[#005F56] dark:border-[#7DD6C9]/35 dark:hover:border-[#7DD6C9]"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#C7EAE3] text-[#005F56] dark:bg-[#2F4F4A] dark:text-[#ACFFF2]">
+                <Mic className="h-6 w-6" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+                    {tr('Hello English · बोल्ने र सिक्ने अभ्यास', 'Hello English · Speaking & Practice Studio', 'ہیلو انگلش · بولنے اور مشق کا اسٹوڈیو')}
+                  </h3>
+                  <span className="font-mono-num text-xs font-extrabold text-[#005F56] dark:text-[#7DD6C9]">
+                    1,140+ {tr('खेल र वाक्य', 'Challenges', 'مشقیں')}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                  {tr(
+                    'अङ्ग्रेजी सुन्नुहोस्, माइकमा बोलेर उच्चारण जाँच्नुहोस्, वाक्य जोड्ने खेल र १२ युनिट अभ्यास',
+                    'Listen & speak into microphone with instant scoring, build sentences, and play 12 English units',
+                    'انگلش سنیں، مائیک میں بول کر تلفظ چیک کریں، جملے بنائیں اور ۱۲ یونٹس مکمل کریں'
+                  )}
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#005F56] dark:text-[#7DD6C9] shrink-0">
+              <span>{tr('सुरु गर्नुहोस्', 'Start Speaking', 'شروع کریں')}</span>
+              <ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
+            </span>
           </button>
         </div>
       </section>

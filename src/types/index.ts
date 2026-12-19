@@ -525,6 +525,7 @@ export interface Assignment {
 export type ActiveView =
   | 'dashboard'
   | 'games'
+  | 'hello-english'
   | 'cdc-subject'
   | 'science-knowledge'
   | 'computer'

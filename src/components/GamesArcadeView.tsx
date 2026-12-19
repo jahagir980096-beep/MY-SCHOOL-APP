@@ -3,26 +3,63 @@ import {
   ArrowLeft,
   Brain,
   CheckCircle2,
+  Compass,
   Flame,
   Gamepad2,
+  Grid,
   Heart,
+  HelpCircle,
   Keyboard,
   Lightbulb,
+  Mic,
   Play,
   Rocket,
   RotateCcw,
+  Scale,
   Sparkles,
   Star,
   Timer,
   Trophy,
   Volume2,
   VolumeX,
+  XCircle,
   Zap,
 } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import { toNepaliDigits } from '../lib/nepalDateUtils';
+import {
+  MATH_WORLDS,
+  TOTAL_MATH_LEVELS,
+  TOTAL_MATH_PRACTICE_CHALLENGES,
+  generateBubbleSumRound,
+  generateCompareMath,
+  generateQuestionForLevel,
+  generateRandomMathChallenge,
+  generateTrueFalseMath,
+  getWorldForLevel,
+  numberToNepaliWords,
+  type BubbleSumRound,
+  type CompareMathRound,
+  type MathArenaQuestion,
+  type MathChallengeCategory,
+  type MathPracticeChallenge,
+  type TrueFalseMathRound,
+} from '../lib/mathArenaData';
+import { HELLO_ENGLISH_TOTAL_COUNT } from '../lib/helloEnglishData';
+import { speakTextHybrid, stopSpeaking } from '../lib/voiceAndAi';
 
-type GameId = 'hub' | 'math-rocket' | 'typing-meteor' | 'memory-flip' | 'word-sprint' | 'sports-quiz';
+type GameId =
+  | 'hub'
+  | 'math-1000-practice'
+  | 'math-levels'
+  | 'math-rocket'
+  | 'math-true-false'
+  | 'math-compare'
+  | 'math-bubble'
+  | 'typing-meteor'
+  | 'memory-flip'
+  | 'word-sprint'
+  | 'sports-quiz';
 type GamePhase = 'TITLE_MENU' | 'PLAYING' | 'GAME_OVER';
 
 interface ArcadeStats {
@@ -34,7 +71,12 @@ interface ArcadeStats {
 const DEFAULT_STATS: ArcadeStats = {
   totalStars: 0,
   bestScores: {
+    'math-1000-practice': 0,
+    'math-levels': 0,
     'math-rocket': 0,
+    'math-true-false': 0,
+    'math-compare': 0,
+    'math-bubble': 0,
     'typing-meteor': 0,
     'memory-flip': 0,
     'word-sprint': 0,
@@ -42,6 +84,73 @@ const DEFAULT_STATS: ArcadeStats = {
   },
   gamesPlayed: 0,
 };
+
+interface MathPracticeProgress {
+  solvedCount: number;
+  attemptedCount: number;
+  bestStreak: number;
+}
+
+function getMathPracticeKey(studentId?: string | null): string {
+  return `mss_math_1000_practice_v1_${studentId || 'guest'}`;
+}
+
+function loadMathPracticeProgress(studentId?: string | null): MathPracticeProgress {
+  try {
+    const raw = localStorage.getItem(getMathPracticeKey(studentId));
+    if (!raw) return { solvedCount: 0, attemptedCount: 0, bestStreak: 0 };
+    const parsed = JSON.parse(raw) as Partial<MathPracticeProgress>;
+    return {
+      solvedCount: Number(parsed.solvedCount) || 0,
+      attemptedCount: Number(parsed.attemptedCount) || 0,
+      bestStreak: Number(parsed.bestStreak) || 0,
+    };
+  } catch {
+    return { solvedCount: 0, attemptedCount: 0, bestStreak: 0 };
+  }
+}
+
+function saveMathPracticeProgress(
+  studentId: string | null | undefined,
+  data: MathPracticeProgress
+): void {
+  try {
+    localStorage.setItem(getMathPracticeKey(studentId), JSON.stringify(data));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getMathLevelStarsKey(studentId?: string | null): string {
+  return `mss_math_levels_stars_v1_${studentId || 'guest'}`;
+}
+
+function loadMathLevelStars(studentId?: string | null): Record<number, number> {
+  try {
+    const raw = localStorage.getItem(getMathLevelStarsKey(studentId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<number, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const lv = Number(k);
+      const stars = Number(v);
+      if (lv >= 1 && lv <= TOTAL_MATH_LEVELS && stars > 0) {
+        out[lv] = Math.min(3, Math.round(stars));
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveMathLevelStars(studentId: string | null | undefined, map: Record<number, number>): void {
+  try {
+    localStorage.setItem(getMathLevelStarsKey(studentId), JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function getStatsKey(studentId?: string | null): string {
   return `mss_games_arcade_stats_v1_${studentId || 'guest'}`;
@@ -467,7 +576,7 @@ const SPORTS_NEPAL_QUIZ: QuizItem[] = [
 // MAIN COMPONENT: GAMES & SPORTS ARCADE
 // ============================================================================
 export const GamesArcadeView: React.FC = () => {
-  const { activeClassroom, activeStudent, preferredLanguage } = useSchool();
+  const { activeClassroom, activeStudent, preferredLanguage, setActiveView } = useSchool();
   const isNe = preferredLanguage === 'ne';
   const isUr = preferredLanguage === 'ur';
   const tr = (ne: string, en: string, ur: string) => (isUr ? ur : isNe ? ne : en);
@@ -476,15 +585,45 @@ export const GamesArcadeView: React.FC = () => {
   const [activeGame, setActiveGame] = useState<GameId>('hub');
   const [muted, setMuted] = useState(false);
   const [stats, setStats] = useState<ArcadeStats>(() => loadArcadeStats(activeStudent?.id));
+  const [levelStars, setLevelStars] = useState<Record<number, number>>(() =>
+    loadMathLevelStars(activeStudent?.id)
+  );
+  const [practiceProgress, setPracticeProgress] = useState<MathPracticeProgress>(() =>
+    loadMathPracticeProgress(activeStudent?.id)
+  );
+  const [nepaliAutoSpeak, setNepaliAutoSpeak] = useState<boolean>(true);
 
   useEffect(() => {
     setStats(loadArcadeStats(activeStudent?.id));
+    setLevelStars(loadMathLevelStars(activeStudent?.id));
+    setPracticeProgress(loadMathPracticeProgress(activeStudent?.id));
   }, [activeStudent?.id]);
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
+
+  const speakNepali = useCallback(
+    (textNe: string, activeId?: string, force = false, rate = 1.0) => {
+      if (!textNe.trim()) return;
+      if (muted && !force) return;
+      void speakTextHybrid({
+        text: textNe,
+        language: 'ne',
+        rate,
+        activeId,
+      });
+    },
+    [muted]
+  );
 
   const toggleMute = () => {
     setMuted((prev) => {
       const next = !prev;
       sfx.muted = next;
+      if (next) stopSpeaking();
       return next;
     });
   };
@@ -555,6 +694,309 @@ export const GamesArcadeView: React.FC = () => {
       setMathQ(generateMathQuestion(grade));
     }
     window.setTimeout(() => setMathFeedback(null), 260);
+  };
+
+  // ---------------- GAME 1A: 1,200+ RANDOMIZED ARITHMETIC & WORD PROBLEM STUDIO ----------------
+  const [pracCategory, setPracCategory] = useState<MathChallengeCategory>('all');
+  const [pracGrade, setPracGrade] = useState<number>(grade);
+  const [pracCurrent, setPracCurrent] = useState<MathPracticeChallenge>(() =>
+    generateRandomMathChallenge(grade, 'all')
+  );
+  const [pracChosen, setPracChosen] = useState<number | null>(null);
+  const [pracSessionScore, setPracSessionScore] = useState(0);
+  const [pracStreak, setPracStreak] = useState(0);
+  const [pracShowHint, setPracShowHint] = useState(false);
+
+  const loadNextPracticeChallenge = useCallback(
+    (nextCategory = pracCategory, nextGrade = pracGrade, autoPlayVoice = true) => {
+      const nextQ = generateRandomMathChallenge(nextGrade, nextCategory);
+      setPracCurrent(nextQ);
+      setPracChosen(null);
+      setPracShowHint(false);
+      if (autoPlayVoice && nepaliAutoSpeak) {
+        speakNepali(nextQ.speakTextNe, `prac_${nextQ.id}`);
+      }
+    },
+    [pracCategory, pracGrade, nepaliAutoSpeak, speakNepali]
+  );
+
+  const answerPracticeChallenge = (optVal: number) => {
+    if (pracChosen !== null) return;
+    setPracChosen(optVal);
+    const isRight = optVal === pracCurrent.answer;
+    const nextStreak = isRight ? pracStreak + 1 : 0;
+    setPracStreak(nextStreak);
+
+    if (isRight) {
+      sfx.playCorrect();
+      const pts = pracShowHint ? 12 : 20 + Math.min(nextStreak, 5) * 2;
+      setPracSessionScore((s) => s + pts);
+      if (nepaliAutoSpeak) {
+        speakNepali(
+          `सही उत्तर! ${numberToNepaliWords(pracCurrent.answer)} हुन्छ।`,
+          `prac_ans_${pracCurrent.id}`
+        );
+      }
+      if ((practiceProgress.solvedCount + 1) % 5 === 0) {
+        recordGameFinish('math-1000-practice', pracSessionScore + pts, 1);
+      }
+    } else {
+      sfx.playWrong();
+      if (nepaliAutoSpeak) {
+        speakNepali(
+          `सही उत्तर ${numberToNepaliWords(pracCurrent.answer)} हो।`,
+          `prac_ans_${pracCurrent.id}`
+        );
+      }
+    }
+
+    setPracticeProgress((prev) => {
+      const next: MathPracticeProgress = {
+        solvedCount: prev.solvedCount + (isRight ? 1 : 0),
+        attemptedCount: prev.attemptedCount + 1,
+        bestStreak: Math.max(prev.bestStreak, nextStreak),
+      };
+      saveMathPracticeProgress(activeStudent?.id, next);
+      return next;
+    });
+  };
+
+  // ---------------- GAME 1B: 150-LEVEL MATH WORLD QUEST (1,200 CHALLENGES) ----------------
+  const [selectedWorldNum, setSelectedWorldNum] = useState<number>(1);
+  const [lvPhase, setLvPhase] = useState<GamePhase>('TITLE_MENU');
+  const [lvNumber, setLvNumber] = useState<number>(1);
+  const [lvQIdx, setLvQIdx] = useState<number>(0);
+  const [lvQuestion, setLvQuestion] = useState<MathArenaQuestion>(() =>
+    generateQuestionForLevel(1, 0)
+  );
+  const [lvScore, setLvScore] = useState<number>(0);
+  const [lvCorrectCount, setLvCorrectCount] = useState<number>(0);
+  const [lvChosen, setLvChosen] = useState<number | null>(null);
+  const [lvShowHint, setLvShowHint] = useState<boolean>(false);
+  const LV_TOTAL_QS = 8;
+
+  const startMathLevel = (levelNum: number) => {
+    const clamped = Math.max(1, Math.min(TOTAL_MATH_LEVELS, levelNum));
+    sfx.playPop();
+    const q0 = generateQuestionForLevel(clamped, 0);
+    setLvNumber(clamped);
+    setSelectedWorldNum(getWorldForLevel(clamped).worldNumber);
+    setLvQIdx(0);
+    setLvScore(0);
+    setLvCorrectCount(0);
+    setLvChosen(null);
+    setLvShowHint(false);
+    setLvQuestion(q0);
+    setLvPhase('PLAYING');
+    if (nepaliAutoSpeak) {
+      speakNepali(q0.speakTextNe, `lv_${clamped}_0`);
+    }
+  };
+
+  const answerMathLevel = (optVal: number) => {
+    if (lvPhase !== 'PLAYING' || lvChosen !== null) return;
+    setLvChosen(optVal);
+    const isRight = optVal === lvQuestion.answer;
+    const nextCorrect = isRight ? lvCorrectCount + 1 : lvCorrectCount;
+    const nextScore = isRight ? lvScore + (lvShowHint ? 12 : 20) : lvScore;
+    if (isRight) {
+      sfx.playCorrect();
+      setLvCorrectCount(nextCorrect);
+      setLvScore(nextScore);
+    } else {
+      sfx.playWrong();
+    }
+
+    window.setTimeout(() => {
+      if (lvQIdx + 1 >= LV_TOTAL_QS) {
+        const earnedStars = nextCorrect >= 7 ? 3 : nextCorrect >= 5 ? 2 : nextCorrect >= 3 ? 1 : 0;
+        if (earnedStars > 0) sfx.playVictory();
+        setLvPhase('GAME_OVER');
+        if (earnedStars > 0) {
+          setLevelStars((prev) => {
+            const updated = { ...prev, [lvNumber]: Math.max(prev[lvNumber] || 0, earnedStars) };
+            saveMathLevelStars(activeStudent?.id, updated);
+            return updated;
+          });
+        }
+        recordGameFinish('math-levels', nextScore, earnedStars);
+      } else {
+        const nextIdx = lvQIdx + 1;
+        const nextQ = generateQuestionForLevel(lvNumber, nextIdx);
+        setLvQIdx(nextIdx);
+        setLvQuestion(nextQ);
+        setLvChosen(null);
+        setLvShowHint(false);
+        if (nepaliAutoSpeak) {
+          speakNepali(nextQ.speakTextNe, `lv_${lvNumber}_${nextIdx}`);
+        }
+      }
+    }, 620);
+  };
+
+  // ---------------- GAME 1C: TRUE / FALSE LIGHTNING MATH ----------------
+  const [tfPhase, setTfPhase] = useState<GamePhase>('TITLE_MENU');
+  const [tfRound, setTfRound] = useState<TrueFalseMathRound>(() => generateTrueFalseMath(grade));
+  const [tfScore, setTfScore] = useState(0);
+  const [tfStreak, setTfStreak] = useState(0);
+  const [tfTime, setTfTime] = useState(45);
+  const [tfFlash, setTfFlash] = useState<'ok' | 'bad' | null>(null);
+
+  const startTrueFalseMath = () => {
+    sfx.playPop();
+    setTfScore(0);
+    setTfStreak(0);
+    setTfTime(45);
+    setTfFlash(null);
+    setTfRound(generateTrueFalseMath(grade));
+    setTfPhase('PLAYING');
+  };
+
+  useEffect(() => {
+    if (activeGame !== 'math-true-false' || tfPhase !== 'PLAYING') return;
+    if (tfTime <= 0) {
+      setTfPhase('GAME_OVER');
+      const stars = tfScore >= 140 ? 3 : tfScore >= 70 ? 2 : tfScore > 0 ? 1 : 0;
+      if (stars > 0) sfx.playVictory();
+      recordGameFinish('math-true-false', tfScore, stars);
+      return;
+    }
+    const id = window.setTimeout(() => setTfTime((t) => t - 1), 1000);
+    return () => window.clearTimeout(id);
+  }, [activeGame, tfPhase, tfTime, tfScore, recordGameFinish]);
+
+  const answerTrueFalse = (choice: boolean) => {
+    if (tfPhase !== 'PLAYING') return;
+    if (choice === tfRound.isTrue) {
+      sfx.playCorrect();
+      const ns = tfStreak + 1;
+      setTfStreak(ns);
+      setTfScore((s) => s + 10 + Math.min(ns, 5) * 2);
+      setTfFlash('ok');
+    } else {
+      sfx.playWrong();
+      setTfStreak(0);
+      setTfFlash('bad');
+    }
+    setTfRound(generateTrueFalseMath(grade));
+    window.setTimeout(() => setTfFlash(null), 260);
+  };
+
+  // ---------------- GAME 1D: COMPARE DUEL (< = >) ----------------
+  const [cmpPhase, setCmpPhase] = useState<GamePhase>('TITLE_MENU');
+  const [cmpRound, setCmpRound] = useState<CompareMathRound>(() => generateCompareMath(grade));
+  const [cmpScore, setCmpScore] = useState(0);
+  const [cmpStreak, setCmpStreak] = useState(0);
+  const [cmpTime, setCmpTime] = useState(45);
+  const [cmpFlash, setCmpFlash] = useState<'ok' | 'bad' | null>(null);
+
+  const startCompareDuel = () => {
+    sfx.playPop();
+    setCmpScore(0);
+    setCmpStreak(0);
+    setCmpTime(45);
+    setCmpFlash(null);
+    setCmpRound(generateCompareMath(grade));
+    setCmpPhase('PLAYING');
+  };
+
+  useEffect(() => {
+    if (activeGame !== 'math-compare' || cmpPhase !== 'PLAYING') return;
+    if (cmpTime <= 0) {
+      setCmpPhase('GAME_OVER');
+      const stars = cmpScore >= 140 ? 3 : cmpScore >= 70 ? 2 : cmpScore > 0 ? 1 : 0;
+      if (stars > 0) sfx.playVictory();
+      recordGameFinish('math-compare', cmpScore, stars);
+      return;
+    }
+    const id = window.setTimeout(() => setCmpTime((t) => t - 1), 1000);
+    return () => window.clearTimeout(id);
+  }, [activeGame, cmpPhase, cmpTime, cmpScore, recordGameFinish]);
+
+  const answerCompare = (sym: '<' | '=' | '>') => {
+    if (cmpPhase !== 'PLAYING') return;
+    if (sym === cmpRound.correctSymbol) {
+      sfx.playCorrect();
+      const ns = cmpStreak + 1;
+      setCmpStreak(ns);
+      setCmpScore((s) => s + 12 + Math.min(ns, 5) * 2);
+      setCmpFlash('ok');
+    } else {
+      sfx.playWrong();
+      setCmpStreak(0);
+      setCmpFlash('bad');
+    }
+    setCmpRound(generateCompareMath(grade));
+    window.setTimeout(() => setCmpFlash(null), 260);
+  };
+
+  // ---------------- GAME 1E: BUBBLE TARGET SUM / MULTIPLY ----------------
+  const [bubPhase, setBubPhase] = useState<GamePhase>('TITLE_MENU');
+  const [bubRound, setBubRound] = useState<BubbleSumRound>(() => generateBubbleSumRound(grade));
+  const [bubPicked, setBubPicked] = useState<number[]>([]);
+  const [bubScore, setBubScore] = useState(0);
+  const [bubSolved, setBubSolved] = useState(0);
+  const [bubTime, setBubTime] = useState(60);
+  const [bubFlash, setBubFlash] = useState<'ok' | 'bad' | null>(null);
+
+  const startBubbleGrid = () => {
+    sfx.playPop();
+    setBubScore(0);
+    setBubSolved(0);
+    setBubTime(60);
+    setBubPicked([]);
+    setBubFlash(null);
+    setBubRound(generateBubbleSumRound(grade));
+    setBubPhase('PLAYING');
+  };
+
+  useEffect(() => {
+    if (activeGame !== 'math-bubble' || bubPhase !== 'PLAYING') return;
+    if (bubTime <= 0) {
+      setBubPhase('GAME_OVER');
+      const stars = bubScore >= 120 ? 3 : bubScore >= 60 ? 2 : bubScore > 0 ? 1 : 0;
+      if (stars > 0) sfx.playVictory();
+      recordGameFinish('math-bubble', bubScore, stars);
+      return;
+    }
+    const id = window.setTimeout(() => setBubTime((t) => t - 1), 1000);
+    return () => window.clearTimeout(id);
+  }, [activeGame, bubPhase, bubTime, bubScore, recordGameFinish]);
+
+  const pickBubbleTile = (tileIdx: number) => {
+    if (bubPhase !== 'PLAYING') return;
+    if (bubPicked.includes(tileIdx)) {
+      setBubPicked((prev) => prev.filter((i) => i !== tileIdx));
+      return;
+    }
+    sfx.playPop();
+    const next = [...bubPicked, tileIdx];
+    if (next.length < 2) {
+      setBubPicked(next);
+      return;
+    }
+    const v1 = bubRound.tiles[next[0]];
+    const v2 = bubRound.tiles[next[1]];
+    const val = bubRound.op === '×' ? v1 * v2 : v1 + v2;
+    if (val === bubRound.target) {
+      sfx.playCorrect();
+      setBubScore((s) => s + 20);
+      setBubSolved((n) => n + 1);
+      setBubFlash('ok');
+      setBubPicked([]);
+      window.setTimeout(() => {
+        setBubFlash(null);
+        setBubRound(generateBubbleSumRound(grade));
+      }, 280);
+    } else {
+      sfx.playWrong();
+      setBubFlash('bad');
+      setBubPicked(next);
+      window.setTimeout(() => {
+        setBubFlash(null);
+        setBubPicked([]);
+      }, 360);
+    }
   };
 
   // ---------------- GAME 2: TYPING METEOR SPORT STATE ----------------
@@ -891,7 +1333,12 @@ export const GamesArcadeView: React.FC = () => {
     window.setTimeout(() => advanceQuiz(nextLives, nextScore), 750);
   };
 
-  const gameCards: Array<{
+  const completedLevelCount = useMemo(
+    () => Object.values(levelStars).filter((s) => s > 0).length,
+    [levelStars]
+  );
+
+  const mathGameCards: Array<{
     id: Exclude<GameId, 'hub'>;
     titleNe: string;
     titleEn: string;
@@ -905,6 +1352,32 @@ export const GamesArcadeView: React.FC = () => {
     accentText: string;
   }> = [
     {
+      id: 'math-1000-practice',
+      titleNe: '१,२००+ गणित र शब्द समस्या (नेपाली आवाज)',
+      titleEn: '1,200+ Random Math & Word Problems',
+      titleUr: '۱,۲۰۰+ ریاضی اور کہانی کے سوالات (نیپالی آواز)',
+      descNe: 'असीमित अंकगणित र दैनिक शब्द समस्या — प्रत्येक प्रश्नको तुरुन्त नेपाली आवाज र हिन्ट सहित!',
+      descEn: 'Over 1,200 randomized arithmetic & real-life word problems with instant Nepali audio pronunciation.',
+      descUr: '۱,۲۰۰ سے زیادہ حسابی اور روزمرہ الفاظ کے مسائل نیپالی آواز کے ساتھ۔',
+      tag: `${practiceProgress.solvedCount}/${TOTAL_MATH_PRACTICE_CHALLENGES}+ Solved`,
+      icon: Volume2,
+      accentBg: 'bg-teal-100 dark:bg-teal-950/55',
+      accentText: 'text-teal-800 dark:text-teal-300',
+    },
+    {
+      id: 'math-levels',
+      titleNe: '१५० लेभल गणित संसार (१२ वर्ल्ड)',
+      titleEn: '150-Level Math World Quest',
+      titleUr: '۱۵۰ لیول میتھ ورلڈ کوئسٹ',
+      descNe: '१२ वर्ल्डका १,२०० लेभल प्रश्नहरू: जोड, घटाउ, गुणन, BODMAS, प्रतिशत, ज्यामिति र शब्द समस्या!',
+      descEn: '150 progressive levels (1,200 challenges) across 12 Worlds including Word Problems & Nepali audio.',
+      descUr: '۱۲ ورلڈز کے ۱۵۰ لیولز اور ۱,۲۰۰ سوالات نیپالی آواز کے ساتھ!',
+      tag: `${completedLevelCount}/${TOTAL_MATH_LEVELS} Cleared`,
+      icon: Compass,
+      accentBg: 'bg-emerald-100 dark:bg-emerald-950/50',
+      accentText: 'text-emerald-800 dark:text-emerald-300',
+    },
+    {
       id: 'math-rocket',
       titleNe: 'गणित रकेट दौड',
       titleEn: 'Math Rocket Blaster',
@@ -917,6 +1390,60 @@ export const GamesArcadeView: React.FC = () => {
       accentBg: 'bg-[#C7EAE3] dark:bg-[#2F4F4A]',
       accentText: 'text-[#005F56] dark:text-[#7DD6C9]',
     },
+    {
+      id: 'math-true-false',
+      titleNe: 'सही / गलत गणित दौड',
+      titleEn: 'True / False Lightning Math',
+      titleUr: 'صحیح / غلط تیز ریاضی',
+      descNe: 'समीकरण सही हो कि गलत? ४५ सेकेन्डमा छिटो पत्ता लगाउनुहोस्!',
+      descEn: 'Is the equation TRUE or FALSE? React fast in 45 seconds to build huge streaks.',
+      descUr: 'کیا یہ حساب صحیح ہے یا غلط؟ ۴۵ سیکنڈ میں فوری جواب دیں۔',
+      tag: 'Rapid Reaction',
+      icon: Zap,
+      accentBg: 'bg-violet-100 dark:bg-violet-950/45',
+      accentText: 'text-violet-800 dark:text-violet-300',
+    },
+    {
+      id: 'math-compare',
+      titleNe: 'तुलना द्वन्द्व (< = >)',
+      titleEn: 'Compare Duel (< = >)',
+      titleUr: 'موازنہ مقابلہ (< = >)',
+      descNe: 'दुई पक्षको मान तुलना गरी सानो (<), बराबर (=) वा ठूलो (>) चिन्ह छान्नुहोस्',
+      descEn: 'Compare left & right math expressions quickly using <, =, or > buttons.',
+      descUr: 'دونوں اطراف کا موازنہ کر کے صحیح علامت (< = >) منتخب کریں۔',
+      tag: 'Mental Compare',
+      icon: Scale,
+      accentBg: 'bg-cyan-100 dark:bg-cyan-950/45',
+      accentText: 'text-cyan-800 dark:text-cyan-300',
+    },
+    {
+      id: 'math-bubble',
+      titleNe: 'लक्ष्य बबल ग्रिड (+ / ×)',
+      titleEn: 'Bubble Target Sum & Multiply',
+      titleUr: 'ٹارگٹ ببل گرڈ گیم',
+      descNe: '३×३ ग्रिडबाट लक्ष्य सङ्ख्या बन्ने सही दुईवटा बबल थिच्नुहोस्!',
+      descEn: 'Spot & tap the 2 number tiles in the 3×3 grid that add or multiply to the Target.',
+      descUr: 'گرڈ میں سے وہ دو نمبر دبائیں جن کا حاصل ہدف کے برابر ہو۔',
+      tag: '60s Puzzle',
+      icon: Grid,
+      accentBg: 'bg-rose-100 dark:bg-rose-950/45',
+      accentText: 'text-rose-800 dark:text-rose-300',
+    },
+  ];
+
+  const arcadeCards: Array<{
+    id: Exclude<GameId, 'hub'>;
+    titleNe: string;
+    titleEn: string;
+    titleUr: string;
+    descNe: string;
+    descEn: string;
+    descUr: string;
+    tag: string;
+    icon: React.ComponentType<{ className?: string }>;
+    accentBg: string;
+    accentText: string;
+  }> = [
     {
       id: 'typing-meteor',
       titleNe: 'टाइपिङ उल्का खेल',
@@ -971,6 +1498,9 @@ export const GamesArcadeView: React.FC = () => {
     },
   ];
 
+  const selectedWorldMeta =
+    MATH_WORLDS.find((w) => w.worldNumber === selectedWorldNum) || MATH_WORLDS[0];
+
   return (
     <div className="mx-auto w-full max-w-6xl min-w-0 space-y-5 animate-fade-slide">
       {/* Top Compact Arcade Header */}
@@ -980,7 +1510,10 @@ export const GamesArcadeView: React.FC = () => {
             {activeGame !== 'hub' ? (
               <button
                 type="button"
-                onClick={() => setActiveGame('hub')}
+                onClick={() => {
+                  stopSpeaking();
+                  setActiveGame('hub');
+                }}
                 className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-white/15 px-3 text-xs font-bold text-white hover:bg-white/25 transition shrink-0"
               >
                 <ArrowLeft className="h-4 w-4" />
@@ -993,13 +1526,13 @@ export const GamesArcadeView: React.FC = () => {
             )}
             <div className="min-w-0">
               <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight truncate">
-                {tr('खेलकूद र स्मार्ट एरिना', 'Kids Games & Sports Arena', 'کھیل کود اور سمارٹ ارینا')}
+                {tr('१,२००+ गणित र स्मार्ट खेल एरिना', '1,200+ Math Challenges & Smart Games Arena', '۱,۲۰۰+ ریاضی اور سمارٹ گیمز ایرینا')}
               </h1>
-              <p className="text-xs text-[#C7EAE3] truncate">
+              <p className="text-xs text-[#C7EAE3] truncate font-mono-num">
                 {tr(
-                  `कक्षा ${toNepaliDigits(grade)} अनुसार ५ अफलाइन खेल · आवाज र स्कोर सहित`,
-                  `5 offline interactive games calibrated for Class ${grade} · Web Audio FX & Stars`,
-                  `کلاس ${grade} کے لیے ۵ آف لائن تعلیمی اور اسپورٹس گیمز`
+                  `कक्षा ${toNepaliDigits(grade)} · १,२००+ अंकगणित र शब्द समस्या · तुरुन्त नेपाली आवाज उच्चारण`,
+                  `Class ${grade} · 1,200+ Arithmetic & Word Problems · Instant Nepali Pronunciation`,
+                  `کلاس ${grade} · ۱,۲۰۰+ حسابی اور کہانی کے سوالات · فوری نیپالی تلفظ`
                 )}
               </p>
             </div>
@@ -1031,50 +1564,909 @@ export const GamesArcadeView: React.FC = () => {
         </div>
       </div>
 
-      {/* HUB VIEW: 5 GAMES GRID */}
+      {/* HUB VIEW: HELLO ENGLISH BANNER + 125+ MATH ARENA + ARCADE GAMES */}
       {activeGame === 'hub' && (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {gameCards.map((g) => (
+        <div className="space-y-6">
+          {/* Hello English Speaking & 1,140+ Games Spotlight Card */}
+          <div className="mss-glass-card flex flex-wrap items-center justify-between gap-4 rounded-3xl border-[#005F56]/35 p-5 dark:border-[#7DD6C9]/35">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#C7EAE3] text-[#005F56] dark:bg-[#2F4F4A] dark:text-[#ACFFF2]">
+                <Mic className="h-6 w-6" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+                  {tr(
+                    `Hello English · ${HELLO_ENGLISH_TOTAL_COUNT.toLocaleString()}+ बोल्ने र अभ्यास खेल`,
+                    `Hello English · ${HELLO_ENGLISH_TOTAL_COUNT.toLocaleString()}+ Speaking & Practice Challenges`,
+                    `ہیلو انگلش · ${HELLO_ENGLISH_TOTAL_COUNT.toLocaleString()}+ بولنے اور سیکھنے کی مشقیں`
+                  )}
+                </h2>
+                <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                  {tr(
+                    'अङ्ग्रेजी सुन्नुहोस्, माइक थिचेर बोल्नुहोस्, र १२ युनिटका १,१४०+ वाक्य/शब्द खेल खेल्नुहोस्!',
+                    'Listen to English pronunciation, speak into your mic for instant scoring, build sentences & play 12 units.',
+                    'انگلش سنیں، مائیک میں بول کر تلفظ چیک کریں، جملے بنائیں اور ۱۲ یونٹس مکمل کریں!'
+                  )}
+                </p>
+              </div>
+            </div>
             <button
-              key={g.id}
               type="button"
               onClick={() => {
                 sfx.playPop();
-                setActiveGame(g.id);
+                setActiveView('hello-english');
               }}
-              className="mss-glass-card group flex flex-col justify-between rounded-3xl p-5 text-left transition hover:-translate-y-0.5 hover:border-[#005F56] dark:hover:border-[#7DD6C9]"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-[#005F56] px-5 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#004A43] dark:bg-[#7DD6C9] dark:text-[#003732] whitespace-nowrap shrink-0"
             >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <div className={`flex h-12 w-12 items-center justify-center rounded-2xl ${g.accentBg} ${g.accentText}`}>
-                    <g.icon className="h-6 w-6" />
+              <Mic className="h-4 w-4" />
+              <span>{tr('Hello English खोल्नुहोस् →', 'Open Hello English Studio →', 'ہیلو انگلش کھولیں →')}</span>
+            </button>
+          </div>
+
+          {/* Section 1: 1,200+ Math Games Championship */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+                {tr('गणित च्याम्पियनसिप (१,२००+ प्रश्न र १५० लेभल)', 'Math Championship (1,200+ Challenges & 150 Levels)', 'ریاضی چیمپئن شپ (۱,۲۰۰+ سوالات اور ۱۵۰ لیولز)')}
+              </h2>
+              <span className="font-mono-num text-xs font-bold text-[#005F56] dark:text-[#7DD6C9]">
+                1,200+ Math Challenges · नेपाली आवाज
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {mathGameCards.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => {
+                    sfx.playPop();
+                    setActiveGame(g.id);
+                    if (g.id === 'math-1000-practice' && nepaliAutoSpeak) {
+                      speakNepali(pracCurrent.speakTextNe, `prac_${pracCurrent.id}`);
+                    }
+                  }}
+                  className="mss-glass-card group flex flex-col justify-between rounded-3xl p-5 text-left transition hover:-translate-y-0.5 hover:border-[#005F56] dark:hover:border-[#7DD6C9]"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className={`flex h-12 w-12 items-center justify-center rounded-2xl ${g.accentBg} ${g.accentText}`}>
+                        <g.icon className="h-6 w-6" />
+                      </div>
+                      <div className="text-right">
+                        <span className="block text-[11px] font-semibold text-[#45645F] dark:text-[#ABCDC7]">
+                          {g.tag}
+                        </span>
+                        <span className="font-mono-num text-xs font-bold text-[#005F56] dark:text-[#7DD6C9]">
+                          {tr('उत्कृष्ट', 'Best', 'بہترین')}: {stats.bestScores[g.id] || 0}
+                        </span>
+                      </div>
+                    </div>
+                    <h3 className="mt-4 font-display text-lg font-bold text-[#181C1B] dark:text-white">
+                      {tr(g.titleNe, g.titleEn, g.titleUr)}
+                    </h3>
+                    <p className="mt-1 text-xs leading-relaxed text-[#3E4947] dark:text-[#BDC9C6]">
+                      {tr(g.descNe, g.descEn, g.descUr)}
+                    </p>
                   </div>
-                  <div className="text-right">
-                    <span className="block text-[11px] font-semibold text-[#45645F] dark:text-[#ABCDC7]">
-                      {g.tag}
+
+                  <div className="mt-4 flex items-center justify-between border-t border-[#BDC9C6]/50 pt-3 text-xs font-bold text-[#005F56] dark:border-[#3E4947] dark:text-[#7DD6C9]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                      {tr('अहिले खेल्नुहोस्', 'Play Now', 'ابھی کھیلیں')}
                     </span>
-                    <span className="font-mono-num text-xs font-bold text-[#005F56] dark:text-[#7DD6C9]">
-                      {tr('उत्कृष्ट', 'Best', 'بہترین')}: {stats.bestScores[g.id] || 0}
-                    </span>
+                    <Zap className="h-4 w-4 transition group-hover:translate-x-0.5" />
                   </div>
-                </div>
-                <h2 className="mt-4 font-display text-lg font-bold text-[#181C1B] dark:text-white">
-                  {tr(g.titleNe, g.titleEn, g.titleUr)}
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-[#3E4947] dark:text-[#BDC9C6]">
-                  {tr(g.descNe, g.descEn, g.descUr)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Section 2: Typing, Memory, Word Scramble & Sports GK */}
+          <div className="space-y-3">
+            <h2 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+              {tr('टाइपिङ, स्मरण, शब्द र खेलकूद क्विज', 'Typing, Memory, Spelling & Sports GK', 'ٹائپنگ، میموری، الفاظ اور اسپورٹس کوئز')}
+            </h2>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {arcadeCards.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => {
+                    sfx.playPop();
+                    setActiveGame(g.id);
+                  }}
+                  className="mss-glass-card group flex flex-col justify-between rounded-3xl p-5 text-left transition hover:-translate-y-0.5 hover:border-[#005F56] dark:hover:border-[#7DD6C9]"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className={`flex h-11 w-11 items-center justify-center rounded-2xl ${g.accentBg} ${g.accentText}`}>
+                        <g.icon className="h-5 w-5" />
+                      </div>
+                      <div className="text-right">
+                        <span className="block text-[11px] font-semibold text-[#45645F] dark:text-[#ABCDC7]">
+                          {g.tag}
+                        </span>
+                        <span className="font-mono-num text-xs font-bold text-[#005F56] dark:text-[#7DD6C9]">
+                          {tr('उत्कृष्ट', 'Best', 'بہترین')}: {stats.bestScores[g.id] || 0}
+                        </span>
+                      </div>
+                    </div>
+                    <h3 className="mt-3.5 font-display text-base font-bold text-[#181C1B] dark:text-white">
+                      {tr(g.titleNe, g.titleEn, g.titleUr)}
+                    </h3>
+                    <p className="mt-1 text-xs leading-relaxed text-[#3E4947] dark:text-[#BDC9C6]">
+                      {tr(g.descNe, g.descEn, g.descUr)}
+                    </p>
+                  </div>
+
+                  <div className="mt-4 flex items-center justify-between border-t border-[#BDC9C6]/50 pt-3 text-xs font-bold text-[#005F56] dark:border-[#3E4947] dark:text-[#7DD6C9]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                      {tr('खेल्नुहोस्', 'Play', 'کھیلیں')}
+                    </span>
+                    <Zap className="h-4 w-4 transition group-hover:translate-x-0.5" />
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* GAME 1A STAGE: 1,200+ RANDOMIZED ARITHMETIC & WORD PROBLEM ARENA      */}
+      {/* ===================================================================== */}
+      {activeGame === 'math-1000-practice' && (
+        <div className="mss-glass-card rounded-3xl p-5 sm:p-6 space-y-5">
+          {/* Controls & Stats Header */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#F1F4F2] p-3.5 dark:bg-[#1C201F]">
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'all', label: tr('सबै (१,२००+)', 'All Mixed (1,200+)', 'تمام (۱,۲۰۰+)') },
+                  { id: 'arithmetic', label: tr('अंकगणित', 'Arithmetic', 'حساب') },
+                  { id: 'word_problem', label: tr('शब्द समस्या', 'Word Problems', 'کہانی کے سوالات') },
+                ] as const
+              ).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => {
+                    setPracCategory(cat.id);
+                    loadNextPracticeChallenge(cat.id, pracGrade, true);
+                  }}
+                  className={`min-h-[38px] rounded-xl border px-3 text-xs font-bold whitespace-nowrap transition ${
+                    pracCategory === cat.id
+                      ? 'border-[#005F56] bg-[#005F56] text-white dark:border-[#7DD6C9] dark:bg-[#7DD6C9] dark:text-[#003732]'
+                      : 'border-[#BDC9C6] bg-white text-[#181C1B] dark:border-[#3E4947] dark:bg-[#171D1C] dark:text-white'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+
+              <select
+                value={pracGrade}
+                onChange={(e) => {
+                  const ng = Number(e.target.value) || 1;
+                  setPracGrade(ng);
+                  loadNextPracticeChallenge(pracCategory, ng, true);
+                }}
+                aria-label="Practice Grade Level"
+                className="min-h-[38px] rounded-xl border border-[#BDC9C6] bg-white px-2.5 text-xs font-bold text-[#181C1B] dark:border-[#3E4947] dark:bg-[#171D1C] dark:text-white"
+              >
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((gNum) => (
+                  <option key={gNum} value={gNum}>
+                    Class {gNum}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 text-xs font-bold font-mono-num">
+              <span className="text-[#005F56] dark:text-[#7DD6C9]">
+                {tr('हल:', 'Solved:', 'حل:')} {practiceProgress.solvedCount}/{TOTAL_MATH_PRACTICE_CHALLENGES}+
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#844229] dark:text-[#FFB59C]">
+                {pracStreak}x {tr('स्ट्रिक', 'Streak', 'سلسلہ')}
+              </span>
+              <button
+                type="button"
+                onClick={() => setNepaliAutoSpeak((v) => !v)}
+                className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl border px-2.5 text-xs font-bold whitespace-nowrap ${
+                  nepaliAutoSpeak
+                    ? 'border-[#005F56] bg-[#C7EAE3]/50 text-[#005F56] dark:border-[#7DD6C9] dark:bg-[#2F4F4A] dark:text-[#ACFFF2]'
+                    : 'border-[#BDC9C6] bg-white text-[#45645F] dark:border-[#3E4947] dark:bg-[#171D1C] dark:text-[#ABCDC7]'
+                }`}
+              >
+                {nepaliAutoSpeak ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                <span>{nepaliAutoSpeak ? tr('Auto नेपाली आवाज ON', 'Auto Nepali Voice ON', 'نیپالی آواز ON') : tr('Auto आवाज OFF', 'Auto Voice OFF', 'آواز OFF')}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Active Challenge Card */}
+          <div className="mx-auto max-w-2xl rounded-3xl border border-[#BDC9C6]/70 bg-white p-5 sm:p-7 dark:border-[#3E4947] dark:bg-[#171D1C] space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[#45645F] dark:text-[#ABCDC7]">
+              <span>
+                {pracCurrent.category === 'word_problem' ? '📖' : '🔢'}{' '}
+                {isNe ? pracCurrent.topicLabelNe : pracCurrent.topicLabelEn} · Class {pracGrade}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => speakNepali(pracCurrent.speakTextNe, `prac_${pracCurrent.id}`, true, 1.0)}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#005F56] px-3 text-xs font-bold text-white hover:bg-[#004A43] dark:bg-[#7DD6C9] dark:text-[#003732] whitespace-nowrap"
+                >
+                  <Volume2 className="h-4 w-4" />
+                  <span>{tr('नेपालीमा सुन्नुहोस्', 'Listen in Nepali', 'نیپالی میں سنیں')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => speakNepali(pracCurrent.speakTextNe, `prac_slow_${pracCurrent.id}`, true, 0.75)}
+                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[#BDC9C6] px-2.5 text-xs font-bold text-[#181C1B] dark:border-[#3E4947] dark:text-white whitespace-nowrap"
+                >
+                  <span>0.75x Slow</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Bilingual Nepali + English Prompt */}
+            <div className="space-y-2 text-center">
+              <p className="font-display text-xl sm:text-2xl font-extrabold leading-relaxed text-[#181C1B] dark:text-white">
+                {pracCurrent.promptNe}
+              </p>
+              {pracCurrent.prompt !== pracCurrent.promptNe && (
+                <p className="font-mono-num text-sm sm:text-base font-semibold text-[#45645F] dark:text-[#ABCDC7]">
+                  {pracCurrent.prompt}
                 </p>
+              )}
+            </div>
+
+            {/* 4 Options */}
+            <div className="grid grid-cols-2 gap-3">
+              {pracCurrent.options.map((opt, idx) => {
+                const answered = pracChosen !== null;
+                const isRight = opt === pracCurrent.answer;
+                const isPicked = opt === pracChosen;
+                let cls =
+                  'border-[#BDC9C6] bg-[#F6FAF8] text-[#005F56] hover:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#7DD6C9]';
+                if (answered) {
+                  if (isRight) {
+                    cls =
+                      'border-emerald-500 bg-emerald-100 text-emerald-950 dark:bg-emerald-900/50 dark:text-emerald-100';
+                  } else if (isPicked) {
+                    cls =
+                      'border-rose-500 bg-rose-100 text-rose-950 dark:bg-rose-900/45 dark:text-rose-200';
+                  }
+                }
+                return (
+                  <button
+                    key={`${opt}-${idx}`}
+                    type="button"
+                    disabled={answered}
+                    onClick={() => answerPracticeChallenge(opt)}
+                    className={`flex min-h-[58px] items-center justify-center gap-2 rounded-2xl border font-mono-num text-xl sm:text-2xl font-bold transition ${cls}`}
+                  >
+                    <span>{isNe ? toNepaliDigits(opt) : opt}</span>
+                    {answered && isRight && <CheckCircle2 className="h-5 w-5 text-emerald-600" />}
+                    {answered && isPicked && !isRight && <XCircle className="h-5 w-5 text-rose-600" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Feedback + Hint + Next Button */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#BDC9C6]/45 pt-4 dark:border-[#3E4947]">
+              <button
+                type="button"
+                onClick={() => {
+                  setPracShowHint(true);
+                  speakNepali(pracCurrent.hintNe, `prac_hint_${pracCurrent.id}`, true);
+                }}
+                className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-bold text-amber-800 hover:underline dark:text-amber-300"
+              >
+                <HelpCircle className="h-4 w-4" />
+                <span>
+                  {pracShowHint
+                    ? isNe
+                      ? pracCurrent.hintNe
+                      : pracCurrent.hintEn
+                    : tr('नेपाली सङ्केत सुन्नुहोस् (Hint)', 'Show & Hear Hint', 'اشارہ دیکھیں')}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => loadNextPracticeChallenge(pracCategory, pracGrade, true)}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-[#005F56] px-5 text-xs sm:text-sm font-bold text-white hover:bg-[#004A43] dark:bg-[#7DD6C9] dark:text-[#003732] whitespace-nowrap"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>
+                  {pracChosen !== null
+                    ? tr('अर्को नयाँ प्रश्न →', 'Next Random Challenge →', 'اگلا سوال →')
+                    : tr('अर्को प्रश्न बदल्नुहोस्', 'New Random Question', 'نیا سوال')}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* GAME 1B STAGE: 150-LEVEL MATH WORLD QUEST (1,200 CHALLENGES)          */}
+      {/* ===================================================================== */}
+      {activeGame === 'math-levels' && (
+        <div className="mss-glass-card rounded-3xl p-5 sm:p-6 space-y-5">
+          {lvPhase === 'TITLE_MENU' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-[#181C1B] dark:text-white">
+                    {tr('१५० लेभल गणित संसार — १२ वर्ल्ड र शब्द समस्या', '150-Level Math World Quest — 12 Worlds & Word Problems', '۱۵۰ لیول میتھ ورلڈ — کوئی بھی لیول منتخب کریں')}
+                  </h2>
+                  <p className="text-xs text-[#45645F] dark:text-[#ABCDC7]">
+                    {tr('१,२०० प्रश्न · प्रत्येक प्रश्नको नेपाली आवाज उच्चारण र ३ तारा सहित!', 'Pick any of the 150 levels across 12 Worlds (1,200 challenges) with instant Nepali audio!', 'ہر لیول میں ۸ سوالات حل کریں اور ۳ ستارے جیتیں۔')}
+                  </p>
+                </div>
+                <span className="font-mono-num text-xs font-extrabold text-[#005F56] dark:text-[#7DD6C9]">
+                  {completedLevelCount} / {TOTAL_MATH_LEVELS} {tr('लेभल पूरा', 'Levels Cleared', 'مکمل')}
+                </span>
               </div>
 
-              <div className="mt-4 flex items-center justify-between border-t border-[#BDC9C6]/50 pt-3 text-xs font-bold text-[#005F56] dark:border-[#3E4947] dark:text-[#7DD6C9]">
-                <span className="inline-flex items-center gap-1.5">
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  {tr('अहिले खेल्नुहोस्', 'Play Now', 'ابھی کھیلیں')}
-                </span>
-                <Zap className="h-4 w-4 transition group-hover:translate-x-0.5" />
+              {/* 12 Worlds Selector */}
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+                {MATH_WORLDS.map((w) => {
+                  const active = w.worldNumber === selectedWorldNum;
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => setSelectedWorldNum(w.worldNumber)}
+                      className={`rounded-2xl border p-3 text-left transition ${
+                        active
+                          ? 'border-[#005F56] bg-[#005F56] text-white dark:border-[#7DD6C9] dark:bg-[#7DD6C9] dark:text-[#003732]'
+                          : 'border-[#BDC9C6] bg-white text-[#181C1B] hover:border-[#005F56] dark:border-[#3E4947] dark:bg-[#171D1C] dark:text-white'
+                      }`}
+                    >
+                      <span className="font-mono-num text-[11px] font-bold opacity-85">
+                        W{w.worldNumber} · Lv {w.startLevel}–{w.endLevel}
+                      </span>
+                      <span className="mt-0.5 block font-display text-xs sm:text-sm font-bold line-clamp-1">
+                        {isNe ? w.titleNe : isUr ? w.titleUr : w.titleEn}
+                      </span>
+                      <span className="block text-[10px] opacity-80">{w.gradeRange}</span>
+                    </button>
+                  );
+                })}
               </div>
-            </button>
-          ))}
+
+              {/* 12 Levels inside Selected World */}
+              <div className="rounded-2xl border border-[#BDC9C6]/60 bg-white p-4 sm:p-5 dark:border-[#3E4947] dark:bg-[#171D1C] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base sm:text-lg font-bold text-[#181C1B] dark:text-white">
+                      World {selectedWorldMeta.worldNumber}: {isNe ? selectedWorldMeta.titleNe : isUr ? selectedWorldMeta.titleUr : selectedWorldMeta.titleEn}
+                    </h3>
+                    <p className="text-xs text-[#45645F] dark:text-[#ABCDC7]">
+                      {selectedWorldMeta.topicLabel} · {selectedWorldMeta.gradeRange}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-6">
+                  {Array.from(
+                    { length: selectedWorldMeta.endLevel - selectedWorldMeta.startLevel + 1 },
+                    (_, i) => selectedWorldMeta.startLevel + i
+                  ).map((lv) => {
+                    const earned = levelStars[lv] || 0;
+                    return (
+                      <button
+                        key={lv}
+                        type="button"
+                        onClick={() => startMathLevel(lv)}
+                        className={`flex min-h-[68px] flex-col items-center justify-center rounded-2xl border p-2.5 transition hover:border-[#005F56] dark:hover:border-[#7DD6C9] ${
+                          earned > 0
+                            ? 'border-emerald-400 bg-emerald-50/70 dark:border-emerald-700 dark:bg-emerald-950/30'
+                            : 'border-[#BDC9C6] bg-[#F6FAF8] dark:border-[#3E4947] dark:bg-[#1C2120]'
+                        }`}
+                      >
+                        <span className="font-mono-num text-sm font-extrabold text-[#181C1B] dark:text-white">
+                          Lv {lv}
+                        </span>
+                        <span className="mt-1 flex items-center gap-0.5">
+                          {[1, 2, 3].map((s) => (
+                            <Star
+                              key={s}
+                              className={`h-3.5 w-3.5 ${
+                                s <= earned
+                                  ? 'fill-amber-400 text-amber-400'
+                                  : 'text-slate-300 dark:text-slate-600'
+                              }`}
+                            />
+                          ))}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {lvPhase === 'PLAYING' && (
+            <div className="mx-auto max-w-xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F1F4F2] px-4 py-2.5 text-xs sm:text-sm font-bold dark:bg-[#1C201F]">
+                <span className="font-mono-num text-[#005F56] dark:text-[#7DD6C9]">
+                  Level {lvNumber} · Q {lvQIdx + 1}/{LV_TOTAL_QS}
+                </span>
+                <span className="font-mono-num text-[#844229] dark:text-[#FFB59C]">
+                  {lvScore} pts · ✓ {lvCorrectCount}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLvPhase('TITLE_MENU')}
+                  className="text-xs font-bold text-[#45645F] hover:underline dark:text-[#ABCDC7]"
+                >
+                  {tr('लेभल नक्सा', 'Level Map', 'لیول نقشہ')}
+                </button>
+              </div>
+
+              <div className="rounded-3xl border border-[#BDC9C6]/70 bg-white p-6 text-center dark:border-[#3E4947] dark:bg-[#171D1C]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-[#45645F] dark:text-[#ABCDC7]">
+                    World {getWorldForLevel(lvNumber).worldNumber} · {getWorldForLevel(lvNumber).topicLabel}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => speakNepali(lvQuestion.speakTextNe, `lv_btn_${lvNumber}_${lvQIdx}`, true)}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-[#005F56]/10 px-3 text-xs font-bold text-[#005F56] hover:bg-[#005F56]/20 dark:bg-[#7DD6C9]/15 dark:text-[#7DD6C9]"
+                  >
+                    <Volume2 className="h-3.5 w-3.5" />
+                    <span>{tr('नेपालीमा सुन्नुहोस्', 'Nepali Audio', 'نیپالی آواز')}</span>
+                  </button>
+                </div>
+                <p className="mt-3 font-mono-num text-xl sm:text-3xl font-extrabold text-[#181C1B] dark:text-white leading-snug">
+                  {isNe ? lvQuestion.promptNe : lvQuestion.prompt}
+                </p>
+                {isNe && lvQuestion.prompt !== lvQuestion.promptNe && (
+                  <p className="mt-1 font-mono-num text-xs text-[#45645F] dark:text-[#ABCDC7]">
+                    {lvQuestion.prompt}
+                  </p>
+                )}
+
+                <div className="mt-6 grid grid-cols-2 gap-3">
+                  {lvQuestion.options.map((opt) => {
+                    const answered = lvChosen !== null;
+                    const isRight = opt === lvQuestion.answer;
+                    const isPicked = opt === lvChosen;
+                    let cls =
+                      'border-[#BDC9C6] bg-[#F6FAF8] text-[#005F56] hover:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#7DD6C9]';
+                    if (answered) {
+                      if (isRight) {
+                        cls =
+                          'border-emerald-500 bg-emerald-100 text-emerald-950 dark:bg-emerald-900/50 dark:text-emerald-100';
+                      } else if (isPicked) {
+                        cls =
+                          'border-rose-500 bg-rose-100 text-rose-950 dark:bg-rose-900/45 dark:text-rose-200';
+                      }
+                    }
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        disabled={answered}
+                        onClick={() => answerMathLevel(opt)}
+                        className={`min-h-[56px] rounded-2xl border font-mono-num text-xl sm:text-2xl font-bold transition ${cls}`}
+                      >
+                        {opt}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-4">
+                  <button
+                    type="button"
+                    onClick={() => setLvShowHint(true)}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 hover:underline dark:text-amber-300"
+                  >
+                    <HelpCircle className="h-3.5 w-3.5" />
+                    <span>
+                      {lvShowHint
+                        ? isNe
+                          ? lvQuestion.hintNe
+                          : lvQuestion.hintEn
+                        : tr('सङ्केत हेर्नुहोस् (Hint)', 'Show Hint', 'اشارہ دیکھیں')}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {lvPhase === 'GAME_OVER' && (
+            <div className="mx-auto max-w-md py-6 text-center space-y-4">
+              <div className="flex items-center justify-center gap-2">
+                {[1, 2, 3].map((s) => {
+                  const earned = lvCorrectCount >= 7 ? 3 : lvCorrectCount >= 5 ? 2 : lvCorrectCount >= 3 ? 1 : 0;
+                  return (
+                    <Star
+                      key={s}
+                      className={`h-9 w-9 ${
+                        s <= earned
+                          ? 'fill-amber-400 text-amber-400'
+                          : 'text-slate-300 dark:text-slate-600'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+              <h2 className="font-display text-2xl font-bold text-[#181C1B] dark:text-white">
+                Level {lvNumber} {tr('समाप्त!', 'Complete!', 'مکمل!')}
+              </h2>
+              <p className="font-mono-num text-lg font-extrabold text-[#005F56] dark:text-[#7DD6C9]">
+                {lvCorrectCount}/{LV_TOTAL_QS} {tr('सही', 'Correct', 'درست')} · {lvScore} pts
+              </p>
+              <div className="flex flex-wrap justify-center gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => startMathLevel(lvNumber)}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#BDC9C6] px-4 text-sm font-bold text-[#181C1B] dark:border-[#3E4947] dark:text-white"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>{tr('फेरि खेल्नुहोस्', 'Replay', 'دوبارہ')}</span>
+                </button>
+                {lvNumber < TOTAL_MATH_LEVELS && (
+                  <button
+                    type="button"
+                    onClick={() => startMathLevel(lvNumber + 1)}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#005F56] px-5 text-sm font-bold text-white dark:bg-[#7DD6C9] dark:text-[#003732]"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    <span>Level {lvNumber + 1} →</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLvPhase('TITLE_MENU')}
+                  className="min-h-[44px] rounded-xl border border-[#BDC9C6] px-4 text-sm font-semibold text-[#3E4947] dark:border-[#3E4947] dark:text-[#BDC9C6]"
+                >
+                  {tr('१५० लेभल सूची', 'All 150 Levels', 'تمام ۱۵۰ لیولز')}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* GAME 1C STAGE: TRUE / FALSE LIGHTNING MATH                            */}
+      {/* ===================================================================== */}
+      {activeGame === 'math-true-false' && (
+        <div className="mss-glass-card rounded-3xl p-5 sm:p-6">
+          {tfPhase === 'TITLE_MENU' && (
+            <div className="mx-auto max-w-md py-6 text-center space-y-4">
+              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl bg-violet-100 text-violet-700 dark:bg-violet-950/45 dark:text-violet-300">
+                <Zap className="h-8 w-8" />
+              </div>
+              <h2 className="font-display text-2xl font-bold text-[#181C1B] dark:text-white">
+                {tr('सही / गलत गणित दौड', 'True / False Lightning Math', 'صحیح / غلط تیز ریاضی')}
+              </h2>
+              <p className="text-sm text-[#3E4947] dark:text-[#BDC9C6]">
+                {tr(
+                  '४५ सेकेन्डमा गणित समीकरण सही हो कि गलत छिटो छान्नुहोस्!',
+                  'Decide whether each Grade-calibrated equation is TRUE or FALSE in 45 seconds.',
+                  '۴۵ سیکنڈ میں فیصلہ کریں کہ دیا گیا حساب صحیح ہے یا غلط!'
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={startTrueFalseMath}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-[#005F56] px-7 py-3 text-sm font-bold text-white dark:bg-[#7DD6C9] dark:text-[#003732]"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>{tr('खेल सुरु गर्नुहोस्', 'Start 45s Sprint', 'شروع کریں')}</span>
+              </button>
+            </div>
+          )}
+
+          {tfPhase === 'PLAYING' && (
+            <div className="mx-auto max-w-xl space-y-5">
+              <div className="flex items-center justify-between rounded-2xl bg-[#F1F4F2] px-4 py-3 text-sm font-bold dark:bg-[#1C201F]">
+                <span className="font-mono-num text-[#005F56] dark:text-[#7DD6C9]">{tfScore} pts</span>
+                <span className="font-mono-num text-[#844229] dark:text-[#FFB59C]">{tfStreak}x Streak</span>
+                <span className={`font-mono-num ${tfTime <= 10 ? 'text-rose-600' : 'text-[#181C1B] dark:text-white'}`}>
+                  {tfTime}s
+                </span>
+              </div>
+
+              <div
+                className={`rounded-3xl border-2 p-6 text-center transition ${
+                  tfFlash === 'ok'
+                    ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
+                    : tfFlash === 'bad'
+                      ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/30'
+                      : 'border-[#BDC9C6]/70 bg-white dark:border-[#3E4947] dark:bg-[#171D1C]'
+                }`}
+              >
+                <div className="mb-3 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => speakNepali(tfRound.speakTextNe, 'tf_nepali', true)}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-[#005F56]/10 px-3 text-xs font-bold text-[#005F56] dark:bg-[#7DD6C9]/15 dark:text-[#7DD6C9]"
+                  >
+                    <Volume2 className="h-3.5 w-3.5" />
+                    <span>{tr('नेपालीमा सुन्नुहोस्', 'Nepali Audio', 'نیپالی آواز')}</span>
+                  </button>
+                </div>
+                <p className="font-mono-num text-3xl sm:text-5xl font-extrabold text-[#181C1B] dark:text-white">
+                  {tfRound.expression}
+                </p>
+                <div className="mt-6 grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => answerTrueFalse(true)}
+                    className="inline-flex min-h-[60px] items-center justify-center gap-2 rounded-2xl border-2 border-emerald-500 bg-emerald-50 text-lg font-extrabold text-emerald-800 hover:bg-emerald-500 hover:text-white dark:bg-emerald-950/40 dark:text-emerald-200"
+                  >
+                    <CheckCircle2 className="h-5 w-5" />
+                    <span>{tr('सही (TRUE)', 'TRUE', 'صحیح')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => answerTrueFalse(false)}
+                    className="inline-flex min-h-[60px] items-center justify-center gap-2 rounded-2xl border-2 border-rose-500 bg-rose-50 text-lg font-extrabold text-rose-800 hover:bg-rose-500 hover:text-white dark:bg-rose-950/40 dark:text-rose-200"
+                  >
+                    <XCircle className="h-5 w-5" />
+                    <span>{tr('गलत (FALSE)', 'FALSE', 'غلط')}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tfPhase === 'GAME_OVER' && (
+            <div className="mx-auto max-w-md py-6 text-center space-y-4">
+              <Trophy className="mx-auto h-12 w-12 text-amber-500" />
+              <h2 className="font-display text-2xl font-bold text-[#181C1B] dark:text-white">
+                {tr('राउन्ड सकियो!', 'Time Up!', 'وقت ختم!')}
+              </h2>
+              <p className="font-mono-num text-4xl font-extrabold text-[#005F56] dark:text-[#7DD6C9]">
+                {tfScore} {tr('अङ्क', 'Points', 'پوائنٹس')}
+              </p>
+              <button
+                type="button"
+                onClick={startTrueFalseMath}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#005F56] px-5 py-2.5 text-sm font-bold text-white dark:bg-[#7DD6C9] dark:text-[#003732]"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>{tr('फेरि खेल्नुहोस्', 'Play Again', 'دوبارہ کھیلیں')}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* GAME 1D STAGE: COMPARE DUEL (< = >)                                   */}
+      {/* ===================================================================== */}
+      {activeGame === 'math-compare' && (
+        <div className="mss-glass-card rounded-3xl p-5 sm:p-6">
+          {cmpPhase === 'TITLE_MENU' && (
+            <div className="mx-auto max-w-md py-6 text-center space-y-4">
+              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl bg-cyan-100 text-cyan-700 dark:bg-cyan-950/45 dark:text-cyan-300">
+                <Scale className="h-8 w-8" />
+              </div>
+              <h2 className="font-display text-2xl font-bold text-[#181C1B] dark:text-white">
+                {tr('तुलना द्वन्द्व (< = >)', 'Compare Duel (< = >)', 'موازنہ مقابلہ (< = >)')}
+              </h2>
+              <p className="text-sm text-[#3E4947] dark:text-[#BDC9C6]">
+                {tr(
+                  'बायाँ र दायाँ हिसाब तुलना गरेर <, = वा > छिटो थिच्नुहोस्।',
+                  'Compare left and right math values and tap <, =, or > quickly!',
+                  'بائیں اور دائیں حساب کا موازنہ کر کے <, = یا > دبائیں۔'
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={startCompareDuel}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-[#005F56] px-7 py-3 text-sm font-bold text-white dark:bg-[#7DD6C9] dark:text-[#003732]"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>{tr('खेल सुरु गर्नुहोस्', 'Start Compare Duel', 'شروع کریں')}</span>
+              </button>
+            </div>
+          )}
+
+          {cmpPhase === 'PLAYING' && (
+            <div className="mx-auto max-w-xl space-y-5">
+              <div className="flex items-center justify-between rounded-2xl bg-[#F1F4F2] px-4 py-3 text-sm font-bold dark:bg-[#1C201F]">
+                <span className="font-mono-num text-[#005F56] dark:text-[#7DD6C9]">{cmpScore} pts</span>
+                <span className="font-mono-num text-[#844229] dark:text-[#FFB59C]">{cmpStreak}x Streak</span>
+                <span className={`font-mono-num ${cmpTime <= 10 ? 'text-rose-600' : 'text-[#181C1B] dark:text-white'}`}>
+                  {cmpTime}s
+                </span>
+              </div>
+
+              <div
+                className={`rounded-3xl border-2 p-6 text-center transition ${
+                  cmpFlash === 'ok'
+                    ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
+                    : cmpFlash === 'bad'
+                      ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/30'
+                      : 'border-[#BDC9C6]/70 bg-white dark:border-[#3E4947] dark:bg-[#171D1C]'
+                }`}
+              >
+                <div className="mb-3 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => speakNepali(cmpRound.speakTextNe, 'cmp_nepali', true)}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-[#005F56]/10 px-3 text-xs font-bold text-[#005F56] dark:bg-[#7DD6C9]/15 dark:text-[#7DD6C9]"
+                  >
+                    <Volume2 className="h-3.5 w-3.5" />
+                    <span>{tr('नेपालीमा सुन्नुहोस्', 'Nepali Audio', 'نیپالی آواز')}</span>
+                  </button>
+                </div>
+                <div className="flex items-center justify-center gap-4 font-mono-num text-2xl sm:text-4xl font-extrabold text-[#181C1B] dark:text-white">
+                  <span>{cmpRound.leftExpr}</span>
+                  <span className="rounded-xl border-2 border-dashed border-[#005F56] px-4 py-1 text-[#005F56] dark:border-[#7DD6C9] dark:text-[#7DD6C9]">
+                    ?
+                  </span>
+                  <span>{cmpRound.rightExpr}</span>
+                </div>
+
+                <div className="mt-6 grid grid-cols-3 gap-3">
+                  {(['<', '=', '>'] as const).map((sym) => (
+                    <button
+                      key={sym}
+                      type="button"
+                      onClick={() => answerCompare(sym)}
+                      className="min-h-[60px] rounded-2xl border border-[#BDC9C6] bg-[#F6FAF8] font-mono-num text-3xl font-extrabold text-[#005F56] hover:border-[#005F56] hover:bg-[#C7EAE3]/50 dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#7DD6C9]"
+                    >
+                      {sym}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {cmpPhase === 'GAME_OVER' && (
+            <div className="mx-auto max-w-md py-6 text-center space-y-4">
+              <Trophy className="mx-auto h-12 w-12 text-amber-500" />
+              <h2 className="font-display text-2xl font-bold text-[#181C1B] dark:text-white">
+                {tr('द्वन्द्व समाप्त!', 'Duel Complete!', 'مقابلہ مکمل!')}
+              </h2>
+              <p className="font-mono-num text-4xl font-extrabold text-[#005F56] dark:text-[#7DD6C9]">
+                {cmpScore} {tr('अङ्क', 'Points', 'پوائنٹس')}
+              </p>
+              <button
+                type="button"
+                onClick={startCompareDuel}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#005F56] px-5 py-2.5 text-sm font-bold text-white dark:bg-[#7DD6C9] dark:text-[#003732]"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>{tr('फेरि खेल्नुहोस्', 'Play Again', 'دوبارہ کھیلیں')}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* GAME 1E STAGE: BUBBLE TARGET SUM / MULTIPLY GRID                      */}
+      {/* ===================================================================== */}
+      {activeGame === 'math-bubble' && (
+        <div className="mss-glass-card rounded-3xl p-5 sm:p-6">
+          {bubPhase === 'TITLE_MENU' && (
+            <div className="mx-auto max-w-md py-6 text-center space-y-4">
+              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl bg-rose-100 text-rose-700 dark:bg-rose-950/45 dark:text-rose-300">
+                <Grid className="h-8 w-8" />
+              </div>
+              <h2 className="font-display text-2xl font-bold text-[#181C1B] dark:text-white">
+                {tr('लक्ष्य बबल ग्रिड (+ / ×)', 'Bubble Target Sum & Multiply', 'ٹارگٹ ببل گرڈ گیم')}
+              </h2>
+              <p className="text-sm text-[#3E4947] dark:text-[#BDC9C6]">
+                {tr(
+                  'ग्रिडबाट मिल्ने २ वटा नम्बर थिचेर लक्ष्य सङ्ख्या बनाउनुहोस्!',
+                  'Tap 2 tiles in the 3×3 grid whose sum or product equals the Target number!',
+                  'گرڈ میں سے وہ دو نمبر چنیں جو ہدف بناتے ہوں!'
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={startBubbleGrid}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-[#005F56] px-7 py-3 text-sm font-bold text-white dark:bg-[#7DD6C9] dark:text-[#003732]"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>{tr('खेल सुरु गर्नुहोस्', 'Start Bubble Grid', 'شروع کریں')}</span>
+              </button>
+            </div>
+          )}
+
+          {bubPhase === 'PLAYING' && (
+            <div className="mx-auto max-w-md space-y-4 text-center">
+              <div className="flex items-center justify-between rounded-2xl bg-[#F1F4F2] px-4 py-3 text-sm font-bold dark:bg-[#1C201F]">
+                <span className="font-mono-num text-[#005F56] dark:text-[#7DD6C9]">
+                  {bubScore} pts · ✓ {bubSolved}
+                </span>
+                <span className={`font-mono-num ${bubTime <= 10 ? 'text-rose-600' : 'text-[#181C1B] dark:text-white'}`}>
+                  {bubTime}s
+                </span>
+              </div>
+
+              <div
+                className={`rounded-3xl border-2 p-5 transition ${
+                  bubFlash === 'ok'
+                    ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
+                    : bubFlash === 'bad'
+                      ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/30'
+                      : 'border-[#BDC9C6]/70 bg-white dark:border-[#3E4947] dark:bg-[#171D1C]'
+                }`}
+              >
+                <div className="mb-2 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => speakNepali(bubRound.speakTextNe, 'bub_nepali', true)}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-[#005F56]/10 px-3 text-xs font-bold text-[#005F56] dark:bg-[#7DD6C9]/15 dark:text-[#7DD6C9]"
+                  >
+                    <Volume2 className="h-3.5 w-3.5" />
+                    <span>{tr('नेपालीमा सुन्नुहोस्', 'Nepali Audio', 'نیپالی آواز')}</span>
+                  </button>
+                </div>
+                <p className="text-xs font-bold uppercase tracking-wider text-[#45645F] dark:text-[#ABCDC7]">
+                  {bubRound.op === '×'
+                    ? tr('२ बबल गुणन (×) गरी बनाउनुहोस्', 'Pick 2 Bubbles to MULTIPLY (×)', '۲ نمبر ضرب کر کے بنائیں')
+                    : tr('२ बबल जोडेर (+) बनाउनुहोस्', 'Pick 2 Bubbles to ADD (+)', '۲ نمبر جمع کر کے بنائیں')}
+                </p>
+                <p className="mt-1 font-mono-num text-4xl font-extrabold text-[#005F56] dark:text-[#7DD6C9]">
+                  Target = {bubRound.target}
+                </p>
+
+                <div className="mt-5 grid grid-cols-3 gap-2.5">
+                  {bubRound.tiles.map((num, idx) => {
+                    const selected = bubPicked.includes(idx);
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => pickBubbleTile(idx)}
+                        className={`min-h-[60px] rounded-2xl border-2 font-mono-num text-2xl font-extrabold transition ${
+                          selected
+                            ? 'border-[#005F56] bg-[#005F56] text-white dark:border-[#7DD6C9] dark:bg-[#7DD6C9] dark:text-[#003732]'
+                            : 'border-[#BDC9C6] bg-[#F6FAF8] text-[#181C1B] hover:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-white'
+                        }`}
+                      >
+                        {num}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {bubPhase === 'GAME_OVER' && (
+            <div className="mx-auto max-w-md py-6 text-center space-y-4">
+              <Trophy className="mx-auto h-12 w-12 text-amber-500" />
+              <h2 className="font-display text-2xl font-bold text-[#181C1B] dark:text-white">
+                {tr('ग्रिड च्याम्पियन!', 'Bubble Round Complete!', 'راؤنڈ مکمل!')}
+              </h2>
+              <p className="font-mono-num text-4xl font-extrabold text-[#005F56] dark:text-[#7DD6C9]">
+                {bubScore} {tr('अङ्क', 'Points', 'پوائنٹس')} · {bubSolved} {tr('सही', 'Solved', 'حل')}
+              </p>
+              <button
+                type="button"
+                onClick={startBubbleGrid}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#005F56] px-5 py-2.5 text-sm font-bold text-white dark:bg-[#7DD6C9] dark:text-[#003732]"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>{tr('फेरि खेल्नुहोस्', 'Play Again', 'دوبارہ کھیلیں')}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 

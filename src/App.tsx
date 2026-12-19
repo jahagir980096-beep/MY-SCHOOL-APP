@@ -27,6 +27,7 @@ import {
   Maximize2,
   Menu,
   MessageSquareText,
+  Mic,
   Minimize2,
   Monitor,
   Moon,
@@ -75,6 +76,9 @@ const ComputerSubjectView = lazy(() =>
 );
 const GamesArcadeView = lazy(() =>
   import('./components/GamesArcadeView').then((m) => ({ default: m.GamesArcadeView }))
+);
+const HelloEnglishView = lazy(() =>
+  import('./components/HelloEnglishView').then((m) => ({ default: m.HelloEnglishView }))
 );
 const DictionaryView = lazy(() =>
   import('./components/DictionaryView').then((m) => ({ default: m.DictionaryView }))
@@ -405,8 +409,13 @@ function WorkspaceShell() {
   }> = [
     {
       id: 'games',
-      label: tr('खेलकूद एरिना (Games & Sports)', 'Kids Games & Sports Arena', 'کھیل کود ایرینا (گیمز)'),
+      label: tr('१,२००+ गणित र खेलकूद एरिना', '1,200+ Math & Sports Games', '۱,۲۰۰+ ریاضی اور اسپورٹس گیمز'),
       icon: Gamepad2,
+    },
+    {
+      id: 'hello-english',
+      label: tr('Hello English · बोल्ने अभ्यास (1,140+)', 'Hello English · Speak (1,140+)', 'ہیلو انگلش · بولنے کی مشق'),
+      icon: Mic,
     },
     {
       id: 'computer',
@@ -574,9 +583,14 @@ function WorkspaceShell() {
       'کمپیوٹر، کوڈنگ اور ٹائپنگ اسٹوڈیو'
     ),
     games: tr(
-      `खेलकूद एरिना — ${currentClassLabel} (Games & Sports)`,
-      `Kids Games & Sports Arena — ${currentClassLabel}`,
-      `کھیل کود ایرینا — ${currentClassLabel}`
+      `१,२००+ गणित र खेलकूद एरिना — ${currentClassLabel}`,
+      `1,200+ Math Challenges & Games Arena — ${currentClassLabel}`,
+      `۱,۲۰۰+ ریاضی اور کھیل کود ایرینا — ${currentClassLabel}`
+    ),
+    'hello-english': tr(
+      'Hello English · बोल्ने र सिक्ने स्टुडियो (१,१४०+ अभ्यास)',
+      'Hello English · Speaking & Practice Studio (1,140+ Challenges)',
+      'ہیلو انگلش · بولنے اور مشق کا اسٹوڈیو'
     ),
     grammar: tr(
       'नेपाली व्याकरण र English–नेपाली ग्रामर',
@@ -1458,6 +1472,12 @@ function WorkspaceShell() {
               {activeView === 'science-knowledge' && <ScienceKnowledgeView />}
               {activeView === 'computer' && <ComputerSubjectView initialTab={computerTab} />}
               {activeView === 'games' && <GamesArcadeView />}
+              {activeView === 'hello-english' && (
+                <HelloEnglishView
+                  onBack={() => setActiveView('dashboard')}
+                  onOpenGames={() => setActiveView('games')}
+                />
+              )}
               {activeView === 'grammar' && <GrammarStudioView />}
               {activeView === 'urdu-qaida' && <UrduQaidaView initialTab={urduTab} />}
               {activeView === 'amma-para' && <AmmaParaView />}
@@ -1636,7 +1656,7 @@ function WorkspaceShell() {
               type="button"
               onClick={() => setActiveView('games')}
               className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] sm:text-[11px] font-semibold ${
-                activeView === 'games'
+                activeView === 'games' || activeView === 'hello-english'
                   ? 'text-[#005F56] dark:text-[#7DD6C9]'
                   : 'text-[#45645F] dark:text-[#889390]'
               }`}
