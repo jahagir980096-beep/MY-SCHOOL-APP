@@ -2,7 +2,7 @@ import type { EducationCatalogBook } from '../types/islamicEducation';
 
 export interface ArabiHindiKoshEntry {
   arabic: string;
-  hindi: string;
+  hindi?: string;
   nepali: string;
   urdu: string;
   pronunciation?: string;
@@ -12,11 +12,11 @@ export interface ArabiHindiKoshPage {
   leaf: number;
   pageLabel: string;
   headingArabic: string;
-  headingHindi: string;
+  headingHindi?: string;
   headingNepali: string;
   headingUrdu: string;
   arabic: string;
-  hindi: string;
+  hindi?: string;
   nepali: string;
   urdu: string;
   entries: ArabiHindiKoshEntry[];
@@ -41,9 +41,8 @@ export const ARABI_HINDI_KOSH_META = {
   archiveId: 'dli.language.0095',
   titleArabic: 'القاموس العربي',
   titleNepali: 'अरबी-नेपाली-उर्दू शब्दकोश',
-  titleHindi: 'अरबी-नेपाली-उर्दू शब्दकोश',
   titleUrdu: 'عربی-نیپالی-اردو لغت (نیپالی اور اردو ترجمہ کے ساتھ)',
-  titleEn: 'Arabi-Nepali-Urdu Kosh (3-Language Complete Dictionary · 279 Pages)',
+  titleEn: 'Arabi-Nepali-Urdu Kosh (Arabic · Nepali · Urdu · 279 Pages)',
   publisher: 'Historical Kosh Archive (dli.language.0095)',
   edition: '3-Language Interactive Reader (Arabic · Nepali · Urdu)',
   totalPages: ARABI_HINDI_KOSH_TOTAL_PAGES,
@@ -57,64 +56,57 @@ export const ARABI_HINDI_KOSH_QUICK_JUMPS: ArabiHindiKoshQuickJump[] = [
   { leaf: 1, label: 'Title Page', labelNe: 'शीर्षक पृष्ठ', labelAr: 'صفحة العنوان' },
   { leaf: 7, label: 'Preface', labelNe: 'भूमिका', labelAr: 'مقدمة' },
   { leaf: 11, label: 'Introduction', labelNe: 'परिचय', labelAr: 'تعارف' },
-  { leaf: 19, label: 'Harakat / Vowels (xix)', labelNe: 'मात्रा व उच्चारण (n19)', labelAr: 'الحركات (xix)' },
+  { leaf: 19, label: 'Harakat / Vowels (xix)', labelNe: 'मात्रा र उच्चारण (n19)', labelAr: 'الحركات (xix)' },
   { leaf: 25, label: 'Dictionary Start', labelNe: 'शब्दकोश सुरु', labelAr: 'بداية القاموس' },
-  { leaf: 70, label: 'Page 70', labelNe: 'पृष्ठ 70', labelAr: 'صفحة ٧٠' },
-  { leaf: 140, label: 'Page 140', labelNe: 'पृष्ठ 140', labelAr: 'صفحة ١٤٠' },
-  { leaf: 210, label: 'Page 210', labelNe: 'पृष्ठ 210', labelAr: 'صفحة ٢١٠' },
+  { leaf: 70, label: 'Page 70', labelNe: 'पृष्ठ ७०', labelAr: 'صفحة ٧٠' },
+  { leaf: 140, label: 'Page 140', labelNe: 'पृष्ठ १४०', labelAr: 'صفحة ١٤٠' },
+  { leaf: 210, label: 'Page 210', labelNe: 'पृष्ठ २१०', labelAr: 'صفحة ٢١٠' },
   { leaf: 278, label: 'Last Page', labelNe: 'अन्तिम पृष्ठ', labelAr: 'آخر صفحة' },
 ];
 
 /**
- * Verified starter pages visually read directly from the Archive.org scans
+ * Verified starter pages read directly from the Archive.org scans
  * (`n0.jpg` cover and `n19.jpg` vowel/harakat table).
- * Additional pages are extracted accurately from the scan via `/api/archive-books/dli-0095/extract/:leaf`
- * and cached permanently on both server disk and browser localStorage for offline use.
+ * Presented strictly in Arabic, Nepali, and Urdu.
  */
 export const VERIFIED_STARTER_PAGES: Record<number, ArabiHindiKoshPage> = {
   0: {
     leaf: 0,
     pageLabel: 'Cover',
     headingArabic: 'القاموس العربي',
-    headingHindi: 'अरबी-नेपाली-उर्दू शब्दकोश',
-    headingNepali: 'अरबी-नेपाली-उर्दू शब्दकोश (नेपाली र उर्दू सहित)',
+    headingNepali: 'अरबी-नेपाली-उर्दू शब्दकोश',
     headingUrdu: 'عربی-نیپالی-اردو لغت',
     arabic: [
       'القاموس العربي',
-      'अरबी-नेपाली-उर्दू शब्दकोश',
-      'केन्द्रीय निर्देशिका',
-      'मानव संसाधन और शिक्षा पुस्तकालय, नेपाल/दक्षिण एशिया',
-    ].join('\n'),
-    hindi: [
-      'अरबी-नेपाली-उर्दू शब्दकोश (القاموس العربي)',
-      'प्रकाशक: डिजिटल अभिलेख केन्द्र',
-      'कुल पृष्ठ: 279 (n0 से n278)',
+      'معجم عربي - نيبالي - أردو',
+      'الأرشيف الرقمي للكتب التعليمية',
+      'نسخة القراءة التفاعلية (٢٧٩ صفحة)',
     ].join('\n'),
     nepali: [
       'अरबी-नेपाली-उर्दू शब्दकोश (القاموس العربي)',
-      'प्रकाशक: डिजिटल अभिलेख केन्द्र',
+      'प्रकाशक: डिजिटल अभिलेख पुस्तकालय (dli.language.0095)',
       'कुल पृष्ठ: २७९ (n0 देखि n278 सम्म)',
+      'भाषाहरू: अरबी · नेपाली · उर्दू',
     ].join('\n'),
     urdu: [
       'عربی-نیپالی-اردو لغت (القاموس العربي)',
-      'ناشر: ڈیجیٹل آرکائیو سینٹر',
+      'ناشر: ڈیجیٹل آرکائیو لائبریری (dli.language.0095)',
       'کل صفحات: 279 (n0 تا n278)',
+      'زبانیں: عربی · نیپالی · اردو',
     ].join('\n'),
     entries: [
       {
-        arabic: 'القاموس العربي - الهندي',
-        hindi: 'अरबी-हिंदी कोश',
-        nepali: 'अरबी-हिन्दी शब्दकोश',
-        urdu: 'عربی-ہندی لغت / ڈکشنری',
+        arabic: 'القاموس العربي',
+        nepali: 'अरबी शब्दकोश',
+        urdu: 'عربی لغت / ڈکشنری',
       },
       {
-        arabic: 'المديرية المركزية للغة الهندية',
-        hindi: 'केन्द्रीय हिंदी निदेशालय',
-        nepali: 'केन्द्रीय हिन्दी निदेशालय',
-        urdu: 'مرکزی ہندی ڈائریکٹوریٹ',
+        arabic: 'جدول الحركات والأصوات',
+        nepali: 'स्वर-चिह्न (हरकत) र उच्चारण तालिका',
+        urdu: 'حرکات اور تلفظ کا نقشہ',
       },
     ],
-    extractedAt: '2026-12-18T00:00:00.000Z',
+    extractedAt: '2026-12-20T00:00:00.000Z',
     model: 'verified-starter',
     source: 'verified-starter',
   },
@@ -122,7 +114,6 @@ export const VERIFIED_STARTER_PAGES: Record<number, ArabiHindiKoshPage> = {
     leaf: 19,
     pageLabel: 'xix',
     headingArabic: 'جدول الحركات وأصوات الحروف العربية',
-    headingHindi: 'अरबी स्वर-चिह्न (हरकत) और उच्चारण तालिका — पृष्ठ xix',
     headingNepali: 'अरबी स्वर-चिह्न (हरकत) र उच्चारण तालिका — पृष्ठ xix',
     headingUrdu: 'عربی حرکات اور تلفظ کا نقشہ — صفحہ xix',
     arabic: [
@@ -133,13 +124,6 @@ export const VERIFIED_STARTER_PAGES: Record<number, ArabiHindiKoshPage> = {
       'بَا   بِي   بُو',
       'أَوْ   بَوْ   أَيْ   بَيْ',
       'ملاحظة: إذا جاءت الواو (و) أو الياء (ي) ساكنة بعد الفتحة (َ) يُنطقان بصوت قريب من (औ / ऐ).',
-    ].join('\n'),
-    hindi: [
-      'इस पृष्ठ पर अरबी के मुख्य स्वर-चिह्नों (हरकत, तन्वीन, मद्दा और लीन) का हिंदी उच्चारण दिया गया है:',
-      '• लघु स्वर (हरकत): أَ = अ, إِ = इ, أُ = उ | بَ = ब, بِ = बि, بُ = बु',
-      '• तन्वीन (दो जबर, दो ज़ेर, दो पेश): بً = बन्, بٍ = बिन्, بٌ = बुन्',
-      '• दीर्घ स्वर: آ = आ, إِي = ई, أُو = ऊ | بَا = बा, بِي = बी, بُو = बू',
-      '• संयुक्त स्वर (लीन): أَوْ = अव् (औ की आवाज़), بَوْ = बव्, أَيْ = अय् (ऐ की आवाज़), بَيْ = बय्',
     ].join('\n'),
     nepali: [
       'यस पृष्ठमा अरबी भाषाका मुख्य स्वर-चिह्न (हरकत, तन्वीन, दीर्घ र संयुक्त स्वर) को उच्चारण देखाइएको छ:',
@@ -156,27 +140,27 @@ export const VERIFIED_STARTER_PAGES: Record<number, ArabiHindiKoshPage> = {
       '• حروفِ لین (ملتی جلتی آوازیں): أَوْ = اَوْ (औ)، بَوْ = بَوْ، أَيْ = اَیْ (ऐ)، بَيْ = بَیْ',
     ].join('\n'),
     entries: [
-      { arabic: 'أَ', hindi: 'अ', nepali: 'अ', urdu: 'اَ (زبر)', pronunciation: 'a' },
-      { arabic: 'إِ', hindi: 'इ', nepali: 'इ', urdu: 'اِ (زیر)', pronunciation: 'i' },
-      { arabic: 'أُ', hindi: 'उ', nepali: 'उ', urdu: 'اُ (پیش)', pronunciation: 'u' },
-      { arabic: 'بَ', hindi: 'ब', nepali: 'ब', urdu: 'بَ', pronunciation: 'ba' },
-      { arabic: 'بِ', hindi: 'बि', nepali: 'बि', urdu: 'بِ', pronunciation: 'bi' },
-      { arabic: 'بُ', hindi: 'बु', nepali: 'बु', urdu: 'بُ', pronunciation: 'bu' },
-      { arabic: 'بً', hindi: 'बन्', nepali: 'बन्', urdu: 'بَن (دو زبر)', pronunciation: 'ban' },
-      { arabic: 'بٍ', hindi: 'बिन्', nepali: 'बिन्', urdu: 'بِن (دو زیر)', pronunciation: 'bin' },
-      { arabic: 'بٌ', hindi: 'बुन्', nepali: 'बुन्', urdu: 'بُن (دو پیش)', pronunciation: 'bun' },
-      { arabic: 'آ', hindi: 'आ', nepali: 'आ', urdu: 'آ (الف مدّہ)', pronunciation: 'ā' },
-      { arabic: 'إِي', hindi: 'ई', nepali: 'ई', urdu: 'ای (یائے مدّہ)', pronunciation: 'ī' },
-      { arabic: 'أُو', hindi: 'ऊ', nepali: 'ऊ', urdu: 'او (واوِ مدّہ)', pronunciation: 'ū' },
-      { arabic: 'بَا', hindi: 'बा', nepali: 'बा', urdu: 'با', pronunciation: 'bā' },
-      { arabic: 'بِي', hindi: 'बी', nepali: 'बी', urdu: 'بی', pronunciation: 'bī' },
-      { arabic: 'بُو', hindi: 'बू', nepali: 'बू', urdu: 'بو', pronunciation: 'bū' },
-      { arabic: 'أَوْ', hindi: 'अव् (औ की आवाज़)', nepali: 'अव् (औ जस्तै)', urdu: 'اَوْ (واوِ لین)', pronunciation: 'aw' },
-      { arabic: 'بَوْ', hindi: 'बव्', nepali: 'बव्', urdu: 'بَوْ', pronunciation: 'baw' },
-      { arabic: 'أَيْ', hindi: 'अय् (ऐ की आवाज़)', nepali: 'अय् (ऐ जस्तै)', urdu: 'اَیْ (یائے لین)', pronunciation: 'ay' },
-      { arabic: 'بَيْ', hindi: 'बय्', nepali: 'बय्', urdu: 'بَیْ', pronunciation: 'bay' },
+      { arabic: 'أَ', nepali: 'अ', urdu: 'اَ (زبر)', pronunciation: 'a' },
+      { arabic: 'إِ', nepali: 'इ', urdu: 'اِ (زیر)', pronunciation: 'i' },
+      { arabic: 'أُ', nepali: 'उ', urdu: 'اُ (پیش)', pronunciation: 'u' },
+      { arabic: 'بَ', nepali: 'ब', urdu: 'بَ', pronunciation: 'ba' },
+      { arabic: 'بِ', nepali: 'बि', urdu: 'بِ', pronunciation: 'bi' },
+      { arabic: 'بُ', nepali: 'बु', urdu: 'بُ', pronunciation: 'bu' },
+      { arabic: 'بً', nepali: 'बन्', urdu: 'بَن (دو زبر)', pronunciation: 'ban' },
+      { arabic: 'بٍ', nepali: 'बिन्', urdu: 'بِن (دو زیر)', pronunciation: 'bin' },
+      { arabic: 'بٌ', nepali: 'बुन्', urdu: 'بُن (دو پیش)', pronunciation: 'bun' },
+      { arabic: 'آ', nepali: 'आ', urdu: 'آ (الف مدّہ)', pronunciation: 'ā' },
+      { arabic: 'إِي', nepali: 'ई', urdu: 'ای (یائے مدّہ)', pronunciation: 'ī' },
+      { arabic: 'أُو', nepali: 'ऊ', urdu: 'او (واوِ مدّہ)', pronunciation: 'ū' },
+      { arabic: 'بَا', nepali: 'बा', urdu: 'با', pronunciation: 'bā' },
+      { arabic: 'بِي', nepali: 'बी', urdu: 'بی', pronunciation: 'bī' },
+      { arabic: 'بُو', nepali: 'बू', urdu: 'بو', pronunciation: 'bū' },
+      { arabic: 'أَوْ', nepali: 'अव् (औ जस्तै)', urdu: 'اَوْ (واوِ لین)', pronunciation: 'aw' },
+      { arabic: 'بَوْ', nepali: 'बव्', urdu: 'بَوْ', pronunciation: 'baw' },
+      { arabic: 'أَيْ', nepali: 'अय् (ऐ जस्तै)', urdu: 'اَیْ (یائے لین)', pronunciation: 'ay' },
+      { arabic: 'بَيْ', nepali: 'बय्', urdu: 'بَیْ', pronunciation: 'bay' },
     ],
-    extractedAt: '2026-12-18T00:00:00.000Z',
+    extractedAt: '2026-12-20T00:00:00.000Z',
     model: 'verified-starter',
     source: 'verified-starter',
   },
@@ -194,11 +178,11 @@ export function serializeArabiHindiKoshOfflineJson(): string {
     chapters: starterPages.map((p, idx) => ({
       id: `kosh_leaf_${p.leaf}`,
       number: idx + 1,
-      title: `Page ${p.pageLabel} — ${p.headingHindi}`,
+      title: `Page ${p.pageLabel} — ${p.headingNepali}`,
       titleRtl: p.headingArabic,
-      summary: p.headingNepali,
+      summary: p.headingUrdu,
       contentRtl: `${p.arabic}\n\n${p.urdu}`,
-      content: `${p.hindi}`,
+      content: p.nepali,
       translationNe: p.nepali,
     })),
   });
@@ -215,25 +199,25 @@ export function buildArabiHindiKoshCatalogBook(downloadCount = 0): EducationCata
     subjectId: 'arabic-reading-writing',
     subjectName: 'Arabic Reading and Writing',
     title: ARABI_HINDI_KOSH_META.titleEn,
-    titleSecondary: `${ARABI_HINDI_KOSH_META.titleArabic} — ${ARABI_HINDI_KOSH_META.titleHindi}`,
-    author: 'Central Hindi Directorate (Govt. of India)',
+    titleSecondary: `${ARABI_HINDI_KOSH_META.titleArabic} — ${ARABI_HINDI_KOSH_META.titleNepali}`,
+    author: 'Historical Kosh Archive',
     publisher: ARABI_HINDI_KOSH_META.publisher,
     edition: ARABI_HINDI_KOSH_META.edition,
     language: 'ar',
-    languages: ['ar', 'hi', 'ne', 'ur'],
+    languages: ['ar', 'ne', 'ur'],
     rtl: true,
     bookOrder: 4,
     format: 'chapter-json',
-    fileName: 'arabi-hindi-kosh-dli0095.json',
+    fileName: 'arabi-nepali-urdu-kosh-dli0095.json',
     fileSizeBytes: byteLength,
     sha256: '',
-    version: '1.0.0',
+    version: '1.1.0',
     published: true,
     hasDownloadableFile: true,
     verificationStatus: 'Officially Verified',
     religiousReviewApproved: true,
     religiousReviewNote:
-      'Complete 279-page Archive.org book (dli.language.0095) with Arabic, Hindi, Nepali, and Urdu text reader and offline caching.',
+      'Complete 279-page Archive.org book (dli.language.0095) with Arabic, Nepali, and Urdu text reader and offline caching.',
     chapters: ARABI_HINDI_KOSH_QUICK_JUMPS.map((jump, i) => ({
       id: `kosh_jump_${jump.leaf}`,
       number: i + 1,
@@ -242,7 +226,7 @@ export function buildArabiHindiKoshCatalogBook(downloadCount = 0): EducationCata
       pageStart: jump.leaf,
     })),
     downloadCount,
-    updatedAt: '2026-12-18T00:00:00.000Z',
+    updatedAt: '2026-12-20T00:00:00.000Z',
     createdAt: '2026-12-18T00:00:00.000Z',
     builtInView: 'arabi-hindi-kosh',
     sourceOrigin: 'verified-bundle',

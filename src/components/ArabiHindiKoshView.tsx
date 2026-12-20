@@ -32,7 +32,7 @@ import {
   type ArabiHindiKoshPage,
 } from '../lib/arabiHindiKoshData';
 
-type LangTab = 'all' | 'ar' | 'hi' | 'ne' | 'ur';
+type LangTab = 'all' | 'ar' | 'ne' | 'ur';
 type LayoutMode = 'split' | 'text' | 'scan';
 
 const STORAGE_PAGES_KEY = 'mss_arabi_hindi_kosh_pages_v1';
@@ -56,6 +56,7 @@ function loadLocalPages(): Record<number, ArabiHindiKoshPage> {
     for (const [k, v] of Object.entries(parsed || {})) {
       const n = Number.parseInt(k, 10);
       if (Number.isInteger(n) && n >= 0 && n < ARABI_HINDI_KOSH_TOTAL_PAGES && v && typeof v.arabic === 'string') {
+        if (n === 0 || n === 19) continue; // always keep clean 3-language verified starter pages
         base[n] = v;
       }
     }
@@ -217,9 +218,9 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
         if (!options?.silent) {
           showToast(
             tr(
-              `पृष्ठ n${leaf} चार भाषामा तयार भयो र अफलाइन सेभ गरियो`,
-              `Page n${leaf} extracted in 4 languages & saved offline`,
-              `صفحہ n${leaf} چاروں زبانوں میں تیار ہو کر محفوظ ہو گیا`
+              `पृष्ठ n${leaf} अरबी, नेपाली र उर्दूमा तयार भयो र अफलाइन सेभ गरियो`,
+              `Page n${leaf} extracted in Arabic, Nepali & Urdu and saved offline`,
+              `صفحہ n${leaf} عربی، نیپالی اور اردو میں تیار ہو کر محفوظ ہو گیا`
             )
           );
         }
@@ -270,24 +271,22 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
       const p = pagesMap[leaf];
       const hay = [
         p.headingArabic,
-        p.headingHindi,
         p.headingNepali,
         p.headingUrdu,
         p.arabic,
-        p.hindi,
         p.nepali,
         p.urdu,
-        ...p.entries.map((e) => `${e.arabic} ${e.hindi} ${e.nepali} ${e.urdu}`),
+        ...p.entries.map((e) => `${e.arabic} ${e.nepali} ${e.urdu}`),
       ]
         .join(' ')
         .toLowerCase();
       if (hay.includes(q)) {
         const matchEntry = p.entries.find((e) =>
-          `${e.arabic} ${e.hindi} ${e.nepali} ${e.urdu}`.toLowerCase().includes(q)
+          `${e.arabic} ${e.nepali} ${e.urdu}`.toLowerCase().includes(q)
         );
         const snippet = matchEntry
-          ? `${matchEntry.arabic} · ${matchEntry.hindi} · ${matchEntry.nepali} · ${matchEntry.urdu}`
-          : p.headingHindi || p.hindi.slice(0, 110);
+          ? `${matchEntry.arabic} · ${matchEntry.nepali} · ${matchEntry.urdu}`
+          : p.headingNepali || p.nepali.slice(0, 110);
         results.push({ leaf, pageLabel: p.pageLabel, snippet });
       }
     }
@@ -371,7 +370,7 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
   const isCurrentVerifiedStarter = currentPage?.source === 'verified-starter';
 
   const renderLangCard = (
-    code: 'ar' | 'hi' | 'ne' | 'ur',
+    code: 'ar' | 'ne' | 'ur',
     title: string,
     heading: string,
     body: string,
@@ -438,7 +437,7 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
               </span>
             </div>
             <h1 className="text-xl sm:text-2xl font-extrabold flex flex-wrap items-baseline gap-2.5">
-              <span>{ARABI_HINDI_KOSH_META.titleHindi}</span>
+              <span>{ARABI_HINDI_KOSH_META.titleNepali}</span>
               <span
                 dir="rtl"
                 className="text-amber-300 font-bold"
@@ -449,9 +448,9 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
             </h1>
             <p className="text-xs text-emerald-100/90">
               {tr(
-                'अरबी · हिन्दी · नेपाली · उर्दू — चारै भाषामा मूल स्क्यान र सफा टेक्स्ट रिडर (पृष्ठ n19 बाट सुरु)।',
-                'Arabic · Hindi · Nepali · Urdu — Clean 4-language text reader with original scanned pages (starts at n19 / xix).',
-                'عربی · ہندی · نیپالی · اردو — اصل اسکین شدہ صفحات اور صاف متن کے ساتھ (صفحہ n19 سے شروع)۔'
+                'अरबी · नेपाली · उर्दू — तीनै भाषामा मूल स्क्यान र सफा टेक्स्ट रिडर (पृष्ठ n19 बाट सुरु)।',
+                'Arabic · Nepali · Urdu — Clean 3-language text reader with original scanned pages (starts at n19 / xix).',
+                'عربی · نیپالی · اردو — اصل اسکین شدہ صفحات اور صاف متن کے ساتھ (صفحہ n19 سے شروع)۔'
               )}
             </p>
           </div>
@@ -514,7 +513,7 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={tr('सेभ भएका पृष्ठहरूमा अरबी, हिन्दी, नेपाली वा उर्दू शब्द खोज्नुहोस्...', 'Search Arabic, Hindi, Nepali or Urdu across cached pages...', 'محفوظ صفحات میں عربی، ہندی، نیپالی یا اردو تلاش کریں...')}
+              placeholder={tr('सेभ भएका पृष्ठहरूमा अरबी, नेपाली वा उर्दू शब्द खोज्नुहोस्...', 'Search Arabic, Nepali or Urdu across cached pages...', 'محفوظ صفحات میں عربی، نیپالی یا اردو تلاش کریں...')}
               className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
             <button
@@ -682,9 +681,8 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                { id: 'all', label: tr('सबै ४ भाषा', 'All 4 Languages', 'چاروں زبانیں') },
+                { id: 'all', label: tr('सबै ३ भाषा', 'All 3 Languages', 'تینوں زبانیں') },
                 { id: 'ar', label: 'العربية (Arabic)' },
-                { id: 'hi', label: 'हिन्दी (Hindi)' },
                 { id: 'ne', label: 'नेपाली (Nepali)' },
                 { id: 'ur', label: 'اردو (Urdu)' },
               ] as Array<{ id: LangTab; label: string }>
@@ -730,7 +728,7 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
                 ? isCurrentVerifiedStarter
                   ? tr('मूल स्क्यानबाट पूरा पाठ निकाल्नुहोस्', 'Extract Full Scan Text', 'مکمل اسکین متن نکालیں')
                   : tr('पुनः अपडेट गर्नुहोस्', 'Re-extract Page', 'دوبارہ نکالیں')
-                : tr('४ भाषामा टेक्स्ट निकाल्नुहोस्', 'Extract 4-Language Text', '۴ زبانوں میں متن نکالیں')}
+                : tr('३ भाषामा टेक्स्ट निकाल्नुहोस्', 'Extract 3-Language Text', '۳ زبانوں میں متن نکالیں')}
             </button>
 
             {batchRunning ? (
@@ -759,7 +757,7 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
         </div>
       </div>
 
-      {/* Main Content Area: Original Scan + 4-Language Text */}
+      {/* Main Content Area: Original Scan + 3-Language Text */}
       <div
         className={`grid gap-4 items-stretch ${
           layoutMode === 'split' ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1'
@@ -793,14 +791,14 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
                     {tr('स्क्यान फोटो अहिले लोड हुन सकेन', 'Scan image unavailable right now', 'اسکین تصویر ابھی دستیاب نہیں')}
                   </p>
                   <p className="text-xs text-slate-500">
-                    {tr('तपाईं सेभ भएको ४-भाषाको टेक्स्ट अफलाइन पढ्न सक्नुहुन्छ।', 'You can still read cached 4-language text offline.', 'آپ محفوظ متن آف لائن پڑھ سکتے ہیں۔')}
+                    {tr('तपाईं सेभ भएको ३-भाषाको टेक्स्ट अफलाइन पढ्न सक्नुहुन्छ।', 'You can still read cached 3-language text offline.', 'آپ محفوظ متن آف لائن پڑھ سکتے ہیں۔')}
                   </p>
                 </div>
               ) : (
                 <img
                   key={imageUrl}
                   src={imageUrl}
-                  alt={`Arabi-Hindi Kosh page n${currentLeaf}`}
+                  alt={`Arabi-Nepali-Urdu Kosh page n${currentLeaf}`}
                   onLoad={() => setImageLoading(false)}
                   onError={() => {
                     setImageLoading(false);
@@ -813,12 +811,12 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
           </div>
         )}
 
-        {/* Extracted 4-Language Text Pane */}
+        {/* Extracted 3-Language Text Pane */}
         {(layoutMode === 'split' || layoutMode === 'text') && (
           <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden flex flex-col">
             <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
-                {tr('४ भाषाको सफा टेक्स्ट', '4-Language Clean Text', '۴ زبانوں کا صاف متن')} · n{currentLeaf}
+                {tr('३ भाषाको सफा टेक्स्ट', '3-Language Clean Text', '۳ زبانوں کا صاف متن')} · n{currentLeaf}
                 {currentPage?.pageLabel ? ` (${currentPage.pageLabel})` : ''}
               </span>
               {currentPage && (
@@ -836,9 +834,9 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
                   <Loader2 className="w-7 h-7 animate-spin text-emerald-700 dark:text-emerald-300 mx-auto" />
                   <p className="text-sm font-bold text-emerald-900 dark:text-emerald-200">
                     {tr(
-                      `पृष्ठ n${currentLeaf} लाई अरबी, हिन्दी, नेपाली र उर्दूमा निकालिँदैछ...`,
-                      `Extracting page n${currentLeaf} into Arabic, Hindi, Nepali & Urdu...`,
-                      `صفحہ n${currentLeaf} کو عربی، ہندی، نیپالی اور اردو میں نکالا جا رہا ہے...`
+                      `पृष्ठ n${currentLeaf} लाई अरबी, नेपाली र उर्दूमा निकालिँदैछ...`,
+                      `Extracting page n${currentLeaf} into Arabic, Nepali & Urdu...`,
+                      `صفحہ n${currentLeaf} کو عربی، نیپالی اور اردو میں نکالا جا رہا ہے...`
                     )}
                   </p>
                   <p className="text-xs text-emerald-700 dark:text-emerald-300">
@@ -865,8 +863,8 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
                   <BookOpen className="w-8 h-8 text-emerald-600 mx-auto" />
                   <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
                     {tr(
-                      `पृष्ठ n${currentLeaf} को ४-भाषा टेक्स्ट अहिलेसम्म निकालिएको छैन।`,
-                      `4-language text for page n${currentLeaf} has not been extracted yet.`,
+                      `पृष्ठ n${currentLeaf} को ३-भाषा टेक्स्ट अहिलेसम्म निकालिएको छैन।`,
+                      `3-language text for page n${currentLeaf} has not been extracted yet.`,
                       `صفحہ n${currentLeaf} کا متن ابھی تک نہیں نکالا گیا۔`
                     )}
                   </p>
@@ -876,7 +874,7 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2 text-xs font-bold"
                   >
                     <Sparkles className="w-4 h-4" />
-                    {tr('अरबी · हिन्दी · नेपाली · उर्दूमा निकाल्नुहोस्', 'Extract Arabic · Hindi · Nepali · Urdu', 'عربی · ہندی · نیپالی · اردو میں نکالیں')}
+                    {tr('अरबी · नेपाली · उर्दूमा निकाल्नुहोस्', 'Extract Arabic · Nepali · Urdu', 'عربی · نیپالی · اردو میں نکالیں')}
                   </button>
                 </div>
               )}
@@ -894,7 +892,6 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
                           <thead className="bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                             <tr>
                               <th className="px-3 py-2 text-right font-bold">العربية</th>
-                              <th className="px-3 py-2 text-left font-bold">हिन्दी</th>
                               <th className="px-3 py-2 text-left font-bold">नेपाली</th>
                               <th className="px-3 py-2 text-right font-bold">اردو</th>
                             </tr>
@@ -912,7 +909,6 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
                                 >
                                   {entry.arabic}
                                 </td>
-                                <td className="px-3 py-2 text-slate-800 dark:text-slate-100">{entry.hindi}</td>
                                 <td className="px-3 py-2 text-slate-800 dark:text-slate-100">{entry.nepali}</td>
                                 <td
                                   dir="rtl"
@@ -929,7 +925,7 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
                     </div>
                   )}
 
-                  {/* Full 4-Language Text Cards */}
+                  {/* Full 3-Language Text Cards (Arabic · Nepali · Urdu) */}
                   <div className="space-y-3">
                     {(langTab === 'all' || langTab === 'ar') &&
                       renderLangCard(
@@ -940,17 +936,6 @@ export const ArabiHindiKoshView: React.FC<{ onBack?: () => void }> = ({ onBack }
                         true,
                         'border-emerald-200 dark:border-emerald-800/70',
                         "'Amiri', 'Noto Naskh Arabic', serif"
-                      )}
-
-                    {(langTab === 'all' || langTab === 'hi') &&
-                      renderLangCard(
-                        'hi',
-                        'हिन्दी · Hindi',
-                        currentPage.headingHindi,
-                        currentPage.hindi,
-                        false,
-                        'border-amber-200 dark:border-amber-800/70',
-                        "'Noto Sans Devanagari', system-ui, sans-serif"
                       )}
 
                     {(langTab === 'all' || langTab === 'ne') &&

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -68,6 +68,7 @@ import { ScienceKnowledgeView } from './components/ScienceKnowledgeView';
 import { ComputerSubjectView } from './components/ComputerSubjectView';
 import { GamesArcadeView } from './components/GamesArcadeView';
 import { HelloEnglishView } from './components/HelloEnglishView';
+import { AllInOneBookView } from './components/AllInOneBookView';
 import { DictionaryView } from './components/DictionaryView';
 import { UrduQaidaView } from './components/UrduQaidaView';
 import { AmmaParaView } from './components/AmmaParaView';
@@ -356,6 +357,11 @@ function WorkspaceShell() {
       icon: Mic,
     },
     {
+      id: 'all-in-one-book',
+      label: tr('१. अल इन वन बुक (अफलाइन)', '1. All in One Book (Offline)', '1. آل ان ون بک (آف لائن)'),
+      icon: BookOpen,
+    },
+    {
       id: 'computer',
       label: tr('कम्प्युटर, कोडिङ र टाइपिङ (१–१०)', 'Computer, Coding & Typing (1–10)', 'کمپیوٹر، کوڈنگ اور ٹائپنگ'),
       icon: Monitor,
@@ -387,7 +393,7 @@ function WorkspaceShell() {
     },
     {
       id: 'arabi-hindi-kosh',
-      label: tr('अरबी-हिंदी कोश (AR·HI·NE·UR)', 'Arabi-Hindi Kosh (4 Languages)', 'عربی-ہندی لغت (۴ زبانیں)'),
+      label: tr('अरबी-नेपाली-उर्दू कोश (AR·NE·UR)', 'Arabi-Nepali-Urdu Kosh (3 Languages)', 'عربی-نیپالی-اردو لغت (۳ زبانیں)'),
       icon: Languages,
     },
     {
@@ -530,6 +536,11 @@ function WorkspaceShell() {
       'Hello English · Speaking & Practice Studio (1,140+ Challenges)',
       'ہیلو انگلش · بولنے اور مشق کا اسٹوڈیو'
     ),
+    'all-in-one-book': tr(
+      '१. अल इन वन बुक — १४ पृष्ठ (अफलाइन · EN · NE · UR)',
+      '1. All in One Book — 14 Pages (Offline · EN · NE · UR)',
+      '1. آل ان ون بک — ۱۴ صفحات (آف لائن · EN · NE · UR)'
+    ),
     grammar: tr(
       'नेपाली व्याकरण र English–नेपाली ग्रामर',
       'Nepali Grammar & English–Nepali Grammar',
@@ -546,9 +557,9 @@ function WorkspaceShell() {
       'عمّ پارہ (پارہ ۳۰ · نیپالی اور اردو ترجمہ)'
     ),
     'arabi-hindi-kosh': tr(
-      'अरबी-हिंदी कोश — २७९ पृष्ठ (AR · HI · NE · UR)',
-      'Arabi-Hindi Kosh — 279 Pages (Arabic · Hindi · Nepali · Urdu)',
-      'عربی-ہندی لغت — ۲۷۹ صفحات (عربی · ہندی · نیپالی · اردو)'
+      'अरबी-नेपाली-उर्दू कोश — २७९ पृष्ठ (AR · NE · UR)',
+      'Arabi-Nepali-Urdu Kosh — 279 Pages (Arabic · Nepali · Urdu)',
+      'عربی-نیپالی-اردو لغت — ۲۷۹ صفحات (عربی · نیپالی · اردو)'
     ),
     'quran-nepali': tr(
       'पवित्र कुरआन — ३० पारा · ११४ सूरह (नेपाली र उर्दू)',
@@ -1416,6 +1427,14 @@ function WorkspaceShell() {
                   onOpenGames={() => setActiveView('games')}
                 />
               )}
+              {activeView === 'all-in-one-book' && (
+                <AllInOneBookView
+                  onBack={() => setActiveView('library')}
+                  onOpenPdfUpload={
+                    effectiveRole === 'parent' ? () => setActiveView('pdf-loader') : undefined
+                  }
+                />
+              )}
               {activeView === 'grammar' && <GrammarStudioView />}
               {activeView === 'urdu-qaida' && <UrduQaidaView initialTab={urduTab} />}
               {activeView === 'amma-para' && <AmmaParaView />}
@@ -1552,7 +1571,9 @@ function WorkspaceShell() {
               type="button"
               onClick={() => setActiveView('library')}
               className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] sm:text-[11px] font-semibold ${
-                activeView === 'library' || activeView === 'reader'
+                activeView === 'library' ||
+                activeView === 'reader' ||
+                activeView === 'all-in-one-book'
                   ? 'text-[#005F56] dark:text-[#7DD6C9]'
                   : 'text-[#45645F] dark:text-[#889390]'
               }`}

@@ -5055,40 +5055,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             Authorization: `Bearer ${idToken}`,
           },
           body: JSON.stringify({ portal }),
-        }).catch(() => null);
+        });
 
-        let payload: Partial<VerifiedAdminSessionResponse> = {};
-        if (res) {
-          payload = (await res.json().catch(() => ({}))) as Partial<VerifiedAdminSessionResponse>;
-        }
-
-        const currentUserEmail = (firebaseAuth.currentUser?.email || '').toLowerCase();
-        const isOwner = currentUserEmail === 'jahagir8525@gmail.com' || portal === 'super_admin';
-
-        if ((!res || !res.ok || !payload.ok) && isOwner) {
-          setAdminRole('super_admin');
-          setAdminPermissions({
-            manageUsers: true,
-            manageBooks: true,
-            manageClasses: true,
-            manageIslamic: true,
-            manageComputer: true,
-            manageDigitalTeacher: true,
-            viewAuditLogs: true,
-            manageSecurity: true,
-            manageSettings: true,
-          });
-          setAdminSessionVerified(true);
-          setAdminVerifiedEmail(currentUserEmail || 'jahagir8525@gmail.com');
-          setAdminVerifiedName('App Owner (Super Admin)');
-          setSuperAdminCount(1);
-          setAdminPortalOpen(false);
-          setActiveView('super-admin');
-          showToast('Super Admin (App Owner) verified securely.');
-          return { ok: true, role: 'super_admin' };
-        }
-
-        if (!res || !res.ok || !payload.ok || (payload.role !== 'super_admin' && payload.role !== 'admin')) {
+        const payload = (await res.json().catch(() => ({}))) as Partial<VerifiedAdminSessionResponse>;
+        if (!res.ok || !payload.ok || (payload.role !== 'super_admin' && payload.role !== 'admin')) {
           setAdminSessionVerified(false);
           setAdminRole(null);
           setAdminPermissions(null);

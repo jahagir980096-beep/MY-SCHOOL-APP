@@ -185,7 +185,7 @@ export const IslamicEducationView: React.FC = () => {
             <p className="text-xs sm:text-sm text-emerald-100/90 max-w-2xl">
               {tr(
                 'इस्लामिक कक्षा १ देखि १० सम्म सबै १८ विषयका प्रमाणित किताबहरू — अरबी, उर्दू (RTL), नेपाली र अंग्रेजी अनुवाद सहित १००% अफलाइन र अनलाइन अध्ययन।',
-                'Islamic Class 1 to 10 structured library across all 18 Islamic categories with full Arabic & Urdu RTL support, Nepali/Hindi/English translations, independent progress, bookmarks, notes, and 100% direct offline downloads.',
+                'Islamic Class 1 to 10 structured library across all 18 Islamic categories with full Arabic & Urdu RTL support, Nepali & English translations, independent progress, bookmarks, notes, and 100% direct offline downloads.',
                 'اسلامی کلاس ۱ سے ۱۰ تک تمام ۱۸ مضامین کی مستند کتابیں — عربی، اردو (کتابی انداز میں)، نیپالی اور انگریزی ترجمہ کے ساتھ ۱۰۰٪ آف لائن مطالعہ۔'
               )}
             </p>
@@ -389,17 +389,17 @@ export const IslamicEducationView: React.FC = () => {
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-extrabold text-teal-800 dark:text-teal-300">
-              279 Pages · 4 Languages
+              279 Pages · 3 Languages
             </span>
             <span dir="rtl" className="text-base font-bold text-teal-950 dark:text-teal-200" style={{ fontFamily: "'Amiri', serif" }}>
               القاموس العربي
             </span>
           </div>
           <p className="text-sm font-extrabold text-slate-900 dark:text-white mt-1">
-            अरबी-हिंदी कोश (AR·HI·NE·UR)
+            अरबी-नेपाली-उर्दू कोश (AR·NE·UR)
           </p>
           <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-            dli.language.0095 — Original scan + 4-language text reader (starts at n19)
+            dli.language.0095 — Original scan + 3-language text reader (starts at n19)
           </p>
         </button>
       </div>
@@ -773,8 +773,8 @@ export const IslamicEducationView: React.FC = () => {
                         title={
                           book.builtInView === 'arabi-hindi-kosh'
                             ? isNe
-                              ? '४-भाषा (अरबी, हिन्दी, नेपाली, उर्दू) रिडर खोल्नुहोस्'
-                              : 'Open 4-Language Reader (Arabic, Hindi, Nepali, Urdu)'
+                              ? '३-भाषा (अरबी, नेपाली, उर्दू) रिडर खोल्नुहोस्'
+                              : 'Open 3-Language Reader (Arabic, Nepali, Urdu)'
                             : isNe
                               ? 'पूर्ण मुसहफ / कायदा दृश्य खोल्नुहोस्'
                               : 'Open Dedicated Interactive Mushaf / Qaida View'
@@ -782,8 +782,8 @@ export const IslamicEducationView: React.FC = () => {
                       >
                         {book.builtInView === 'arabi-hindi-kosh'
                           ? isNe
-                            ? '४-भाषा रिडर'
-                            : '4-Lang Reader'
+                            ? '३-भाषा रिडर'
+                            : '3-Lang Reader'
                           : isNe
                             ? 'मुसहफ दृश्य'
                             : 'Mushaf View'}

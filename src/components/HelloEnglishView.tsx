@@ -743,11 +743,11 @@ export const HelloEnglishView: React.FC<HelloEnglishViewProps> = ({ onBack, onOp
                 {tr('उच्चारण (Pronunciation)', 'Pronunciation Guide', 'تلفظ')}: {challenge.pronunciationHint}
               </p>
 
-              {/* Translations across Hindi / Nepali / Urdu */}
+              {/* Translations across Nepali / Urdu */}
               <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 border-t border-[#BDC9C6]/40 pt-3 dark:border-[#3E4947]">
                 <div className="text-xs sm:text-sm text-[#3E4947] dark:text-[#BDC9C6]">
-                  <span className="font-bold text-[#181C1B] dark:text-white">हिन्दी / नेपाली: </span>
-                  <span>{challenge.hindi || challenge.nepali}</span>
+                  <span className="font-bold text-[#181C1B] dark:text-white">नेपाली: </span>
+                  <span>{challenge.nepali}</span>
                 </div>
                 <div dir="rtl" className="text-xs sm:text-sm text-[#3E4947] dark:text-[#BDC9C6] text-right">
                   <span className="font-bold text-[#181C1B] dark:text-white">اردو / Roman: </span>
@@ -1160,7 +1160,7 @@ export const HelloEnglishView: React.FC<HelloEnglishViewProps> = ({ onBack, onOp
             <p className="mt-1 text-xs text-[#45645F] dark:text-[#ABCDC7]">
               {challenge.kind === 'vocabulary'
                 ? `${tr('उच्चारण', 'Pronunciation', 'تلفظ')}: ${challenge.pronunciationHint}`
-                : `${tr('नेपाली/हिन्दी', 'Meaning', 'مطلب')}: ${challenge.hindi || challenge.nepali}`}
+                : `${tr('नेपाली', 'Meaning', 'مطلب')}: ${challenge.nepali}`}
             </p>
 
             <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -1250,7 +1250,7 @@ export const HelloEnglishView: React.FC<HelloEnglishViewProps> = ({ onBack, onOp
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={tr('वाक्य वा शब्द खोज्नुहोस्...', 'Search English / Hindi...', 'الفاظ تلاش کریں...')}
+                  placeholder={tr('वाक्य वा शब्द खोज्नुहोस्...', 'Search English / Nepali / Urdu...', 'الفاظ تلاش کریں...')}
                   className="min-h-[40px] w-56 sm:w-64 rounded-xl border border-[#BDC9C6] bg-white pl-9 pr-3 text-xs font-medium text-[#181C1B] outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#171D1C] dark:text-white"
                 />
               </div>

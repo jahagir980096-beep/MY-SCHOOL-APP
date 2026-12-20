@@ -526,6 +526,7 @@ export type ActiveView =
   | 'dashboard'
   | 'games'
   | 'hello-english'
+  | 'all-in-one-book'
   | 'cdc-subject'
   | 'science-knowledge'
   | 'computer'

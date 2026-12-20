@@ -413,7 +413,7 @@ export function registerEducationHubRoutes(
       }
     }
 
-    // 5. Arabi-Hindi Kosh (dli.language.0095 · 279 Pages · Arabic, Hindi, Nepali, Urdu)
+    // 5. Arabi-Nepali-Urdu Kosh (dli.language.0095 · 279 Pages · Arabic, Nepali, Urdu)
     const koshBook = buildArabiHindiKoshCatalogBook(downloadCounts[ARABI_HINDI_KOSH_BOOK_ID] || 0);
     const koshBuf = Buffer.from(serializeArabiHindiKoshOfflineJson(), 'utf8');
     out.push({
@@ -614,7 +614,7 @@ export function registerEducationHubRoutes(
         asset: {
           memoryBuffer: koshBuf,
           contentType: 'application/json; charset=utf-8',
-          fileName: 'arabi-hindi-kosh-dli0095.json',
+          fileName: 'arabi-nepali-urdu-kosh-dli0095.json',
           sizeBytes: koshBuf.length,
           sha256: sha256Buffer(koshBuf),
         },

@@ -9,6 +9,7 @@ import {
   HardDrive,
   Layers,
   Loader2,
+  Mic,
   Pencil,
   Plus,
   Search,
@@ -85,6 +86,8 @@ export const BookLibrary: React.FC<{
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [pendingDeleteBook, setPendingDeleteBook] = useState<Book | null>(null);
   const [emptyImgFailed, setEmptyImgFailed] = useState(false);
+  const isUr = preferredLanguage === 'ur';
+  const tr = (ne: string, en: string, ur: string) => (isUr ? ur : isNe ? ne : en);
 
   useEffect(() => {
     if (initialSubjectId) setSelectedSubjectId(initialSubjectId);
@@ -350,7 +353,7 @@ export const BookLibrary: React.FC<{
         </button>
       </div>
 
-      {/* Arabi-Hindi Kosh (dli.language.0095 · Arabic · Hindi · Nepali · Urdu · 279 Pages) */}
+      {/* Arabi-Nepali-Urdu Kosh (dli.language.0095 · Arabic · Nepali · Urdu · 279 Pages) */}
       <div className="flex flex-col gap-3 rounded-2xl border border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50/70 to-white p-4 sm:flex-row sm:items-center sm:justify-between dark:border-amber-800 dark:from-amber-950/40 dark:via-slate-900 dark:to-slate-900">
         <div className="flex items-start gap-3">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-600 text-white font-bold text-sm shadow-xs">
@@ -359,7 +362,7 @@ export const BookLibrary: React.FC<{
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                {isNe ? 'अरबी-हिंदी कोश (नेपाली र उर्दू सहित)' : 'Arabi-Hindi Kosh (Arabic · Hindi · Nepali · Urdu)'}
+                {isNe ? 'अरबी-नेपाली-उर्दू शब्दकोश' : 'Arabi-Nepali-Urdu Kosh (Arabic · Nepali · Urdu)'}
               </h2>
               <span className="rounded-md bg-amber-600 px-2 py-0.5 text-[10px] font-bold text-white">
                 279 Pages · dli.language.0095
@@ -367,8 +370,8 @@ export const BookLibrary: React.FC<{
             </div>
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
               {isNe
-                ? 'القاموس العربي - الهندي: पृष्ठ n19 बाट सुरु हुने मूल स्क्यान र चारै भाषा (अरबी, हिन्दी, नेपाली, उर्दू) को टेक्स्ट रिडर।'
-                : 'القاموس العربي - الهندي: Original scanned pages (starts at n19 / xix) with 4-language clean text reader & offline caching.'}
+                ? 'القاموس العربي: पृष्ठ n19 बाट सुरु हुने मूल स्क्यान र तीनै भाषा (अरबी, नेपाली, उर्दू) को टेक्स्ट रिडर।'
+                : 'القاموس العربي: Original scanned pages (starts at n19 / xix) with 3-language clean text reader (Arabic, Nepali, Urdu) & offline caching.'}
             </p>
           </div>
         </div>
@@ -379,7 +382,7 @@ export const BookLibrary: React.FC<{
             className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-700 whitespace-nowrap"
           >
             <BookOpen className="h-4 w-4" />
-            <span>{isNe ? 'अरबी-हिंदी कोश खोल्नुहोस्' : 'Open Arabi-Hindi Kosh'}</span>
+            <span>{isNe ? 'अरबी शब्दकोश खोल्नुहोस्' : 'Open Arabi-Nepali-Urdu Kosh'}</span>
           </button>
           <button
             type="button"
@@ -388,6 +391,54 @@ export const BookLibrary: React.FC<{
           >
             <Sparkles className="h-4 w-4" />
             <span>{isNe ? 'सबै इस्लामिक किताब' : 'All Islamic Books'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 1. All in One Book (Built-in 100% Offline Reader · EN · NE · UR) */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-sky-300 bg-gradient-to-r from-sky-50 via-indigo-50/60 to-white p-4 sm:flex-row sm:items-center sm:justify-between dark:border-sky-800 dark:from-sky-950/40 dark:via-slate-900 dark:to-slate-900">
+        <div className="flex items-start gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-sky-700 text-white font-bold text-xs shadow-xs">
+            A–Z
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                {tr(
+                  '१. अल इन वन बुक (All in One Book)',
+                  '1. All in One Book (Built-in Offline Book)',
+                  '1. آل ان ون بک (مکمل آف لائن کتاب)'
+                )}
+              </h2>
+              <span className="rounded-md bg-emerald-700 px-2 py-0.5 text-[10px] font-bold text-white">
+                {tr('१४ पृष्ठ · अफलाइन · EN·NE·UR', '14 Pages · Offline · EN·NE·UR', '۱۴ صفحات · آف لائن · EN·NE·UR')}
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+              {tr(
+                'वर्णमाला (A–Z), स्वर-व्यञ्जन, गन्ती १–१००, दिन, महिना, रङ, शरीरका अङ्ग, परिवार, फलफूल, तरकारी, जनावर र दैनिक आदतहरू — इन्टर्नेट बिना सीधै एपभित्र पढ्नुहोस्, सुन्नुहोस् र PDF सेभ गर्नुहोस्।',
+                'Alphabet (A–Z), Vowels & Consonants, Numbers 1–100, Days, Months, Colors, Body Parts, Family, Fruits, Vegetables, Animals & Good Habits — fixed permanently inside the app with audio, bookmarks, search & PDF print.',
+                'حروفِ تہجی، گنتی ۱–۱۰۰، دن، مہینے، رنگ، جسمانی اعضا، خاندان، پھل، سبزیاں، جانور اور اچھی عادتیں — بغیر انٹرنیٹ ایپ کے اندر پڑھیں، سنیں اور PDF محفوظ کریں۔'
+              )}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveView('all-in-one-book')}
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-sky-700 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-800 whitespace-nowrap"
+          >
+            <BookOpen className="h-4 w-4" />
+            <span>{tr('किताब पढ्नुहोस् (अफलाइन)', 'Open Book (Offline)', 'کتاب کھولیں (آف لائن)')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('hello-english')}
+            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200 whitespace-nowrap"
+          >
+            <Mic className="h-3.5 w-3.5" />
+            <span>{tr('Hello English अभ्यास', 'Practice Hello English', 'انگلش مشق')}</span>
           </button>
         </div>
       </div>

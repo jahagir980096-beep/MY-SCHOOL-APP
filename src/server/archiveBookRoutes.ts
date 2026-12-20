@@ -11,7 +11,7 @@ const EXTRACT_MAX_PER_MIN = 24;
 
 export interface ArchiveBookEntryRecord {
   arabic: string;
-  hindi: string;
+  hindi?: string;
   nepali: string;
   urdu: string;
   pronunciation?: string;
@@ -21,11 +21,11 @@ export interface ArchiveBookPageText {
   leaf: number;
   pageLabel: string;
   headingArabic: string;
-  headingHindi: string;
+  headingHindi?: string;
   headingNepali: string;
   headingUrdu: string;
   arabic: string;
-  hindi: string;
+  hindi?: string;
   nepali: string;
   urdu: string;
   entries: ArchiveBookEntryRecord[];
@@ -202,32 +202,23 @@ export function registerArchiveBookRoutes(
         type: 'string',
         description: 'Page title/heading in Arabic script with harakat if shown.',
       },
-      headingHindi: {
-        type: 'string',
-        description: 'Page title/heading in Hindi (Devanagari).',
-      },
       headingNepali: {
         type: 'string',
-        description: 'Page title/heading translated accurately into Nepali (Devanagari).',
+        description: 'Page title/heading accurately written in standard Nepali (Devanagari). Never use Hindi.',
       },
       headingUrdu: {
         type: 'string',
-        description: 'Page title/heading translated accurately into Urdu (Nastaliq script).',
+        description: 'Page title/heading translated accurately into Urdu (Urdu script).',
       },
       arabic: {
         type: 'string',
         description:
           'Complete Arabic text extracted from this page with harakat where visible, keeping dictionary headwords and line breaks.',
       },
-      hindi: {
-        type: 'string',
-        description:
-          'Complete Hindi text extracted from this page accurately in Devanagari script, preserving meanings, examples, and notes.',
-      },
       nepali: {
         type: 'string',
         description:
-          'Faithful, natural Nepali (Devanagari) translation/adaptation of the entire content on this page.',
+          'Faithful, natural standard Nepali (Devanagari) translation/adaptation of the entire content on this page. Do NOT output Hindi.',
       },
       urdu: {
         type: 'string',
@@ -242,23 +233,20 @@ export function registerArchiveBookRoutes(
           type: 'object',
           properties: {
             arabic: { type: 'string' },
-            hindi: { type: 'string' },
             nepali: { type: 'string' },
             urdu: { type: 'string' },
             pronunciation: { type: 'string' },
           },
-          required: ['arabic', 'hindi', 'nepali', 'urdu'],
+          required: ['arabic', 'nepali', 'urdu'],
         },
       },
     },
     required: [
       'pageLabel',
       'headingArabic',
-      'headingHindi',
       'headingNepali',
       'headingUrdu',
       'arabic',
-      'hindi',
       'nepali',
       'urdu',
       'entries',
@@ -266,10 +254,11 @@ export function registerArchiveBookRoutes(
   };
 
   const SYSTEM_INSTRUCTION = [
-    'You are an expert Arabic-Hindi-Nepali-Urdu lexicographer and OCR transcriber.',
-    'You are reading a scanned page from the official Central Hindi Directorate book "القاموس العربي - الهندي / अरबी-हिंदी कोश" (Archive.org ID: dli.language.0095).',
-    'Transcribe every Arabic word (preserving harakat/diacritics accurately) and every Hindi word/explanation faithfully from the scan.',
-    'Then provide accurate, clear Nepali (Devanagari) and Urdu (Urdu script) equivalents for the complete page and each dictionary/table entry.',
+    'You are an expert Arabic-Nepali-Urdu lexicographer and OCR transcriber for a Made-in-Nepal educational app.',
+    'You are reading a scanned page from Archive.org item "dli.language.0095" (القاموس العربي).',
+    'Transcribe every Arabic word (preserving harakat/diacritics accurately) from the scan.',
+    'Then provide accurate, clear, standard NEPALI (नेपाली देवनागरी लिपि) and URDU (اردو رسم الخط) equivalents for the complete page and each dictionary/table entry.',
+    'Strictly do NOT include a Hindi field or Hindi sentences—only Arabic, Nepali, and Urdu.',
     'Do NOT invent entries that are not on the page. If a page is blank, return empty strings with pageLabel "Blank".',
     'Keep formatting neat with newlines between paragraphs or entries.',
   ].join(' ');
@@ -304,7 +293,7 @@ export function registerArchiveBookRoutes(
                 },
                 {
                   type: 'text',
-                  text: `Transcribe scanned leaf n${leaf} of Arabi-Hindi Kosh (dli.language.0095) into accurate Arabic, Hindi, Nepali, and Urdu JSON.`,
+                  text: `Transcribe scanned leaf n${leaf} of Arabi-Nepali-Urdu Kosh (dli.language.0095) strictly into accurate Arabic, Nepali, and Urdu JSON (no Hindi).`,
                 },
               ],
               generation_config: {
@@ -332,23 +321,20 @@ export function registerArchiveBookRoutes(
                 .filter((e) => e && typeof e === 'object')
                 .map((e) => ({
                   arabic: String(e.arabic || '').trim(),
-                  hindi: String(e.hindi || '').trim(),
                   nepali: String(e.nepali || '').trim(),
                   urdu: String(e.urdu || '').trim(),
                   pronunciation: e.pronunciation ? String(e.pronunciation).trim() : undefined,
                 }))
-                .filter((e) => e.arabic || e.hindi || e.nepali || e.urdu)
+                .filter((e) => e.arabic || e.nepali || e.urdu)
             : [];
 
           const pageRecord: ArchiveBookPageText = {
             leaf,
             pageLabel: String(parsed.pageLabel || `n${leaf}`).trim(),
             headingArabic: String(parsed.headingArabic || '').trim(),
-            headingHindi: String(parsed.headingHindi || '').trim(),
             headingNepali: String(parsed.headingNepali || '').trim(),
             headingUrdu: String(parsed.headingUrdu || '').trim(),
             arabic: String(parsed.arabic || '').trim(),
-            hindi: String(parsed.hindi || '').trim(),
             nepali: String(parsed.nepali || '').trim(),
             urdu: String(parsed.urdu || '').trim(),
             entries: normalizedEntries,
@@ -394,10 +380,9 @@ export function registerArchiveBookRoutes(
         ok: true,
         archiveId: ARCHIVE_ITEM_ID,
         titleArabic: 'القاموس العربي',
-        titleHindi: 'अरबी-नेपाली-उर्दू शब्दकोश',
         titleNepali: 'अरबी-नेपाली-उर्दू शब्दकोश',
         titleUrdu: 'عربی-نیپالی-اردو لغت (نیپالی اور اردو ترجمہ کے ساتھ)',
-        publisher: 'Central Hindi Directorate, Ministry of HRD, Govt. of India',
+        publisher: 'Historical Kosh Archive (dli.language.0095)',
         totalPages: ARCHIVE_TOTAL_PAGES,
         defaultLeaf: 19,
         sourceUrl: `https://archive.org/details/${ARCHIVE_ITEM_ID}/page/n19/mode/1up`,
@@ -431,7 +416,7 @@ export function registerArchiveBookRoutes(
     }
   });
 
-  // GET cached extracted 4-language JSON for a page
+  // GET cached extracted 3-language JSON for a page
   app.get('/api/archive-books/dli-0095/text/:leaf', (req: Request, res: Response) => {
     const leaf = parseStrictLeaf(req.params.leaf);
     if (leaf === null) {
@@ -446,7 +431,7 @@ export function registerArchiveBookRoutes(
     res.json({ ok: true, cached: true, page: cached });
   });
 
-  // POST extract (or return cached) 4-language text for a page
+  // POST extract (or return cached) 3-language text for a page
   app.post('/api/archive-books/dli-0095/extract/:leaf', async (req: Request, res: Response) => {
     const leaf = parseStrictLeaf(req.params.leaf);
     if (leaf === null) {
