@@ -192,6 +192,8 @@ export const PdfReaderView: React.FC = () => {
   const [editingPageText, setEditingPageText] = useState(false);
   const [manualTextDraft, setManualTextDraft] = useState('');
   const [savingManualText, setSavingManualText] = useState(false);
+  const [extractingPageOcr, setExtractingPageOcr] = useState(false);
+  const [pageOcrError, setPageOcrError] = useState<string | null>(null);
 
   const [highlightDraft, setHighlightDraft] = useState('');
   const [highlightNote, setHighlightNote] = useState('');
@@ -668,6 +670,7 @@ export const PdfReaderView: React.FC = () => {
   useEffect(() => {
     if (!book) return;
     let cancelled = false;
+    setPageOcrError(null);
     const safePage = Math.max(1, Math.min(totalPagesCount, pageNum));
     const cacheKey = `${book.id}_${safePage}_${rotation}_ordered_v2`;
 
@@ -1030,7 +1033,7 @@ export const PdfReaderView: React.FC = () => {
         ownerId: user.uid,
       });
       const updated = await loadChunksForBooks([book.id]);
-      pageTextCache.delete(`${book.id}_${pageNum}`);
+      pageTextCache.delete(`${book.id}_${pageNum}_${rotation}_ordered_v2`);
       setBookChunks(updated);
       setPageExtractedText(manualTextDraft);
       setPageCompanion(
@@ -1047,6 +1050,126 @@ export const PdfReaderView: React.FC = () => {
       showToast(`Page ${pageNum} text saved & indexed for Offline Digital Teacher!`);
     } finally {
       setSavingManualText(false);
+    }
+  };
+
+  const handleExtractPageTextFromPhoto = async () => {
+    if (!book || !user || extractingPageOcr) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const msg = isNe
+        ? 'फोटोबाट टेक्स्ट निकाल्न इन्टरनेट जडान आवश्यक छ।'
+        : 'Internet connection is required to read text from page photos.';
+      setPageOcrError(msg);
+      showToast(msg);
+      return;
+    }
+
+    setExtractingPageOcr(true);
+    setPageOcrError(null);
+    const safePage = Math.max(1, Math.min(totalPagesCount, pageNum));
+
+    try {
+      let dataUrl = livePagePhotoUrl || '';
+      if (!dataUrl && pdfDoc) {
+        const page = await pdfDoc.getPage(safePage);
+        const baseVp = page.getViewport({ scale: 1, rotation });
+        const snapScale = Math.max(1.0, Math.min(2.0, 1280 / Math.max(1, baseVp.width)));
+        const snapVp = page.getViewport({ scale: snapScale, rotation });
+        const offCanvas = document.createElement('canvas');
+        const task = renderPdfPageToCanvas({
+          page,
+          canvas: offCanvas,
+          viewport: snapVp,
+          requestedDpr: 1,
+          setCssSize: false,
+        });
+        await task.promise;
+        dataUrl = offCanvas.toDataURL('image/jpeg', 0.9);
+      }
+
+      if (!dataUrl || !dataUrl.includes(',')) {
+        throw new Error(
+          isNe
+            ? 'पृष्ठको फोटो तयार गर्न सकिएन। पहिले मूल PDF खोल्नुहोस्।'
+            : 'Unable to capture this page image.'
+        );
+      }
+
+      const [meta, imageBase64] = dataUrl.split(',', 2);
+      const mimeType = meta.includes('image/png') ? 'image/png' : 'image/jpeg';
+
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 30_000);
+      let resp: Response;
+      try {
+        resp = await fetch('/api/ai/extract-page-text', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64,
+            mimeType,
+            pageNumber: safePage,
+            language: isNe ? 'ne' : 'both',
+          }),
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timer);
+      }
+
+      const data = (await resp.json().catch(() => ({}))) as { text?: string; error?: string };
+      if (!resp.ok || !data.text?.trim()) {
+        throw new Error(
+          data.error ||
+            (isNe
+              ? 'यस पृष्ठको फोटोबाट टेक्स्ट पढ्न सकिएन।'
+              : 'Could not extract text from this page photo.')
+        );
+      }
+
+      const cleanText = data.text.trim();
+      await saveManualPageTextOffline({
+        book,
+        pageNumber: safePage,
+        text: cleanText,
+        chapters,
+        ownerId: user.uid,
+      });
+
+      const updated = await loadChunksForBooks([book.id]);
+      pageTextCache.delete(`${book.id}_${safePage}_${rotation}_ordered_v2`);
+      setBookChunks(updated);
+      setPageExtractedText(cleanText);
+      setPageCompanion(
+        buildAndSavePageStudyCompanion({
+          book,
+          pageNumber: safePage,
+          pageText: cleanText,
+          activePart,
+          approvedPack: currentApprovedPack,
+        })
+      );
+      await refreshAllData();
+      showToast(
+        isNe
+          ? `पृष्ठ ${safePage} को टेक्स्ट निकालियो र सेभ गरियो।`
+          : `Page ${safePage} text extracted and saved.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === 'AbortError'
+          ? isNe
+            ? 'समय सकियो। कृपया पुनः प्रयास गर्नुहोस्।'
+            : 'Request timed out. Please try again.'
+          : err instanceof Error
+            ? err.message
+            : isNe
+              ? 'फोटोबाट टेक्स्ट निकाल्न सकिएन।'
+              : 'Failed to read text from page photo.';
+      setPageOcrError(msg);
+      showToast(msg);
+    } finally {
+      setExtractingPageOcr(false);
     }
   };
 
@@ -1637,19 +1760,49 @@ export const PdfReaderView: React.FC = () => {
                         <span className="inline-flex items-center gap-1.5 rounded-md bg-blue-100 px-2 py-0.5 text-[11px] font-bold text-blue-800 dark:bg-blue-950/70 dark:text-blue-300">
                           {isNe ? `पृष्ठको सफा टेक्स्ट · पृष्ठ ${pageNum}` : `Synced Page Text · Page ${pageNum}`}
                         </span>
-                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                          {loadingCompanionText
-                            ? isNe
-                              ? 'पृष्ठ पढ्दै...'
-                              : 'Extracting...'
-                            : cleanParagraphs.length > 0
+                        <div className="flex items-center gap-2">
+                          {(pdfDoc || livePagePhotoUrl) && (
+                            <button
+                              type="button"
+                              disabled={extractingPageOcr}
+                              onClick={() => void handleExtractPageTextFromPhoto()}
+                              className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-60 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200"
+                              title={
+                                isNe
+                                  ? 'फोटो वा डायग्रामबाट सफा टेक्स्ट निकाल्नुहोस्'
+                                  : 'Read text from page photo & diagram'
+                              }
+                            >
+                              {extractingPageOcr ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Scan className="h-3 w-3" />
+                              )}
+                              <span>
+                                {extractingPageOcr
+                                  ? isNe
+                                    ? 'पढ्दै...'
+                                    : 'Reading...'
+                                  : isNe
+                                    ? 'फोटोबाट टेक्स्ट'
+                                    : 'Scan Text'}
+                              </span>
+                            </button>
+                          )}
+                          <span className="hidden sm:inline text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            {loadingCompanionText
                               ? isNe
-                                ? 'माथिदेखि तल क्रमबद्ध'
-                                : 'Top-to-Bottom Ordered'
-                              : isNe
-                                ? 'चित्र मुख्य पृष्ठ'
-                                : 'Visual / Diagram Page'}
-                        </span>
+                                ? 'पृष्ठ पढ्दै...'
+                                : 'Extracting...'
+                              : cleanParagraphs.length > 0
+                                ? isNe
+                                  ? 'माथिदेखि तल क्रमबद्ध'
+                                  : 'Top-to-Bottom Ordered'
+                                : isNe
+                                  ? 'चित्र मुख्य पृष्ठ'
+                                  : 'Visual / Diagram Page'}
+                          </span>
+                        </div>
                       </div>
 
                       <div
@@ -1664,6 +1817,12 @@ export const PdfReaderView: React.FC = () => {
                             <p className="mt-1">
                               बायाँको मूल किताबको फोटो वा Full PDF बाट सफासँग पढ्न सक्नुहुन्छ।
                             </p>
+                          </div>
+                        )}
+
+                        {pageOcrError && cleanParagraphs.length > 0 && (
+                          <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-200">
+                            {pageOcrError}
                           </div>
                         )}
 
@@ -1715,16 +1874,46 @@ export const PdfReaderView: React.FC = () => {
                             </p>
                             <p className="mt-1 max-w-sm text-xs text-slate-500 dark:text-slate-400">
                               {isNe
-                                ? 'सफा र पूरा पृष्ठ हेर्न छेउको मूल किताबको फोटो वा "Full PDF" प्रयोग गर्नुहोस्।'
-                                : 'Use the Original Book Page Photo beside this panel or switch to "Full PDF" for full clarity.'}
+                                ? 'तलको बटन थिचेर फोटोबाट टेक्स्ट र डायग्राम विवरण निकाल्नुहोस्, वा "Full PDF" मा पूरा पृष्ठ हेर्नुहोस्।'
+                                : 'Extract text and diagram notes from this page photo below, or switch to "Full PDF" for full clarity.'}
                             </p>
-                            <button
-                              type="button"
-                              onClick={() => setViewMode('pdf')}
-                              className="mt-3 rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
-                            >
-                              Full PDF
-                            </button>
+                            {pageOcrError && (
+                              <p className="mt-2.5 max-w-sm rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-200">
+                                {pageOcrError}
+                              </p>
+                            )}
+                            <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+                              {(pdfDoc || livePagePhotoUrl) && (
+                                <button
+                                  type="button"
+                                  disabled={extractingPageOcr}
+                                  onClick={() => void handleExtractPageTextFromPhoto()}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                >
+                                  {extractingPageOcr ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Scan className="h-3.5 w-3.5" />
+                                  )}
+                                  <span>
+                                    {extractingPageOcr
+                                      ? isNe
+                                        ? `पृष्ठ ${pageNum} को फोटो पढ्दै...`
+                                        : `Reading Page ${pageNum}...`
+                                      : isNe
+                                        ? 'फोटोबाट टेक्स्ट निकाल्नुहोस्'
+                                        : 'Read Text from Photo'}
+                                  </span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setViewMode('pdf')}
+                                className="rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
+                              >
+                                Full PDF
+                              </button>
+                            </div>
                           </div>
                         )}
 

@@ -627,6 +627,8 @@ const EDGE_AI_RATE_MAX = 36;
 const EDGE_TTS_RATE_MAX = 180;
 const edgeAiRateBuckets = new Map<string, number[]>();
 const edgeTtsRateBuckets = new Map<string, number[]>();
+const edgeTtsCache = new Map<string, string>();
+const EDGE_TTS_CACHE_MAX = 60;
 
 function getEdgeGeminiKey(env: WorkerEnv): string {
   return typeof env.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
@@ -1013,8 +1015,11 @@ async function handleEdgeAiTts(request: Request, env: WorkerEnv): Promise<Respon
     const cleanText = rawText
       .replace(/[#*_`~<>|\\]/g, ' ')
       .replace(/https?:\/\/\S+/g, ' ')
-      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u2022\u25AA\u25CF\u25CB\u25A0]/gu, ' ')
+      .replace(/[-–—_=]{2,}/g, ', ')
+      .replace(/\.{3,}/g, '. ')
       .replace(/।\s*/g, '। ')
+      .replace(/\(\s*\)/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 1600);
@@ -1036,6 +1041,23 @@ async function handleEdgeAiTts(request: Request, env: WorkerEnv): Promise<Respon
             ? 'ar-SA'
             : 'en-US';
 
+    const cacheKey = `${bcp47Language}::${voiceName}::${cleanText}`;
+    const cachedAudio = edgeTtsCache.get(cacheKey);
+    if (cachedAudio) {
+      edgeTtsCache.delete(cacheKey);
+      edgeTtsCache.set(cacheKey, cachedAudio);
+      return jsonResponse({
+        audioBase64: cachedAudio,
+        mimeType: 'audio/wav',
+        language,
+        bcp47Language,
+        provider: 'google-gemini',
+        model: 'gemini-3.8-flash-lite-tts',
+        voiceName,
+        cached: true,
+      });
+    }
+
     const limit = checkEdgeRateLimit(edgeTtsRateBuckets, EDGE_TTS_RATE_MAX, request);
     if (!limit.allowed) {
       return jsonResponse(
@@ -1046,14 +1068,15 @@ async function handleEdgeAiTts(request: Request, env: WorkerEnv): Promise<Respon
 
     const style =
       language === 'ne'
-        ? 'Natural, crystal-clear native Nepali speaker (नेपाली भाषा, no Hindi accent) with a warm, calm, friendly teacher tone, crisp Nepali consonant/vowel pronunciation, steady natural pacing, and a brief clear pause at each । mark.'
+        ? 'Studio-clean, razor-sharp, natural native Nepali speaker (शुद्ध नेपाली भाषा, no Hindi accent). Speak clearly with distinct consonants and vowels, calm warm teacher tone, clean silence between sentences, zero mumbling, steady natural pace, and a crisp pause at each । mark.'
         : language === 'ur'
-          ? 'Natural, crystal-clear native Urdu speaker with a warm, respectful teacher tone, accurate Urdu articulation, steady pacing, and a brief clear pause at each ۔ mark.'
+          ? 'Studio-clean, crystal-clear native Urdu speaker with a warm, respectful teacher tone, crisp Urdu articulation, steady pacing, clean silence between sentences, and a brief clear pause at each ۔ mark.'
           : language === 'ar'
-            ? 'Clear, respectful Arabic teacher reciting Arabic letters, words and ayat distinctly with accurate Makhraj, steady pacing, and a brief clear pause at each ۔ mark.'
-            : 'Natural, crystal-clear, warm English teacher with articulate pronunciation, steady conversational pacing, and natural pauses at punctuation.';
+            ? 'Studio-clean, respectful Arabic teacher reciting Arabic letters, words and ayat distinctly with accurate Makhraj, steady pacing, and a brief clear pause at each ۔ mark.'
+            : 'Studio-clean, crystal-clear, warm English teacher with crisp enunciation, zero mumbling, steady natural pacing, and clean pauses at punctuation.';
 
-    const ttsModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
+    // Fast low-latency model first (saves ~1.3s+ per clip), flagship fallback
+    const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
     let base64Audio: string | null = null;
     let usedModel: string = ttsModels[0];
     let lastErr: unknown;
@@ -1098,6 +1121,12 @@ async function handleEdgeAiTts(request: Request, env: WorkerEnv): Promise<Respon
       }
       return jsonResponse({ error: 'No audio returned by online speech model.' }, 502);
     }
+
+    if (edgeTtsCache.size >= EDGE_TTS_CACHE_MAX) {
+      const oldestKey = edgeTtsCache.keys().next().value;
+      if (oldestKey) edgeTtsCache.delete(oldestKey);
+    }
+    edgeTtsCache.set(cacheKey, base64Audio);
 
     return jsonResponse({
       audioBase64: base64Audio,
@@ -1319,6 +1348,114 @@ async function handleEdgeAiTranslate(request: Request, env: WorkerEnv): Promise<
   }
 }
 
+async function handleEdgeAiExtractPageText(request: Request, env: WorkerEnv): Promise<Response> {
+  try {
+    const limit = checkEdgeRateLimit(edgeAiRateBuckets, EDGE_AI_RATE_MAX, request);
+    if (!limit.allowed) {
+      return jsonResponse(
+        { error: `Please pause briefly (${limit.retryAfterSec}s) before scanning another page.` },
+        429
+      );
+    }
+    const apiKey = getEdgeGeminiKey(env);
+    if (!apiKey) {
+      return jsonResponse(
+        {
+          error:
+            'Online page reading service is not configured on Cloudflare (GEMINI_API_KEY secret missing).',
+        },
+        503
+      );
+    }
+
+    let body: {
+      imageBase64?: unknown;
+      mimeType?: unknown;
+      pageNumber?: unknown;
+      language?: unknown;
+    };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON request payload.' }, 400);
+    }
+
+    const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+    if (!imageBase64 || imageBase64.length < 100 || imageBase64.length > 10_000_000) {
+      return jsonResponse({ error: 'Valid textbook page image is required.' }, 400);
+    }
+
+    const rawMime = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : 'image/jpeg';
+    const mimeType =
+      rawMime === 'image/png' || rawMime === 'image/webp' ? rawMime : 'image/jpeg';
+    const pageNumber =
+      typeof body.pageNumber === 'number' && Number.isFinite(body.pageNumber)
+        ? Math.max(1, Math.floor(body.pageNumber))
+        : 1;
+
+    const prompt = [
+      `You are an accurate OCR reader for a Nepal CDC school textbook page (Page ${pageNumber}).`,
+      'Extract ALL visible printed text, headings, exercises, questions, math formulas/numbers, tables, and labels inside pictures or diagrams in exact top-to-bottom reading order.',
+      'Preserve Nepali Devanagari script (नेपाली देवनागरी) and English words exactly as printed—never translate or use Hindi words.',
+      'If the page mainly has an illustration, chart, or math diagram with little text, briefly describe what the picture/diagram shows in simple Nepali (1-3 short lines) after listing any printed labels/numbers.',
+      'Return ONLY clean readable text with blank lines between paragraphs/sections. Do not add markdown fences or commentary about OCR.',
+    ].join(' ');
+
+    const attempts: Array<{ model: string; timeoutMs: number; thinkingLevel: 'minimal' | 'low' }> = [
+      { model: 'gemini-helium', timeoutMs: 14_000, thinkingLevel: 'minimal' },
+      { model: 'gemini-4-hydrogen', timeoutMs: 12_000, thinkingLevel: 'low' },
+    ];
+
+    let extractedText = '';
+    let usedModel = '';
+    let lastErr: unknown;
+
+    for (const attempt of attempts) {
+      try {
+        const res = await callGeminiInteractions(
+          apiKey,
+          {
+            model: attempt.model,
+            input: [
+              { type: 'image', mime_type: mimeType, data: imageBase64 },
+              { type: 'text', text: prompt },
+            ],
+            generation_config: { thinking_level: attempt.thinkingLevel },
+            store: false,
+          },
+          attempt.timeoutMs
+        );
+        const out = extractInteractionText(res).trim();
+        if (out) {
+          extractedText = out;
+          usedModel = attempt.model;
+          break;
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    if (!extractedText) {
+      if (lastErr) {
+        const msg = lastErr instanceof Error ? lastErr.message : '';
+        const status = /RESOURCE_EXHAUSTED|\b429\b/i.test(msg) ? 429 : 500;
+        return jsonResponse({ error: safeEdgeAiError(lastErr) }, status);
+      }
+      return jsonResponse({ error: 'Could not read text from this page photo.' }, 502);
+    }
+
+    return jsonResponse({
+      text: extractedText,
+      pageNumber,
+      provider: 'google-gemini',
+      model: usedModel || 'gemini-helium',
+    });
+  } catch (err) {
+    return jsonResponse({ error: safeEdgeAiError(err) }, 500);
+  }
+}
+
 export default {
   async fetch(
     request: Request,
@@ -1367,6 +1504,10 @@ export default {
 
       if (url.pathname === '/api/ai/ask' && request.method === 'POST') {
         return handleEdgeAiAsk(request, env);
+      }
+
+      if (url.pathname === '/api/ai/extract-page-text' && request.method === 'POST') {
+        return handleEdgeAiExtractPageText(request, env);
       }
 
       if (url.pathname === '/api/ai/translate' && request.method === 'POST') {

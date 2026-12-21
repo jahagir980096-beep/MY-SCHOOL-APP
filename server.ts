@@ -487,12 +487,15 @@ export async function startServer(options?: { port?: number; host?: string }) {
           ? body.language
           : 'en';
 
-      // Clean markdown, stray symbols, emojis & normalize pauses so TTS reads smoothly
+      // Clean markdown, stray symbols, emojis, dashes & normalize pauses so TTS reads crisply
       const cleanText = rawText
         .replace(/[#*_`~<>|\\]/g, ' ')
         .replace(/https?:\/\/\S+/g, ' ')
-        .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+        .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u2022\u25AA\u25CF\u25CB\u25A0]/gu, ' ')
+        .replace(/[-–—_=]{2,}/g, ', ')
+        .replace(/\.{3,}/g, '. ')
         .replace(/।\s*/g, '। ')
+        .replace(/\(\s*\)/g, ' ')
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 1600);
@@ -545,12 +548,12 @@ export async function startServer(options?: { port?: number; host?: string }) {
 
       const style =
         language === 'ne'
-          ? 'Natural, crystal-clear native Nepali speaker (नेपाली भाषा, no Hindi accent) with a warm, calm, friendly teacher tone, crisp Nepali consonant/vowel pronunciation, steady natural pacing, and a brief clear pause at each । mark.'
+          ? 'Studio-clean, razor-sharp, natural native Nepali speaker (शुद्ध नेपाली भाषा, no Hindi accent). Speak clearly with distinct consonants and vowels, calm warm teacher tone, clean silence between sentences, zero mumbling, steady natural pace, and a crisp pause at each । mark.'
           : language === 'ur'
-            ? 'Natural, crystal-clear native Urdu speaker with a warm, respectful teacher tone, accurate Urdu articulation, steady pacing, and a brief clear pause at each ۔ mark.'
+            ? 'Studio-clean, crystal-clear native Urdu speaker with a warm, respectful teacher tone, crisp Urdu articulation, steady pacing, clean silence between sentences, and a brief clear pause at each ۔ mark.'
             : language === 'ar'
-              ? 'Clear, respectful Arabic teacher reciting Arabic letters, words and ayat distinctly with accurate Makhraj, steady pacing, and a brief clear pause at each ۔ mark.'
-              : 'Natural, crystal-clear, warm English teacher with articulate pronunciation, steady conversational pacing, and natural pauses at punctuation.';
+              ? 'Studio-clean, respectful Arabic teacher reciting Arabic letters, words and ayat distinctly with accurate Makhraj, steady pacing, and a brief clear pause at each ۔ mark.'
+              : 'Studio-clean, crystal-clear, warm English teacher with crisp enunciation, zero mumbling, steady natural pacing, and clean pauses at punctuation.';
 
       const wrapPcmAsWavIfNeeded = (b64: string, mime?: string): string => {
         const buf = Buffer.from(b64, 'base64');
@@ -586,7 +589,8 @@ export async function startServer(options?: { port?: number; host?: string }) {
         return Buffer.concat([wavHeader, buf]).toString('base64');
       };
 
-      const ttsModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
+      // Fast low-latency model first (saves ~1.3s+ per clip), flagship fallback
+      const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
       let base64Audio: string | undefined;
       let usedModel: string = ttsModels[0];
       let lastTtsErr: unknown;
@@ -778,6 +782,115 @@ export async function startServer(options?: { port?: number; host?: string }) {
       res.status(500).json({ error: safeErrorMessage(err) });
     }
   });
+
+  // 6. Online Textbook Page Photo / Diagram OCR via Gemini Vision (Interactions API)
+  app.post('/api/ai/extract-page-text', async (req: Request, res: Response) => {
+    try {
+      const limit = checkAiRateLimit(req);
+      if (!limit.allowed) {
+        res.status(429).json({
+          error: `Please pause briefly (${limit.retryAfterSec}s) before scanning another page.`,
+        });
+        return;
+      }
+      if (!getGeminiKey()) {
+        res.status(503).json({
+          error: 'Online page reading service is not configured on server (GEMINI_API_KEY missing).',
+        });
+        return;
+      }
+
+      const body = req.body as {
+        imageBase64?: unknown;
+        mimeType?: unknown;
+        pageNumber?: unknown;
+        language?: unknown;
+      };
+
+      const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+      if (!imageBase64 || imageBase64.length < 100 || imageBase64.length > 10_000_000) {
+        res.status(400).json({ error: 'Valid textbook page image is required.' });
+        return;
+      }
+
+      const rawMime = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : 'image/jpeg';
+      const mimeType =
+        rawMime === 'image/png' || rawMime === 'image/webp' ? rawMime : 'image/jpeg';
+      const pageNumber =
+        typeof body.pageNumber === 'number' && Number.isFinite(body.pageNumber)
+          ? Math.max(1, Math.floor(body.pageNumber))
+          : 1;
+
+      const prompt = [
+        `You are an accurate OCR reader for a Nepal CDC school textbook page (Page ${pageNumber}).`,
+        'Extract ALL visible printed text, headings, exercises, questions, math formulas/numbers, tables, and labels inside pictures or diagrams in exact top-to-bottom reading order.',
+        'Preserve Nepali Devanagari script (नेपाली देवनागरी) and English words exactly as printed—never translate or use Hindi words.',
+        'If the page mainly has an illustration, chart, or math diagram with little text, briefly describe what the picture/diagram shows in simple Nepali (1-3 short lines) after listing any printed labels/numbers.',
+        'Return ONLY clean readable text with blank lines between paragraphs/sections. Do not add markdown fences or commentary about OCR.',
+      ].join(' ');
+
+      const attempts: Array<{ model: string; timeoutMs: number; thinkingLevel: 'minimal' | 'low' }> = [
+        { model: 'gemini-helium', timeoutMs: 18_000, thinkingLevel: 'minimal' },
+        { model: 'gemini-4-hydrogen', timeoutMs: 18_000, thinkingLevel: 'low' },
+      ];
+
+      let extractedText = '';
+      let usedModel = '';
+      let lastErr: unknown;
+
+      for (const attempt of attempts) {
+        try {
+          const interaction = await withTimeout(
+            ai.interactions.create({
+              model: attempt.model,
+              input: [
+                {
+                  type: 'image',
+                  mime_type: mimeType,
+                  data: imageBase64,
+                },
+                {
+                  type: 'text',
+                  text: prompt,
+                },
+              ],
+              generation_config: { thinking_level: attempt.thinkingLevel },
+              store: false,
+            }),
+            attempt.timeoutMs,
+            'Gemini Page Reader'
+          );
+
+          const text = (interaction.output_text ?? '').trim();
+          if (text) {
+            extractedText = text;
+            usedModel = attempt.model;
+            break;
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+
+      if (!extractedText) {
+        if (lastErr) throw lastErr;
+        res.status(502).json({ error: 'Could not read text from this page photo.' });
+        return;
+      }
+
+      res.json({
+        text: extractedText,
+        pageNumber,
+        provider: 'google-gemini',
+        model: usedModel || 'gemini-helium',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      const isQuota = /429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg);
+      res.status(isQuota ? 429 : 500).json({ error: safeErrorMessage(err) });
+    }
+  });
+
 
   // 6b. PARENT AUTH ENGINE, SUPER ADMIN SECURITY ENGINE, SILENT BACKUP ENGINE & UPDATE PATHS
   const updatePaths = createUpdateEnginePaths();

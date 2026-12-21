@@ -474,7 +474,9 @@ function base64ToWavUrl(base64: string, mimeType = 'audio/wav'): string {
 }
 
 function applyAudioQualitySettings(audio: HTMLAudioElement, rate: number, volume: number): void {
-  const clampedRate = Math.max(0.6, Math.min(2.0, rate));
+  const rawRate = Math.max(0.6, Math.min(2.0, rate));
+  // Snap values within ±0.05 of 1.0 to exact native 1.0 so browsers skip WSOLA time-stretching artifacts
+  const clampedRate = Math.abs(rawRate - 1.0) < 0.05 ? 1.0 : rawRate;
   const clampedVol = clampVolume(volume);
   audio.preload = 'auto';
   audio.volume = clampedVol;
@@ -966,10 +968,14 @@ function resolveEffectiveSpeechLang(trimmed: string, explicitLang?: SpeechLangua
   return lang;
 }
 
-function splitOnlineTtsChunks(text: string, maxChars = 650): string[] {
+function splitOnlineTtsChunks(
+  text: string,
+  maxChars = 420,
+  firstChunkMaxChars = 190
+): string[] {
   const cleaned = text.replace(/[#*_`~]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!cleaned) return [];
-  if (cleaned.length <= maxChars) return [cleaned];
+  if (cleaned.length <= firstChunkMaxChars) return [cleaned];
 
   const sentences = cleaned.split(/(?<=[.!?।؟])\s+/);
   const out: string[] = [];
@@ -977,22 +983,31 @@ function splitOnlineTtsChunks(text: string, maxChars = 650): string[] {
   for (const s of sentences) {
     const part = s.trim();
     if (!part) continue;
-    if ((current ? `${current} ${part}` : part).length <= maxChars) {
+    const limit = out.length === 0 ? firstChunkMaxChars : maxChars;
+    if ((current ? `${current} ${part}` : part).length <= limit) {
       current = current ? `${current} ${part}` : part;
     } else {
       if (current) out.push(current);
-      if (part.length > maxChars) {
-        for (let i = 0; i < part.length; i += maxChars) {
-          out.push(part.slice(i, i + maxChars).trim());
+      const activeLimit = out.length === 0 ? firstChunkMaxChars : maxChars;
+      if (part.length > activeLimit) {
+        // Split oversized sentence on comma/word boundaries so words never get cut mid-syllable
+        let rest = part;
+        while (rest.length > activeLimit) {
+          const sliceLimit = out.length === 0 ? firstChunkMaxChars : maxChars;
+          const windowText = rest.slice(0, sliceLimit);
+          let splitAt = Math.max(windowText.lastIndexOf('।'), windowText.lastIndexOf(','), windowText.lastIndexOf(' '));
+          if (splitAt < Math.floor(sliceLimit * 0.4)) splitAt = sliceLimit;
+          out.push(rest.slice(0, splitAt).trim());
+          rest = rest.slice(splitAt).trim();
         }
-        current = '';
+        current = rest;
       } else {
         current = part;
       }
     }
   }
   if (current) out.push(current);
-  return out.filter(Boolean).slice(0, 18);
+  return out.filter(Boolean).slice(0, 24);
 }
 
 function shouldUseGoogleGeminiVoice(): boolean {
@@ -1396,7 +1411,8 @@ async function playSingleItemWithinSession(params: {
   const effectiveLang = resolveEffectiveSpeechLang(trimmed, language);
 
   if (shouldUseGoogleGeminiVoice()) {
-    const onlineChunks = splitOnlineTtsChunks(trimmed, 650);
+    // Keep chunk 1 short (~190 chars) so playback starts fast while chunk 2+ prefetches in background
+    const onlineChunks = splitOnlineTtsChunks(trimmed, 420, 190);
     let anyChunkFailed = false;
     let playedAtLeastOne = false;
 
@@ -1433,7 +1449,7 @@ async function playSingleItemWithinSession(params: {
         void fetchGoogleGeminiTtsBase64(onlineChunks[cIdx + 1], effectiveLang);
       } else if (prefetchNext && prefetchNext.text.trim()) {
         const nextLang = resolveEffectiveSpeechLang(prefetchNext.text.trim(), prefetchNext.language);
-        const firstNextChunk = splitOnlineTtsChunks(prefetchNext.text.trim(), 650)[0];
+        const firstNextChunk = splitOnlineTtsChunks(prefetchNext.text.trim(), 420, 190)[0];
         if (firstNextChunk) void fetchGoogleGeminiTtsBase64(firstNextChunk, nextLang);
       }
 
