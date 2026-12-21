@@ -75,6 +75,7 @@ import { BookStudyCompanionPanel } from './BookStudyCompanionPanel';
 import { CancelConfirmDialog } from './CancelConfirmDialog';
 import { CdcIllustratedBookView } from './CdcIllustratedBookView';
 import { getBundledCdcTextbook } from '../lib/cdcBundledTextbooks';
+import { speakAssistantFast, subscribeVoiceAction } from '../lib/voiceAssistantEngine';
 import type { HighlightItem, StudyLanguage, TextChunk } from '../types';
 
 if (typeof window !== 'undefined' && typeof pdfWorkerUrl === 'string' && pdfWorkerUrl.length > 0) {
@@ -481,6 +482,55 @@ export const PdfReaderView: React.FC = () => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [pdfDoc?.numPages, book?.totalPages]);
+
+  const voiceReaderRef = useRef({
+    totalPages: 1,
+    pageExtractedText: '',
+    companionSummary: '',
+    bookTitle: '',
+    pageNum: 1,
+  });
+  voiceReaderRef.current = {
+    totalPages: pdfDoc?.numPages || book?.totalPages || 1,
+    pageExtractedText,
+    companionSummary: pageCompanion?.summaryText || '',
+    bookTitle: book?.title || '',
+    pageNum,
+  };
+
+  useEffect(() => {
+    return subscribeVoiceAction(({ command, detectedLang }) => {
+      const ctx = voiceReaderRef.current;
+      if (command === 'next_question') {
+        if (ctx.pageNum < ctx.totalPages) {
+          setPageNum((p) => Math.min(ctx.totalPages, p + 1));
+          return true;
+        }
+        return false;
+      }
+      if (command === 'prev_question') {
+        if (ctx.pageNum > 1) {
+          setPageNum((p) => Math.max(1, p - 1));
+          return true;
+        }
+        return false;
+      }
+      if (command === 'read_lesson') {
+        const textToRead = (ctx.pageExtractedText || ctx.companionSummary || '').trim();
+        if (!textToRead) {
+          const emptyMsg =
+            detectedLang === 'hi'
+              ? `पृष्ठ ${ctx.pageNum} पर पढ़ने के लिए टेक्स्ट नहीं है। कृपया फोटो से टेक्स्ट निकालें।`
+              : detectedLang === 'en'
+                ? `Page ${ctx.pageNum} has no extracted text yet.`
+                : `पृष्ठ ${ctx.pageNum} मा पढ्ने टेक्स्ट भेटिएन। कृपया फोटोबाट टेक्स्ट निकाल्नुहोस्।`;
+          return speakAssistantFast(emptyMsg, detectedLang);
+        }
+        return speakAssistantFast(textToRead, detectedLang);
+      }
+      return false;
+    });
+  }, []);
 
   // Auto-observe book container size so the open book ALWAYS auto-fits display cleanly on resize/fullscreen/calculator toggle
   useEffect(() => {

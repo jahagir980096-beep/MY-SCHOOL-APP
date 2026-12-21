@@ -612,7 +612,7 @@ export interface AmmaParaProgressState {
   lastPageNumber?: number;
   fontSizePx: number;
   showTranslation: boolean;
-  translationMode?: 'both' | 'ne' | 'ur';
+  translationMode?: 'both' | 'ne' | 'ur' | 'en' | 'all';
   readingMode: 'book' | 'ayah' | 'continuous';
   bookmarks: AmmaParaBookmark[];
   updatedAt: number;

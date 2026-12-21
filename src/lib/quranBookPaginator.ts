@@ -67,7 +67,7 @@ export interface CompleteQuranDataset {
   surahs: CompleteQuranSurah[];
 }
 
-export type QuranTranslationMode = 'both' | 'ne' | 'ur';
+export type QuranTranslationMode = 'both' | 'ne' | 'ur' | 'en' | 'all';
 
 export interface QuranDisplaySettings {
   arabicFontPx: number; // 14..40
@@ -200,7 +200,10 @@ export function loadQuranDisplaySettings(): QuranDisplaySettings {
       zoomPercent: clampNumber(Number(parsed.zoomPercent), 70, 140, DEFAULT_QURAN_DISPLAY_SETTINGS.zoomPercent),
       uiLang: parsed.uiLang === 'en' || parsed.uiLang === 'ur' ? parsed.uiLang : 'ne',
       translationMode:
-        parsed.translationMode === 'ne' || parsed.translationMode === 'ur'
+        parsed.translationMode === 'ne' ||
+        parsed.translationMode === 'ur' ||
+        parsed.translationMode === 'en' ||
+        parsed.translationMode === 'all'
           ? parsed.translationMode
           : 'both',
       readingTheme:
@@ -347,8 +350,9 @@ export function buildDynamicQuranPages(
   const effNePx = params.nepaliFontPx * zoomFactor;
   const effUrPx = (params.nepaliFontPx + 2) * zoomFactor;
   const trMode: QuranTranslationMode = params.translationMode || 'both';
-  const showNe = trMode === 'both' || trMode === 'ne';
-  const showUr = trMode === 'both' || trMode === 'ur';
+  const showNe = trMode === 'both' || trMode === 'ne' || trMode === 'all';
+  const showUr = trMode === 'both' || trMode === 'ur' || trMode === 'all';
+  const showEn = trMode === 'en' || trMode === 'all';
 
   const paperWidth = Math.max(250, Math.min(params.stageWidth - 16, 1080));
   const cardInnerWidth = Math.max(210, paperWidth - 28);
@@ -359,7 +363,8 @@ export function buildDynamicQuranPages(
   const arLineHeight = effArPx * 1.62;
   const neLineHeight = effNePx * 1.36;
   const urLineHeight = effUrPx * 1.68;
-  const cardBaseChrome = trMode === 'both' ? 22 : 16;
+  const cardBaseChrome =
+    trMode === 'all' ? 30 : trMode === 'both' ? 22 : showEn ? 20 : 16;
   const surahBannerHeight = Math.round(38 + effArPx * 0.55);
   const bismillahBannerHeight = Math.round(
     24 + effArPx * 0.82 + (showNe ? effNePx * 1.05 : 0) + (showUr ? effUrPx * 1.35 : 0)
@@ -392,11 +397,13 @@ export function buildDynamicQuranPages(
       const headerCost = showSurahHeader
         ? surahBannerHeight + (showBismillah ? bismillahBannerHeight : 0) + 12
         : 0;
+      const enExtraHeight = showEn ? Math.max(1, neLines || 1) * neLineHeight : 0;
       const estimatedHeightPx = Math.ceil(
         headerCost +
           arLines * arLineHeight +
           neLines * neLineHeight +
           urLines * urLineHeight +
+          enExtraHeight +
           cardBaseChrome
       );
 

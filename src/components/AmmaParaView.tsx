@@ -18,6 +18,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
 import ammaParaRaw from '../data/ammaParaJuz30.json';
@@ -34,6 +35,16 @@ import type {
   AmmaParaProgressState,
   AmmaParaSurah,
 } from '../types';
+import {
+  getQuranPlaybackState,
+  loadSurahEnglishTranslation,
+  setQuranAyahAdvanceListener,
+  streamQuranAyah,
+  subscribeQuranPlaybackState,
+  syncQuranAudioContext,
+  type QuranPlaybackState,
+} from '../lib/quranAudioEngine';
+import { QuranOnlineAudioBar } from './QuranOnlineAudioBar';
 
 const AMMA_PARA_STORAGE_KEY = 'my_smart_school_amma_para_progress_v1';
 const AMMA_PARA_DATA = ammaParaRaw as AmmaParaDataset;
@@ -89,7 +100,10 @@ function loadAmmaParaProgress(): AmmaParaProgressState {
       fontSizePx: validFont,
       showTranslation: typeof parsed.showTranslation === 'boolean' ? parsed.showTranslation : true,
       translationMode:
-        parsed.translationMode === 'ne' || parsed.translationMode === 'ur'
+        parsed.translationMode === 'ne' ||
+        parsed.translationMode === 'ur' ||
+        parsed.translationMode === 'en' ||
+        parsed.translationMode === 'all'
           ? parsed.translationMode
           : 'both',
       readingMode,
@@ -312,8 +326,71 @@ export const AmmaParaView: React.FC = () => {
 
   const isBookMode = progress.readingMode !== 'ayah';
   const activeTranslationMode = progress.translationMode || 'both';
-  const showNepaliTr = activeTranslationMode === 'both' || activeTranslationMode === 'ne';
-  const showUrduTr = activeTranslationMode === 'both' || activeTranslationMode === 'ur';
+  const showNepaliTr =
+    activeTranslationMode === 'both' ||
+    activeTranslationMode === 'ne' ||
+    activeTranslationMode === 'all';
+  const showUrduTr =
+    activeTranslationMode === 'both' ||
+    activeTranslationMode === 'ur' ||
+    activeTranslationMode === 'all';
+  const showEnglishTr =
+    activeTranslationMode === 'en' || activeTranslationMode === 'all';
+
+  const [audioState, setAudioState] = useState<QuranPlaybackState>(() => getQuranPlaybackState());
+  const [enTranslationsBySurah, setEnTranslationsBySurah] = useState<
+    Record<number, Record<number, string>>
+  >({});
+
+  useEffect(() => {
+    return subscribeQuranPlaybackState(setAudioState);
+  }, []);
+
+  const audioTargetSurah =
+    activeSection === 'surah-fatiha'
+      ? STANDALONE_SURAH_AL_FATIHA
+      : activePage.segments[0]?.surah || CANONICAL_SURAHS[0];
+  const audioTargetAyah =
+    activeSection === 'surah-fatiha'
+      ? 1
+      : activePage.segments[0]?.startAyah || 1;
+
+  useEffect(() => {
+    if (!audioTargetSurah) return;
+    syncQuranAudioContext({
+      surahNumber: audioTargetSurah.number,
+      ayahNumber: audioTargetAyah,
+      surahAyahCount: audioTargetSurah.ayahCount,
+      surahLabel: audioTargetSurah.nepaliName,
+    });
+  }, [audioTargetSurah, audioTargetAyah]);
+
+  useEffect(() => {
+    setQuranAyahAdvanceListener((sNum, aNum) => {
+      setHighlightedVerseKey(`${sNum}:${aNum}`);
+      if (sNum >= 78 && sNum <= 114) {
+        const pg = findPageForSurahAyah(bookPages, sNum, aNum);
+        if (pg !== activePage.pageNumber) {
+          goToPage(pg);
+        }
+      }
+    });
+    return () => setQuranAyahAdvanceListener(null);
+  }, [bookPages, activePage.pageNumber]);
+
+  useEffect(() => {
+    if (!showEnglishTr) return;
+    const surahNums =
+      activeSection === 'surah-fatiha'
+        ? [1]
+        : Array.from(new Set(activePage.segments.map((s) => s.surah.number)));
+    for (const sNum of surahNums) {
+      if (enTranslationsBySurah[sNum]) continue;
+      void loadSurahEnglishTranslation(sNum).then((map) => {
+        setEnTranslationsBySurah((prev) => ({ ...prev, [sNum]: map }));
+      });
+    }
+  }, [showEnglishTr, activeSection, activePage, enTranslationsBySurah]);
   const totalAyahsOnActivePage = useMemo(
     () =>
       activeSection === 'surah-fatiha'
@@ -620,7 +697,9 @@ export const AmmaParaView: React.FC = () => {
                     [
                       { id: 'both' as const, label: 'ने+اردو' },
                       { id: 'ne' as const, label: 'नेपाली' },
+                      { id: 'en' as const, label: 'EN' },
                       { id: 'ur' as const, label: 'اردو' },
+                      { id: 'all' as const, label: 'All' },
                     ] as const
                   ).map((opt) => (
                     <button
@@ -669,6 +748,29 @@ export const AmmaParaView: React.FC = () => {
           </div>
         </div>
       </header>
+
+      {/* 100% ONLINE-ONLY QURAN STREAMING AUDIO PLAYER (No Downloads / No Offline Audio) */}
+      {audioTargetSurah && (
+        <div className="shrink-0 overflow-hidden rounded-xl border border-emerald-700/40 shadow-2xs">
+          <QuranOnlineAudioBar
+            surahNumber={audioTargetSurah.number}
+            ayahNumber={audioTargetAyah}
+            surahAyahCount={audioTargetSurah.ayahCount}
+            surahLabel={audioTargetSurah.nepaliName}
+            uiLang="ne"
+            onNavigateAyah={(sNum, aNum) => {
+              setHighlightedVerseKey(`${sNum}:${aNum}`);
+              if (sNum === 1) {
+                setActiveSection('surah-fatiha');
+              } else if (sNum >= 78 && sNum <= 114) {
+                setActiveSection('amma-para');
+                goToPage(findPageForSurahAyah(bookPages, sNum, aNum));
+              }
+            }}
+            compact
+          />
+        </div>
+      )}
 
       {/* SLIDE-OVER DRAWER FOR 42 PAGES / 37 SURAHS / BOOKMARKS / SEARCH */}
       {drawerOpen && (
@@ -1292,6 +1394,30 @@ export const AmmaParaView: React.FC = () => {
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
+                          onClick={() => {
+                            setHighlightedVerseKey(ayah.verseKey);
+                            void streamQuranAyah({
+                              surahNumber: seg.surah.number,
+                              ayahNumber: ayah.number,
+                              surahAyahCount: seg.surah.ayahCount,
+                              surahLabel: seg.surah.nepaliName,
+                              continuousMode: true,
+                            });
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition ${
+                            (audioState.status === 'playing' || audioState.status === 'loading') &&
+                            audioState.surahNumber === seg.surah.number &&
+                            audioState.ayahNumber === ayah.number
+                              ? 'border-amber-400 bg-amber-400 text-[#063631]'
+                              : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                          }`}
+                          title="आयत अनलाइन सुन्नुहोस्"
+                        >
+                          <Volume2 className="h-3 w-3" />
+                          <span>सुन्नुहोस्</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => markLastRead(seg.surah.number, ayah.number)}
                           className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition ${
                             isLastReadHere
@@ -1339,13 +1465,25 @@ export const AmmaParaView: React.FC = () => {
                     {progress.showTranslation && (
                       <div className="mt-2 rounded-lg bg-slate-50 px-3 py-1.5 space-y-1 text-xs sm:text-sm leading-relaxed text-slate-700 dark:bg-slate-800/70 dark:text-slate-200">
                         {showNepaliTr && <p>{ayah.nepali}</p>}
+                        {showEnglishTr && (
+                          <p
+                            dir="ltr"
+                            lang="en"
+                            className={`text-slate-600 dark:text-slate-300 ${
+                              showNepaliTr ? 'pt-1 border-t border-slate-200/80 dark:border-slate-700' : ''
+                            }`}
+                          >
+                            {enTranslationsBySurah[seg.surah.number]?.[ayah.number] ||
+                              'Loading English translation online...'}
+                          </p>
+                        )}
                         {showUrduTr && ayah.urdu && (
                           <p
                             dir="rtl"
                             lang="ur"
                             style={{ fontFamily: URDU_FONT_STACK, lineHeight: 1.85 }}
                             className={`text-right text-emerald-950 dark:text-emerald-200 ${
-                              showNepaliTr ? 'pt-1 border-t border-slate-200/80 dark:border-slate-700' : ''
+                              showNepaliTr || showEnglishTr ? 'pt-1 border-t border-slate-200/80 dark:border-slate-700' : ''
                             }`}
                           >
                             {ayah.urdu}

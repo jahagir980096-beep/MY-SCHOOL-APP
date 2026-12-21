@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -19,6 +19,7 @@ import { retrieveRelevantChunks } from '../lib/rag';
 import { useUnsavedCancelGuard } from '../hooks/useUnsavedCancelGuard';
 import { useListFocusRestore } from '../hooks/useListFocusRestore';
 import { CancelConfirmDialog } from './CancelConfirmDialog';
+import { speakAssistantFast, subscribeVoiceAction } from '../lib/voiceAssistantEngine';
 import type { CdcSubjectId, ExamAttempt, ExamDifficulty, ExamQuestion } from '../types';
 
 export const PracticeExamView: React.FC = () => {
@@ -59,6 +60,8 @@ export const PracticeExamView: React.FC = () => {
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
   const [timerReady, setTimerReady] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState(false);
+  const [focusedQuestionIdx, setFocusedQuestionIdx] = useState(0);
+  const questionCardRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   const openExamAttempt = (att: ExamAttempt) => {
     if (att.status === 'in_progress') {
@@ -291,6 +294,54 @@ export const PracticeExamView: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    setFocusedQuestionIdx(0);
+    questionCardRefs.current = [];
+  }, [activeExam?.id]);
+
+  const voiceExamRef = useRef({
+    activeExam,
+    focusedQuestionIdx,
+    handleSubmitExam,
+  });
+  voiceExamRef.current = { activeExam, focusedQuestionIdx, handleSubmitExam };
+
+  useEffect(() => {
+    return subscribeVoiceAction(({ command, detectedLang }) => {
+      const { activeExam: exam, focusedQuestionIdx: idx, handleSubmitExam: submit } = voiceExamRef.current;
+      if (!exam) return false;
+
+      const total = exam.questions.length;
+      if (command === 'next_question' && total > 0) {
+        const nextIdx = Math.min(total - 1, idx + 1);
+        setFocusedQuestionIdx(nextIdx);
+        questionCardRefs.current[nextIdx]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return true;
+      }
+
+      if (command === 'prev_question' && total > 0) {
+        const prevIdx = Math.max(0, idx - 1);
+        setFocusedQuestionIdx(prevIdx);
+        questionCardRefs.current[prevIdx]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return true;
+      }
+
+      if (command === 'check_answer' && exam.status !== 'submitted') {
+        void submit();
+        return true;
+      }
+
+      if (command === 'read_lesson' && total > 0) {
+        const q = exam.questions[Math.max(0, Math.min(total - 1, idx))];
+        if (!q) return false;
+        const opts = q.options.map((o, i) => `${i + 1}. ${o}`).join('. ');
+        return speakAssistantFast(`${idx + 1}. ${q.question}. ${opts}`, detectedLang);
+      }
+
+      return false;
+    });
+  }, []);
+
   const submittedAttempts = useMemo(
     () => examAttempts.filter((a) => a.status === 'submitted'),
     [examAttempts]
@@ -427,7 +478,15 @@ export const PracticeExamView: React.FC = () => {
               return (
                 <div
                   key={q.id || idx}
-                  className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 dark:border-slate-800 dark:bg-slate-900"
+                  ref={(el) => {
+                    questionCardRefs.current[idx] = el;
+                  }}
+                  onClick={() => setFocusedQuestionIdx(idx)}
+                  className={`rounded-xl border bg-white p-5 space-y-3 transition-shadow dark:bg-slate-900 ${
+                    focusedQuestionIdx === idx
+                      ? 'border-[#005F56] ring-2 ring-[#005F56]/25 dark:border-[#7DD6C9] dark:ring-[#7DD6C9]/25'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <p className="text-sm font-semibold whitespace-pre-wrap text-slate-900 dark:text-white">

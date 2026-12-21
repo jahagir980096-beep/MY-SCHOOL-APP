@@ -44,6 +44,7 @@ import {
 } from '../lib/voiceAndAi';
 import { WritingCanvas } from './WritingCanvas';
 import { VoiceControlBar } from './VoiceControlBar';
+import { speakAssistantFast, subscribeVoiceAction } from '../lib/voiceAssistantEngine';
 
 type LessonTab = 'lesson' | 'activity' | 'practice';
 
@@ -203,6 +204,61 @@ export const CdcSubjectWorkspace: React.FC = () => {
     oralMicRef.current?.stop();
     setListeningOral(false);
   }, [chapter?.id]);
+
+  const voiceStateRef = useRef({
+    chapters,
+    chapter,
+    activeTab,
+    quizIdx,
+  });
+  voiceStateRef.current = { chapters, chapter, activeTab, quizIdx };
+
+  useEffect(() => {
+    return subscribeVoiceAction(({ command, detectedLang }) => {
+      const { chapters: list, chapter: current, activeTab: tab, quizIdx: qIdx } = voiceStateRef.current;
+      if (!current) return false;
+
+      if (command === 'next_question') {
+        if (tab === 'practice' && current.quizQuestions.length > 0 && qIdx < current.quizQuestions.length - 1) {
+          setQuizIdx((prev) => Math.min(current.quizQuestions.length - 1, prev + 1));
+          setShowHint(false);
+          setSelectedQuizOpt(null);
+          return true;
+        }
+        const curIdx = list.findIndex((c) => c.id === current.id);
+        if (curIdx >= 0 && curIdx < list.length - 1) {
+          setSelectedChapterId(list[curIdx + 1].id);
+          return true;
+        }
+        return false;
+      }
+
+      if (command === 'prev_question') {
+        if (tab === 'practice' && current.quizQuestions.length > 0 && qIdx > 0) {
+          setQuizIdx((prev) => Math.max(0, prev - 1));
+          setShowHint(false);
+          setSelectedQuizOpt(null);
+          return true;
+        }
+        const curIdx = list.findIndex((c) => c.id === current.id);
+        if (curIdx > 0) {
+          setSelectedChapterId(list[curIdx - 1].id);
+          return true;
+        }
+        return false;
+      }
+
+      if (command === 'read_lesson') {
+        const script =
+          detectedLang === 'en'
+            ? `${current.titleEn}. ${current.audioScriptEn || current.audioScriptNe}`
+            : `${current.titleNe}. ${current.audioScriptNe || current.audioScriptEn}`;
+        return speakAssistantFast(script, detectedLang);
+      }
+
+      return false;
+    });
+  }, []);
 
   const shuffledRightMatches = useMemo(() => {
     if (!chapter) return [];

@@ -47,6 +47,8 @@ import { BrandLogo } from './components/BrandLogo';
 import { ParentAuthLockModal } from './components/ParentAuthLockModal';
 import { SmartCalculatorPanel, type CalculatorMode } from './components/SmartCalculatorPanel';
 import { VoiceControlBar } from './components/VoiceControlBar';
+import { FastVoiceAssistant } from './components/FastVoiceAssistant';
+import type { DetectedLang, VoiceCommandId } from './lib/voiceAssistantEngine';
 import type { ComputerWorkspaceTab } from './components/ComputerSubjectView';
 import type { UrduQaidaTab } from './components/UrduQaidaView';
 import { APP_INFO } from './lib/appInfo';
@@ -109,6 +111,8 @@ function WorkspaceShell() {
     goBack,
     goForward,
     activeCdcSubject,
+    openCdcSubject,
+    openAiTeacherWithContext,
     books,
     readingProgress,
     activeBookId,
@@ -508,6 +512,47 @@ function WorkspaceShell() {
     } else {
       setActiveView('dashboard');
     }
+  };
+
+  const handleVoiceNavigateCommand = (command: VoiceCommandId, _lang: DetectedLang) => {
+    setMobileMenuOpen(false);
+    switch (command) {
+      case 'open_home':
+        setActiveView('dashboard');
+        break;
+      case 'open_math':
+        openCdcSubject('math');
+        break;
+      case 'open_english':
+        openCdcSubject('english');
+        break;
+      case 'open_nepali':
+        openCdcSubject('nepali');
+        break;
+      case 'open_surroundings':
+        openCdcSubject('serofero');
+        break;
+      case 'start_learning':
+        setActiveView('library');
+        break;
+      case 'open_practice':
+        setActiveView('exams');
+        break;
+      case 'open_parent':
+        if (effectiveRole === 'parent') {
+          setActiveView('parent');
+        } else {
+          requestParentUnlock(PARENT_LOCK_MESSAGE_NE, () => setActiveView('parent'));
+        }
+        break;
+      default:
+        break;
+    }
+  };
+
+  const handleVoiceAskQuestion = (question: string) => {
+    setMobileMenuOpen(false);
+    openAiTeacherWithContext({ initialQuestion: question });
   };
 
   const activeCdcMeta = getCdcSubjectMeta(activeCdcSubject);
@@ -1645,6 +1690,13 @@ function WorkspaceShell() {
 
       {/* Global Parent Authentication Lock Modal */}
       <ParentAuthLockModal />
+
+      {/* Ultra Fast Local Voice Assistant (Hindi · Nepali · English) */}
+      <FastVoiceAssistant
+        uiLanguage={preferredLanguage}
+        onNavigateCommand={handleVoiceNavigateCommand}
+        onAskQuestion={handleVoiceAskQuestion}
+      />
 
       {toastMessage && (
         <div className="safe-toast-bottom fixed inset-x-3 sm:inset-x-auto sm:right-4 z-50 rounded-xl border border-slate-200 bg-slate-900 px-4 py-2.5 text-center sm:text-left text-xs font-medium text-white shadow-lg dark:border-slate-700 dark:bg-white dark:text-slate-900">

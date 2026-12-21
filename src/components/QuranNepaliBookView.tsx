@@ -23,6 +23,7 @@ import {
   SlidersHorizontal,
   Sun,
   Trash2,
+  Volume2,
   X,
   ZoomIn,
   ZoomOut,
@@ -46,6 +47,16 @@ import {
 import { getQuranParaInfo, QURAN_30_PARAS } from '../lib/quranParaCatalog';
 import { useSchool } from '../context/SchoolContext';
 import { toNepaliDigits } from '../lib/classroomLogic';
+import {
+  getQuranPlaybackState,
+  loadSurahEnglishTranslation,
+  setQuranAyahAdvanceListener,
+  streamQuranAyah,
+  subscribeQuranPlaybackState,
+  syncQuranAudioContext,
+  type QuranPlaybackState,
+} from '../lib/quranAudioEngine';
+import { QuranOnlineAudioBar } from './QuranOnlineAudioBar';
 
 const QURAN_ARABIC_FONT =
   "'Amiri', 'Noto Naskh Arabic', 'Traditional Arabic', 'Scheherazade New', 'Geeza Pro', 'Arabic Typesetting', serif";
@@ -108,9 +119,26 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
   const isNe = displaySettings.uiLang === 'ne';
   const isUr = displaySettings.uiLang === 'ur';
   const showNepaliTr =
-    displaySettings.translationMode === 'both' || displaySettings.translationMode === 'ne';
+    displaySettings.translationMode === 'both' ||
+    displaySettings.translationMode === 'ne' ||
+    displaySettings.translationMode === 'all';
   const showUrduTr =
-    displaySettings.translationMode === 'both' || displaySettings.translationMode === 'ur';
+    displaySettings.translationMode === 'both' ||
+    displaySettings.translationMode === 'ur' ||
+    displaySettings.translationMode === 'all';
+  const showEnglishTr =
+    displaySettings.translationMode === 'en' ||
+    displaySettings.translationMode === 'all';
+
+  const [audioState, setAudioState] = useState<QuranPlaybackState>(() => getQuranPlaybackState());
+  const [enTranslationsBySurah, setEnTranslationsBySurah] = useState<
+    Record<number, Record<number, string>>
+  >({});
+  const [enLoadingSurahs, setEnLoadingSurahs] = useState<Record<number, boolean>>({});
+
+  useEffect(() => {
+    return subscribeQuranPlaybackState(setAudioState);
+  }, []);
 
   // Keep Quran reader UI language in sync if app language switches
   useEffect(() => {
@@ -568,6 +596,66 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
     [activePage?.juzNumber]
   );
 
+  // Sync audio target when browsing pages while audio is idle
+  useEffect(() => {
+    if (!activePage || !dataset) return;
+    const first = activePage.items[0];
+    if (!first) return;
+    syncQuranAudioContext({
+      surahNumber: first.surahNumber,
+      ayahNumber: first.ayah.n,
+      surahAyahCount: first.surah.ayahCount,
+      surahLabel: isNe ? first.surah.nepaliName : first.surah.englishName,
+    });
+  }, [activePage, dataset, isNe]);
+
+  // Auto-advance highlight & page when online audio progresses to the next Ayah
+  useEffect(() => {
+    setQuranAyahAdvanceListener((surahNum, ayahNum) => {
+      const key = `${surahNum}:${ayahNum}`;
+      setHighlightedVerseKey(key);
+      if (pagination) {
+        const targetPage = pagination.verseKeyToPage.get(key);
+        if (targetPage && targetPage !== currentPageNum) {
+          navigateToPage(targetPage, key);
+        }
+      }
+    });
+    return () => setQuranAyahAdvanceListener(null);
+  }, [pagination, currentPageNum, navigateToPage]);
+
+  // Online-only English translation fetch (stored in React memory only, never persisted offline)
+  useEffect(() => {
+    if (!showEnglishTr || !activePage) return;
+    const surahNums = Array.from(new Set(activePage.items.map((it) => it.surahNumber)));
+    for (const sNum of surahNums) {
+      if (enTranslationsBySurah[sNum] || enLoadingSurahs[sNum]) continue;
+      setEnLoadingSurahs((prev) => ({ ...prev, [sNum]: true }));
+      void loadSurahEnglishTranslation(sNum).then((map) => {
+        setEnTranslationsBySurah((prev) => ({ ...prev, [sNum]: map }));
+        setEnLoadingSurahs((prev) => {
+          const next = { ...prev };
+          delete next[sNum];
+          return next;
+        });
+      });
+    }
+  }, [showEnglishTr, activePage, enTranslationsBySurah, enLoadingSurahs]);
+
+  const handlePlayAyahOnline = useCallback(
+    (surahNum: number, ayahNum: number, ayahCount: number, surahLabel: string) => {
+      setHighlightedVerseKey(`${surahNum}:${ayahNum}`);
+      void streamQuranAyah({
+        surahNumber: surahNum,
+        ayahNumber: ayahNum,
+        surahAyahCount: ayahCount,
+        surahLabel,
+        continuousMode: true,
+      });
+    },
+    []
+  );
+
   const filteredParas = useMemo(() => {
     const q = normalizeDigitsToLatin(hubFilter.trim()).toLowerCase();
     if (!q) return QURAN_30_PARAS;
@@ -608,10 +696,10 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                 <BookOpen className="h-4 w-4 shrink-0" />
                 <span>
                   {isUr
-                    ? 'قرآن مجید · ۳۰ پارے · ۱۱۴ سورتیں · مکمل آف لائن'
+                    ? 'قرآن مجید · ۳۰ پارے · ۱۱۴ سورتیں · آن لائن تلاوت'
                     : isNe
-                      ? 'पवित्र कुरआन शरीफ · ३० पारा · ११४ सूरह · १००% अफलाइन'
-                      : 'HOLY QURAN · 30 Paras (Juz) · 114 Surahs · 100% Offline'}
+                      ? 'पवित्र कुरआन शरीफ · ३० पारा · ११४ सूरह · अनलाइन तिलावत मात्र'
+                      : 'HOLY QURAN · 30 Paras · 114 Surahs · Online-Only Recitation'}
                 </span>
               </div>
               <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
@@ -656,6 +744,22 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
               </button>
             </div>
           </div>
+        </section>
+
+        {/* 100% Online-Only Quran Audio Streaming Player (No Downloads / No Offline Audio) */}
+        <section className="overflow-hidden rounded-2xl border border-emerald-200/80 shadow-sm dark:border-emerald-900/70">
+          <QuranOnlineAudioBar
+            surahNumber={progress.lastSurahNumber || 1}
+            ayahNumber={progress.lastAyahNumber || 1}
+            surahAyahCount={lastReadSurah?.ayahCount || 7}
+            surahLabel={
+              isNe
+                ? lastReadSurah?.nepaliName || 'अल-फातिहा'
+                : lastReadSurah?.englishName || 'Al-Fatihah'
+            }
+            uiLang={displaySettings.uiLang}
+            onNavigateAyah={(sNum, aNum) => jumpToSurah(sNum, aNum)}
+          />
         </section>
 
         {/* Controls Bar: 30 Paras vs 114 Surahs + Instant Search + Translation Mode */}
@@ -706,12 +810,14 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
             />
           </div>
 
-          <div className="inline-flex items-center rounded-xl border border-[#BDC9C6]/80 bg-[#F1F4F2] p-1 dark:border-[#3E4947] dark:bg-[#1C2120]">
+          <div className="inline-flex flex-wrap items-center rounded-xl border border-[#BDC9C6]/80 bg-[#F1F4F2] p-1 dark:border-[#3E4947] dark:bg-[#1C2120]">
             {(
               [
                 { id: 'both' as const, label: 'ने + اردو' },
                 { id: 'ne' as const, label: 'नेपाली' },
+                { id: 'en' as const, label: 'English' },
                 { id: 'ur' as const, label: 'اردو' },
+                { id: 'all' as const, label: 'All' },
               ] as const
             ).map((opt) => (
               <button
@@ -888,9 +994,9 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
 
         {/* Right Controls */}
         <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
-          {/* Direct 1-Tap Translation Language Toggle: Both (Nepali+Urdu) | Nepali | Urdu */}
+          {/* Direct 1-Tap Translation Language Toggle: Both | Nepali | English | Urdu | All */}
           <div
-            className="inline-flex items-center rounded-xl border border-emerald-200/80 bg-emerald-50/80 p-0.5 dark:border-slate-700 dark:bg-slate-800"
+            className="inline-flex flex-wrap items-center rounded-xl border border-emerald-200/80 bg-emerald-50/80 p-0.5 dark:border-slate-700 dark:bg-slate-800"
             role="group"
             aria-label="Translation language"
           >
@@ -898,7 +1004,9 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
               [
                 { id: 'both' as const, label: 'ने + اردو' },
                 { id: 'ne' as const, label: 'नेपाली' },
+                { id: 'en' as const, label: 'EN' },
                 { id: 'ur' as const, label: 'اردو' },
+                { id: 'all' as const, label: 'All' },
               ] as const
             ).map((opt) => (
               <button
@@ -1251,6 +1359,23 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
         </div>
       </header>
 
+      {/* 100% ONLINE-ONLY QURAN STREAMING AUDIO BAR (No Offline / No Downloads) */}
+      {activePage && activeSurah && (
+        <QuranOnlineAudioBar
+          surahNumber={activePage.items[0]?.surahNumber || activeSurah.number}
+          ayahNumber={activePage.items[0]?.ayah.n || 1}
+          surahAyahCount={activePage.items[0]?.surah.ayahCount || activeSurah.ayahCount}
+          surahLabel={
+            isNe
+              ? activePage.items[0]?.surah.nepaliName || activeSurah.nepaliName
+              : activePage.items[0]?.surah.englishName || activeSurah.englishName
+          }
+          uiLang={displaySettings.uiLang}
+          onNavigateAyah={(sNum, aNum) => jumpToSurah(sNum, aNum)}
+          compact
+        />
+      )}
+
       {/* MAIN SINGLE-PAGE BOOK STAGE (NO CONTINUOUS SCROLLING!) */}
       <div className="relative flex-1 min-h-0 flex items-stretch overflow-hidden">
         {/* Left Navigation Quick Click Zone on Desktop */}
@@ -1334,11 +1459,29 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                                 {seg.surah.nepaliName} · {seg.surah.englishName}
                               </span>
                             </div>
-                            <span className="rounded-md bg-white/15 px-2 py-0.5 text-[10px] font-bold">
-                              {isNe
-                                ? `${seg.surah.revelationPlace} · ${toNepaliDigits(seg.surah.ayahCount)} आयत`
-                                : `${seg.surah.revelationPlaceEn} · ${seg.surah.ayahCount} Ayahs`}
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handlePlayAyahOnline(
+                                    seg.surah.number,
+                                    1,
+                                    seg.surah.ayahCount,
+                                    isNe ? seg.surah.nepaliName : seg.surah.englishName
+                                  )
+                                }
+                                title={isNe ? 'पूरा सूरह अनलाइन सुन्नुहोस्' : 'Stream full Surah online'}
+                                className="inline-flex items-center gap-1 rounded-md bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-[#063631] hover:bg-amber-300"
+                              >
+                                <Play className="h-2.5 w-2.5 fill-current" />
+                                <span>{isNe ? 'सुन्नुहोस्' : 'Play'}</span>
+                              </button>
+                              <span className="rounded-md bg-white/15 px-2 py-0.5 text-[10px] font-bold">
+                                {isNe
+                                  ? `${seg.surah.revelationPlace} · ${toNepaliDigits(seg.surah.ayahCount)} आयत`
+                                  : `${seg.surah.revelationPlaceEn} · ${seg.surah.ayahCount} Ayahs`}
+                              </span>
+                            </div>
                           </div>
                         </div>
                       )}
@@ -1422,7 +1565,7 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                   ))}
 
                   {/* Compact Paired Translations Below Mushaf Arabic */}
-                  {(showNepaliTr || showUrduTr) && (
+                  {(showNepaliTr || showUrduTr || showEnglishTr) && (
                     <div
                       style={{
                         paddingTop: 'var(--q-pad-y, 6px)',
@@ -1437,10 +1580,18 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                             : 'space-y-0.5'
                         }
                       >
-                        {activePage.items.map((item) => (
+                        {activePage.items.map((item) => {
+                          const isPlayingHere =
+                            (audioState.status === 'playing' || audioState.status === 'loading') &&
+                            audioState.surahNumber === item.surahNumber &&
+                            audioState.ayahNumber === item.ayah.n;
+                          const enText = enTranslationsBySurah[item.surahNumber]?.[item.ayah.n];
+                          return (
                           <div
                             key={`tr_${item.ayah.k}`}
-                            className={`py-0.5 border-b last:border-b-0 ${themeStyles.divider}`}
+                            className={`py-0.5 border-b last:border-b-0 ${
+                              isPlayingHere ? 'bg-amber-400/15 rounded px-1 -mx-1' : ''
+                            } ${themeStyles.divider}`}
                           >
                             {showNepaliTr && (
                               <p
@@ -1452,10 +1603,52 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                                 }}
                                 className={`text-left font-medium break-words ${themeStyles.nepaliText}`}
                               >
-                                <span className="mr-1 font-bold text-emerald-700 dark:text-emerald-400">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handlePlayAyahOnline(
+                                      item.surahNumber,
+                                      item.ayah.n,
+                                      item.surah.ayahCount,
+                                      isNe ? item.surah.nepaliName : item.surah.englishName
+                                    )
+                                  }
+                                  title={isNe ? `आयत ${item.ayah.k} अनलाइन सुन्नुहोस्` : `Play Ayah ${item.ayah.k} online`}
+                                  className="mr-1 inline-flex items-center gap-0.5 font-bold text-emerald-700 hover:underline dark:text-emerald-400"
+                                >
+                                  <Volume2 className="h-3 w-3 inline" />
                                   ({toNepaliDigits(item.surahNumber)}:{toNepaliDigits(item.ayah.n)})
-                                </span>
+                                </button>
                                 {item.ayah.t}
+                              </p>
+                            )}
+                            {showEnglishTr && (
+                              <p
+                                lang="en"
+                                dir="ltr"
+                                style={{
+                                  fontSize: `calc(${Math.max(10, effectiveNepaliPx - 0.5).toFixed(1)}px * var(--q-fit, 1))`,
+                                  lineHeight: 'var(--q-tr-lh, 1.32)',
+                                }}
+                                className={`text-left font-normal break-words ${themeStyles.mutedText}`}
+                              >
+                                {!showNepaliTr && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handlePlayAyahOnline(
+                                        item.surahNumber,
+                                        item.ayah.n,
+                                        item.surah.ayahCount,
+                                        item.surah.englishName
+                                      )
+                                    }
+                                    className="mr-1 inline-flex items-center gap-0.5 font-bold text-emerald-700 hover:underline dark:text-emerald-400"
+                                  >
+                                    <Volume2 className="h-3 w-3 inline" />({item.ayah.k})
+                                  </button>
+                                )}
+                                {enText || (enLoadingSurahs[item.surahNumber] ? 'Loading English translation online...' : 'English translation requires internet.')}
                               </p>
                             )}
                             {showUrduTr && item.ayah.u && (
@@ -1476,7 +1669,8 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                               </p>
                             )}
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -1594,6 +1788,27 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                               <button
                                 type="button"
                                 onClick={() =>
+                                  handlePlayAyahOnline(
+                                    item.surahNumber,
+                                    item.ayah.n,
+                                    item.surah.ayahCount,
+                                    isNe ? item.surah.nepaliName : item.surah.englishName
+                                  )
+                                }
+                                className={`rounded p-0.5 transition-colors ${
+                                  (audioState.status === 'playing' || audioState.status === 'loading') &&
+                                  audioState.surahNumber === item.surahNumber &&
+                                  audioState.ayahNumber === item.ayah.n
+                                    ? 'bg-amber-400 text-[#063631]'
+                                    : 'text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400'
+                                }`}
+                                title={isNe ? 'आयत अनलाइन सुन्नुहोस्' : 'Play Ayah online'}
+                              >
+                                <Volume2 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
                                   toggleBookmark(
                                     item.surahNumber,
                                     item.ayah.n,
@@ -1637,8 +1852,8 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                             </p>
                           </div>
 
-                          {/* BOTTOM: Paired Nepali + Urdu Translations (Both or Single Language) */}
-                          {(showNepaliTr || (showUrduTr && item.ayah.u)) && (
+                          {/* BOTTOM: Paired Nepali + English + Urdu Translations */}
+                          {(showNepaliTr || showEnglishTr || (showUrduTr && item.ayah.u)) && (
                             <div className={`mt-1 pt-1 border-t space-y-0.5 ${themeStyles.divider}`}>
                               {showNepaliTr && (
                                 <p
@@ -1656,6 +1871,27 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                                   {item.ayah.t}
                                 </p>
                               )}
+                              {showEnglishTr && (
+                                <p
+                                  lang="en"
+                                  dir="ltr"
+                                  style={{
+                                    fontSize: `calc(${Math.max(10, effectiveNepaliPx - 0.5).toFixed(1)}px * var(--q-fit, 1))`,
+                                    lineHeight: 'var(--q-tr-lh, 1.34)',
+                                  }}
+                                  className={`text-left font-normal break-words ${
+                                    showNepaliTr ? `pt-0.5 border-t border-dashed ${themeStyles.divider}` : ''
+                                  } ${themeStyles.mutedText}`}
+                                >
+                                  <span className="mr-1 font-bold text-emerald-700 dark:text-emerald-400">
+                                    {item.ayah.n}.
+                                  </span>
+                                  {enTranslationsBySurah[item.surahNumber]?.[item.ayah.n] ||
+                                    (enLoadingSurahs[item.surahNumber]
+                                      ? 'Loading English translation online...'
+                                      : 'English translation requires an internet connection.')}
+                                </p>
+                              )}
                               {showUrduTr && item.ayah.u && (
                                 <p
                                   lang="ur"
@@ -1666,7 +1902,7 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                                     lineHeight: 'var(--q-ar-lh, 1.68)',
                                   }}
                                   className={`text-right font-normal break-words ${
-                                    showNepaliTr ? `pt-0.5 border-t border-dashed ${themeStyles.divider}` : ''
+                                    showNepaliTr || showEnglishTr ? `pt-0.5 border-t border-dashed ${themeStyles.divider}` : ''
                                   } ${themeStyles.nepaliText}`}
                                 >
                                   <span className="ml-1 font-bold text-emerald-700 dark:text-emerald-400">

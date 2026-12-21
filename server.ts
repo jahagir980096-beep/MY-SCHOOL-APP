@@ -4003,7 +4003,7 @@ export class ErrorOverlay extends BaseHTMLElement {}
 
     const staticOptions = {
       setHeaders: (res: Response, filePath: string) => {
-        if (filePath.endsWith('index.html')) {
+        if (filePath.endsWith('index.html') || filePath.endsWith('version.json')) {
           res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         }
       },

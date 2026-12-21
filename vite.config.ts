@@ -40,6 +40,18 @@ export default defineConfig(({ command }) => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
           }
+          if (fs.existsSync(distDir)) {
+            const versionPayload = {
+              version: pkgVersion,
+              buildNumber,
+              builtAt: new Date().toISOString(),
+            };
+            fs.writeFileSync(
+              path.resolve(distDir, 'version.json'),
+              JSON.stringify(versionPayload, null, 2),
+              'utf8'
+            );
+          }
         },
       },
     ],
