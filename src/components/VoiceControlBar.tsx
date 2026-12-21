@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Gauge,
   Loader2,
@@ -9,21 +9,19 @@ import {
   Volume1,
   Volume2,
   Wifi,
-  WifiOff,
   X,
 } from 'lucide-react';
 import {
-  detectVoiceSupport,
   getVoiceSettings,
   getVoiceState,
-  listAvailableVoices,
+  ONLINE_VOICE_OPTIONS,
   pauseOrResumeSpeaking,
   speakTextHybrid,
   stopSpeaking,
   subscribeVoiceSettings,
   subscribeVoiceState,
   updateVoiceSettings,
-  type VoiceMode,
+  type OnlineVoiceName,
   type VoicePlaybackState,
   type VoiceSettings,
 } from '../lib/voiceAndAi';
@@ -36,24 +34,6 @@ const SPEED_PRESETS: Array<{ labelEn: string; labelNe: string; rate: number }> =
   { labelEn: '1.5x', labelNe: '१.५x', rate: 1.5 },
 ];
 
-const VOICE_MODE_OPTIONS: Array<{
-  mode: VoiceMode;
-  labelEn: string;
-  labelNe: string;
-  sublabelEn: string;
-  sublabelNe: string;
-  activeClass: string;
-}> = [
-  {
-    mode: 'online_only',
-    labelEn: 'Online Voice',
-    labelNe: 'अनलाइन आवाज',
-    sublabelEn: 'Google Gemini Studio',
-    sublabelNe: 'गुगल जेमिनी स्टुडियो',
-    activeClass: 'bg-indigo-700 text-white',
-  },
-];
-
 interface VoiceControlBarProps {
   /** 'compact' = top header button + popover; 'inline' = inline 1-line speed preset strip + settings trigger */
   variant?: 'compact' | 'inline';
@@ -64,14 +44,12 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
   const isNe = preferredLanguage === 'ne';
   const [settings, setSettings] = useState<VoiceSettings>(() => getVoiceSettings());
   const [voiceState, setVoiceState] = useState<VoicePlaybackState>(() => getVoiceState());
-  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [open, setOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const unsub1 = subscribeVoiceSettings(setSettings);
     const unsub2 = subscribeVoiceState(setVoiceState);
-    void listAvailableVoices().then(setVoices);
     return () => {
       unsub1();
       unsub2();
@@ -80,7 +58,6 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
 
   useEffect(() => {
     if (!open) return;
-    void listAvailableVoices().then(setVoices);
     const handleOutside = (e: MouseEvent) => {
       if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -90,46 +67,10 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [open]);
 
-  const supportInfo = useMemo(() => detectVoiceSupport(voices), [voices]);
-
-  const englishVoices = useMemo(
-    () => voices.filter((v) => v.lang.toLowerCase().startsWith('en')),
-    [voices]
-  );
-
-  const nepaliVoices = useMemo(
-    () =>
-      voices.filter(
-        (v) =>
-          v.lang.toLowerCase().startsWith('ne') ||
-          /nepali|hemkala|sagar/i.test(v.name)
-      ),
-    [voices]
-  );
-
   const isPlaybackActive = voiceState.isSpeaking || voiceState.isPaused || voiceState.isLoadingAudio;
   const canPauseResume = (voiceState.isSpeaking || voiceState.isPaused) && !voiceState.isLoadingAudio;
 
-  const handleSelectMode = (mode: VoiceMode) => {
-    stopSpeaking();
-    updateVoiceSettings({
-      voiceMode: mode,
-      preferOnlineHdNepali: mode !== 'offline_only',
-    });
-  };
-
-  const modeBadgeLabel =
-    settings.voiceMode === 'offline_only'
-      ? isNe
-        ? 'अफलाइन'
-        : 'Offline'
-      : settings.voiceMode === 'online_only'
-        ? isNe
-          ? 'स्मार्ट'
-          : 'Smart'
-        : isNe
-          ? 'अटो'
-          : 'Auto';
+  const modeBadgeLabel = isNe ? 'अनलाइन' : 'Online';
 
   const settingsPopover = open && (
     <div className="fixed inset-x-3 top-16 z-50 max-h-[82vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-96 dark:border-slate-700 dark:bg-slate-900">
@@ -137,12 +78,12 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
         <div>
           <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
             <Volume2 className="h-4 w-4 text-blue-700 dark:text-blue-400" />
-            {isNe ? 'आवाज सेटिङ (अनलाइन + अफलाइन)' : 'Voice Controls (Online + Offline)'}
+            {isNe ? 'अनलाइन आवाज सेटिङ (HD)' : 'Online Studio Voice (HD)'}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
             {isNe
-              ? 'लोकल Microsoft / System आवाज र क्लाउड आवाज (EN · नेपाली · اردو)'
-              : 'Local Microsoft / System Voice & Cloud Voice (EN · नेपाली · اردو)'}
+              ? 'केवल अनलाइन स्टुडियो आवाज (नेपाली · English · اردو)'
+              : 'Online Studio Voice Only (Nepali · English · Urdu)'}
           </p>
         </div>
         <button
@@ -168,10 +109,8 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
             <div className="flex items-center gap-1.5 min-w-0">
               {voiceState.isLoadingAudio ? (
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
-              ) : voiceState.engine === 'online_tts' ? (
-                <Wifi className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
               ) : (
-                <WifiOff className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <Wifi className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
               )}
               <span className="font-semibold truncate">
                 {voiceState.statusMessage ||
@@ -179,13 +118,9 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
                     ? isNe
                       ? 'आवाज रोकिएको छ'
                       : 'Voice Paused'
-                    : voiceState.engine === 'online_tts'
-                      ? isNe
-                        ? 'अनलाइन आवाज बज्दैछ'
-                        : 'Playing Online Voice'
-                      : isNe
-                        ? 'अफलाइन लोकल आवाज बज्दैछ'
-                        : 'Playing Offline Local Voice')}
+                    : isNe
+                      ? 'अनलाइन आवाज बज्दैछ'
+                      : 'Playing Online Voice')}
               </span>
             </div>
             {isPlaybackActive && (
@@ -219,35 +154,19 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
         </div>
       )}
 
-      {/* Voice Mode: 3-Way Selector (Auto / Smart HD / Offline Only) */}
-      <div className="mt-3 space-y-1.5">
-        <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-          {isNe ? 'आवाज मोड (अटो / अफलाइन)' : 'Voice Mode (Auto / Offline)'}
-        </span>
-        <div className="grid grid-cols-3 gap-1.5">
-          {VOICE_MODE_OPTIONS.map((opt) => {
-            const active = settings.voiceMode === opt.mode;
-            return (
-              <button
-                key={opt.mode}
-                type="button"
-                onClick={() => handleSelectMode(opt.mode)}
-                className={`rounded-lg py-1.5 px-1.5 text-center transition-colors ${
-                  active
-                    ? opt.activeClass
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
-                }`}
-              >
-                <span className="block text-[11px] font-bold leading-tight">
-                  {isNe ? opt.labelNe : opt.labelEn}
-                </span>
-                <span className={`block text-[9px] leading-tight mt-0.5 ${active ? 'opacity-90' : 'text-slate-500 dark:text-slate-400'}`}>
-                  {isNe ? opt.sublabelNe : opt.sublabelEn}
-                </span>
-              </button>
-            );
-          })}
+      {voiceState.lastError && !isPlaybackActive && (
+        <div className="mt-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+          {voiceState.lastError}
         </div>
+      )}
+
+      <div className="mt-3 flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[11px] font-semibold text-indigo-900 dark:border-indigo-900/60 dark:bg-indigo-950/35 dark:text-indigo-200">
+        <Wifi className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+        <span>
+          {isNe
+            ? 'अनलाइन स्टुडियो आवाज मात्र सक्रिय छ (अफलाइन आवाज बन्द)'
+            : 'Online Studio Voice Only (Offline robot voice disabled)'}
+        </span>
       </div>
 
       {/* Speed Presets + Fine Slider */}
@@ -298,102 +217,56 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
           <span>2.0x Ultra</span>
         </div>
 
-        {/* Pitch & Volume Controls */}
-        <div className="grid grid-cols-2 gap-3 pt-1">
-          <div>
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-semibold text-slate-600 dark:text-slate-300">Pitch</span>
-              <span className="font-mono-num font-bold text-slate-700 dark:text-slate-200">
-                {settings.pitch.toFixed(2)}
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0.6}
-              max={1.4}
-              step={0.05}
-              value={settings.pitch}
-              onChange={(e) => updateVoiceSettings({ pitch: Number(e.target.value) })}
-              className="mt-1 w-full accent-blue-700"
-              aria-label="Voice pitch slider"
-            />
+        {/* Volume Control */}
+        <div className="pt-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
+              <Volume1 className="h-3 w-3" /> {isNe ? 'भोल्युम (Volume)' : 'Volume'}
+            </span>
+            <span className="font-mono-num font-bold text-slate-700 dark:text-slate-200">
+              {Math.round(settings.volume * 100)}%
+            </span>
           </div>
-          <div>
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
-                <Volume1 className="h-3 w-3" /> Volume
-              </span>
-              <span className="font-mono-num font-bold text-slate-700 dark:text-slate-200">
-                {Math.round(settings.volume * 100)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0.2}
-              max={1.0}
-              step={0.05}
-              value={settings.volume}
-              onChange={(e) => updateVoiceSettings({ volume: Number(e.target.value) })}
-              className="mt-1 w-full accent-blue-700"
-              aria-label="Voice volume slider"
-            />
-          </div>
+          <input
+            type="range"
+            min={0.2}
+            max={1.0}
+            step={0.05}
+            value={settings.volume}
+            onChange={(e) => updateVoiceSettings({ volume: Number(e.target.value) })}
+            className="mt-1 w-full accent-blue-700"
+            aria-label="Voice volume slider"
+          />
         </div>
       </div>
 
-      {/* English & Nepali Voice Selectors */}
+      {/* Online Studio Voice Selector */}
       <div className="mt-3.5 space-y-2.5 border-t border-slate-100 pt-3 dark:border-slate-800">
         <div>
-          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-            English Offline Voice (Microsoft / OS)
+          <label className="block text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+            {isNe ? 'अनलाइन स्टुडियो आवाज (नेपाली · English · اردو)' : 'Online Studio Voice (Nepali · English · Urdu)'}
           </label>
           <select
-            value={settings.enVoiceName}
-            onChange={(e) => updateVoiceSettings({ enVoiceName: e.target.value })}
-            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            value={settings.onlineVoiceName}
+            onChange={(e) => updateVoiceSettings({ onlineVoiceName: e.target.value as OnlineVoiceName })}
+            className="mt-1 w-full rounded-lg border border-indigo-200 bg-indigo-50/40 px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:border-indigo-800/70 dark:bg-indigo-950/30 dark:text-white"
           >
-            <option value="">Auto Best ({supportInfo.bestEnName})</option>
-            {englishVoices.map((v) => (
-              <option key={`${v.name}_${v.lang}`} value={v.name}>
-                {v.name} ({v.lang}) — {v.localService ? 'Offline Local' : 'Online'}
+            {ONLINE_VOICE_OPTIONS.map((v) => (
+              <option key={v.name} value={v.name}>
+                {isNe ? v.labelNe : v.labelEn}
               </option>
             ))}
           </select>
-        </div>
-
-        <div>
-          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-            नेपाली (Nepali) Offline Voice
-          </label>
-          <select
-            value={settings.neVoiceName}
-            onChange={(e) => updateVoiceSettings({ neVoiceName: e.target.value })}
-            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-          >
-            <option value="">Auto Best ({supportInfo.nepaliModeLabel})</option>
-            {nepaliVoices.map((v) => (
-              <option key={`${v.name}_${v.lang}`} value={v.name}>
-                {v.name} ({v.lang}) — {v.localService ? 'Offline Local' : 'Online'}
-              </option>
-            ))}
-          </select>
-          <div className="mt-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[10px] leading-relaxed text-slate-600 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300">
-            <p className="font-semibold text-slate-700 dark:text-slate-200">
-              {supportInfo.microsoftVoicesCount} Microsoft · {supportInfo.localVoiceCount} Offline Local · {supportInfo.totalVoiceCount} Total Voices
-            </p>
-            <p className="mt-0.5">{supportInfo.honestNoticeNe}</p>
-            <p className="mt-0.5 text-slate-500 dark:text-slate-400">{supportInfo.honestNoticeEn}</p>
-          </div>
         </div>
       </div>
 
-      {/* Instant Voice Test Buttons */}
+      {/* Instant Online Voice Test Buttons */}
       <div className="mt-3.5 grid grid-cols-3 gap-1.5 border-t border-slate-100 pt-3 dark:border-slate-800">
         <button
           type="button"
           onClick={() =>
             void speakTextHybrid({
-              text: 'Hello! Voice is working clearly both online and offline.',
+              text: 'Hello! Online English voice is crystal clear.',
               language: 'en',
               activeId: 'test_en',
             })
@@ -415,7 +288,7 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
           type="button"
           onClick={() =>
             void speakTextHybrid({
-              text: 'नमस्ते! नेपाली आवाज अनलाइन र अफलाइन दुवैमा स्पष्ट बोल्छ।',
+              text: 'नमस्ते! अनलाइन नेपाली आवाज अब स्पष्ट बोल्छ।',
               language: 'ne',
               activeId: 'test_ne',
             })
@@ -437,9 +310,8 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
           type="button"
           onClick={() =>
             void speakTextHybrid({
-              text: 'السلام علیکم! اردو آواز آن لائن اور آف لائن دونوں میں کام کر رہی ہے۔',
+              text: 'السلام علیکم! آن لائن اردو آواز اب بالکل واضح ہے۔',
               language: 'ur',
-              romanFallback: 'Assalam-o-Alaikum! Urdu aawaaz online aur offline dono mein kaam kar rahi hai.',
               activeId: 'test_ur',
             })
           }

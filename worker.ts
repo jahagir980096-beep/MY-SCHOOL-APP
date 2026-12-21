@@ -919,6 +919,21 @@ export default {
         );
       }
 
+      if (url.pathname === '/api/release/files' && request.method === 'GET') {
+        return jsonResponse({
+          files: [],
+          building: false,
+          error: null,
+          capabilities: {
+            apk: false,
+            exe: false,
+            zip: false,
+            apkReason: 'Static hosting does not compile or store Android APK binaries.',
+            exeReason: 'Static hosting does not compile or store Windows EXE installers.',
+          },
+        });
+      }
+
       return jsonResponse(
         { ok: false, error: `API route ${url.pathname} is not hosted on static edge worker.` },
         404

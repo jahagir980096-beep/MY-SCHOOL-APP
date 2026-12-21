@@ -79,10 +79,14 @@ const ALLOWED_AUDIO_MIMES = new Set([
   'audio/ogg',
   'audio/ogg;codecs=opus',
   'audio/mp4',
+  'audio/aac',
+  'audio/m4a',
+  'audio/x-m4a',
   'audio/mpeg',
   'audio/mp3',
   'audio/wav',
   'audio/x-wav',
+  'audio/flac',
 ]);
 
 // Lightweight per-IP rate limiting for Gemini text endpoints (36 requests/min)
@@ -141,9 +145,11 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
 
 function normalizeAudioMime(mime: unknown): string {
   if (typeof mime !== 'string') return 'audio/webm';
-  const cleaned = mime.trim().toLowerCase().split(';')[0];
+  const cleaned = mime.trim().toLowerCase().split(';')[0].trim();
+  if (cleaned === 'audio/x-wav') return 'audio/wav';
+  if (cleaned === 'audio/m4a' || cleaned === 'audio/x-m4a') return 'audio/mp4';
   if (ALLOWED_AUDIO_MIMES.has(mime.trim().toLowerCase()) || ALLOWED_AUDIO_MIMES.has(cleaned)) {
-    return cleaned === 'audio/x-wav' ? 'audio/wav' : cleaned;
+    return cleaned;
   }
   return 'audio/webm';
 }
@@ -474,27 +480,44 @@ export async function startServer(options?: { port?: number; host?: string }) {
         return;
       }
 
-      // Keep unary TTS crisp and responsive while supporting long sentences cleanly
-      const cleanText = rawText
-        .replace(/[#*_`~]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 1600);
-
       const language =
         body.language === 'ne' ||
         body.language === 'ur' ||
         body.language === 'ar'
           ? body.language
           : 'en';
+
+      // Clean markdown, stray symbols, emojis & normalize pauses so TTS reads smoothly
+      const cleanText = rawText
+        .replace(/[#*_`~<>|\\]/g, ' ')
+        .replace(/https?:\/\/\S+/g, ' ')
+        .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+        .replace(/।\s*/g, '। ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 1600);
+
+      if (!cleanText) {
+        res.status(400).json({ error: 'Speakable text is required.', code: 'TEXT_REQUIRED' });
+        return;
+      }
+
       const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
-      // 'Kore' provides crisp, warm, professional Google studio voice across Nepali, Urdu, Arabic & English
       const voiceName =
         typeof body.voiceName === 'string' && allowedVoices.has(body.voiceName)
           ? body.voiceName
           : 'Kore';
 
-      const cacheKey = `${language}::${voiceName}::${cleanText}`;
+      const bcp47Language =
+        language === 'ne'
+          ? 'ne-NP'
+          : language === 'ur'
+            ? 'ur-PK'
+            : language === 'ar'
+              ? 'ar-SA'
+              : 'en-US';
+
+      const cacheKey = `${bcp47Language}::${voiceName}::${cleanText}`;
       const cachedAudio = ttsServerCache.get(cacheKey);
       if (cachedAudio) {
         ttsServerCache.delete(cacheKey);
@@ -503,6 +526,7 @@ export async function startServer(options?: { port?: number; host?: string }) {
           audioBase64: cachedAudio,
           mimeType: 'audio/wav',
           language,
+          bcp47Language,
           provider: 'google-gemini',
           model: 'gemini-3.8-flash-lite-tts',
           voiceName,
@@ -521,51 +545,87 @@ export async function startServer(options?: { port?: number; host?: string }) {
 
       const style =
         language === 'ne'
-          ? 'Warm, crystal-clear, professional Google studio Nepali primary school teacher reading clearly with accurate Nepali pronunciation, steady rhythm, and a brief clear pause at each । mark'
+          ? 'Natural, crystal-clear native Nepali speaker (नेपाली भाषा, no Hindi accent) with a warm, calm, friendly teacher tone, crisp Nepali consonant/vowel pronunciation, steady natural pacing, and a brief clear pause at each । mark.'
           : language === 'ur'
-            ? 'Warm, crystal-clear, professional Google studio Urdu teacher pronouncing Urdu letters and words distinctly with accurate Urdu articulation and a brief clear pause at each ۔ mark'
+            ? 'Natural, crystal-clear native Urdu speaker with a warm, respectful teacher tone, accurate Urdu articulation, steady pacing, and a brief clear pause at each ۔ mark.'
             : language === 'ar'
-              ? 'Clear, respectful, professional Google studio Arabic Qaida and Quran teacher reciting Arabic letters and ayat distinctly with accurate Makhraj and a brief clear pause at each ۔ mark'
-              : 'Warm, crystal-clear, professional Google studio primary school teacher speaking articulate, natural English with a brief clear pause at each period';
+              ? 'Clear, respectful Arabic teacher reciting Arabic letters, words and ayat distinctly with accurate Makhraj, steady pacing, and a brief clear pause at each ۔ mark.'
+              : 'Natural, crystal-clear, warm English teacher with articulate pronunciation, steady conversational pacing, and natural pauses at punctuation.';
 
-      const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
+      const wrapPcmAsWavIfNeeded = (b64: string, mime?: string): string => {
+        const buf = Buffer.from(b64, 'base64');
+        const hasRiff =
+          buf.length >= 12 &&
+          buf[0] === 0x52 &&
+          buf[1] === 0x49 &&
+          buf[2] === 0x46 &&
+          buf[3] === 0x46;
+        if (hasRiff || (mime && mime.includes('wav') && buf.length >= 44)) {
+          return b64;
+        }
+        // Fallback: wrap headerless 24kHz mono 16-bit LE PCM in a valid 44-byte RIFF/WAVE header
+        const sampleRate = 24000;
+        const numChannels = 1;
+        const bitsPerSample = 16;
+        const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+        const blockAlign = (numChannels * bitsPerSample) / 8;
+        const wavHeader = Buffer.alloc(44);
+        wavHeader.write('RIFF', 0);
+        wavHeader.writeUInt32LE(36 + buf.length, 4);
+        wavHeader.write('WAVE', 8);
+        wavHeader.write('fmt ', 12);
+        wavHeader.writeUInt32LE(16, 16);
+        wavHeader.writeUInt16LE(1, 20);
+        wavHeader.writeUInt16LE(numChannels, 22);
+        wavHeader.writeUInt32LE(sampleRate, 24);
+        wavHeader.writeUInt32LE(byteRate, 28);
+        wavHeader.writeUInt16LE(blockAlign, 32);
+        wavHeader.writeUInt16LE(bitsPerSample, 34);
+        wavHeader.write('data', 36);
+        wavHeader.writeUInt32LE(buf.length, 40);
+        return Buffer.concat([wavHeader, buf]).toString('base64');
+      };
+
+      const ttsModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
       let base64Audio: string | undefined;
       let usedModel: string = ttsModels[0];
       let lastTtsErr: unknown;
 
       for (const ttsModel of ttsModels) {
         try {
-          const response = await withTimeout(
-            ttsAi.models.generateContent({
+          const interaction = await withTimeout(
+            ttsAi.interactions.create({
               model: ttsModel,
-              contents: [
+              input: [
                 {
-                  role: 'user',
-                  parts: [
+                  type: 'text',
+                  text: cleanText,
+                  annotations: [
                     {
-                      text: cleanText,
-                      speechMetadata: { style },
+                      type: 'speech_metadata',
+                      style,
                     },
                   ],
                 },
               ],
-              config: {
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: { voiceName },
+              response_format: { type: 'audio' },
+              generation_config: {
+                speech_config: [
+                  {
+                    language: bcp47Language,
+                    voice: voiceName,
                   },
-                },
+                ],
               },
+              store: false,
             }),
-            22_000,
+            10_000,
             'Gemini Voice TTS'
           );
 
-          const audioData =
-            response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-          if (audioData) {
-            base64Audio = audioData;
+          const outputAudio = interaction.output_audio;
+          if (outputAudio?.data) {
+            base64Audio = wrapPcmAsWavIfNeeded(outputAudio.data, outputAudio.mime_type);
             usedModel = ttsModel;
             break;
           }
@@ -576,7 +636,7 @@ export async function startServer(options?: { port?: number; host?: string }) {
 
       if (!base64Audio) {
         if (lastTtsErr) throw lastTtsErr;
-        res.status(502).json({ error: 'No audio returned by Google Gemini speech model.' });
+        res.status(502).json({ error: 'No audio returned by online speech model.' });
         return;
       }
 
@@ -586,11 +646,11 @@ export async function startServer(options?: { port?: number; host?: string }) {
       }
       ttsServerCache.set(cacheKey, base64Audio);
 
-      // Unary default for gemini-3.8 TTS models is complete audio/wav (24kHz mono 16-bit)
       res.json({
         audioBase64: base64Audio,
         mimeType: 'audio/wav',
         language,
+        bcp47Language,
         provider: 'google-gemini',
         model: usedModel,
         voiceName,
@@ -602,7 +662,7 @@ export async function startServer(options?: { port?: number; host?: string }) {
     }
   });
 
-  // 5. Speech-to-Text Voice Listening (Nepali and English) using gemini-3.5-transcribe
+  // 5. Online Voice Typing / Speech-to-Text (Nepali, English, Urdu, Arabic) via Interactions API
   app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
     try {
       const limit = checkAiRateLimit(req);
@@ -624,52 +684,79 @@ export async function startServer(options?: { port?: number; host?: string }) {
       };
 
       const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
-      if (!audioBase64 || audioBase64.length > 10_000_000) {
+      if (!audioBase64 || audioBase64.length < 32 || audioBase64.length > 12_000_000) {
         res.status(400).json({ error: 'Valid recorded audio is required.' });
         return;
       }
 
       const mimeType = normalizeAudioMime(body.mimeType);
-      const language = body.language === 'ne' ? 'ne' : 'en';
+      const rawLang = typeof body.language === 'string' ? body.language.trim().toLowerCase() : 'ne';
+      const language = rawLang === 'en' || rawLang === 'ur' || rawLang === 'ar' || rawLang === 'ne' ? rawLang : 'ne';
 
       const instruction =
         language === 'ne'
-          ? 'Transcribe this spoken audio accurately into Nepali (नेपाली देवनागरी) or English if the speaker spoke English. Return ONLY the clean spoken text with punctuation, no extra commentary.'
-          : 'Transcribe this spoken audio accurately into English (or Nepali Devanagari if spoken in Nepali). Return ONLY the clean spoken text with punctuation, no extra commentary.';
+          ? 'Transcribe the exact spoken words accurately into Nepali Devanagari script (नेपाली देवनागरी). If the speaker clearly speaks English words or sentences, write them accurately in English. Return ONLY the clean spoken text with proper punctuation, nothing else. If there is only silence or background noise with no speech, return an empty response.'
+          : language === 'ur'
+            ? 'Transcribe the exact spoken words accurately into Urdu script (اردو) or English if spoken in English. Return ONLY the clean spoken text, nothing else. If there is only silence or background noise, return an empty response.'
+            : language === 'ar'
+              ? 'Transcribe the exact spoken words accurately into Arabic script (العربية). Return ONLY the clean spoken text, nothing else. If there is only silence or background noise, return an empty response.'
+              : 'Transcribe the exact spoken words accurately into clean English (or Nepali Devanagari if the speaker clearly speaks Nepali). Return ONLY the clean spoken text with proper punctuation, nothing else. If there is only silence or background noise with no speech, return an empty response.';
 
-      const audioParts = {
-        parts: [
-          {
-            inlineData: {
-              mimeType,
-              data: audioBase64,
-            },
-          },
-          { text: instruction },
-        ],
-      };
-
-      const transcribeAttempts: Array<{ client: GoogleGenAI; model: string }> = [
-        { client: ttsAi, model: 'gemini-3.5-transcribe' },
-        { client: ai, model: 'gemini-4-hydrogen' },
-        { client: ai, model: 'gemini-3.5-flash-lite' },
+      const transcribeAttempts: Array<{
+        client: GoogleGenAI;
+        model: string;
+        timeoutMs: number;
+        thinkingLevel?: 'minimal' | 'low';
+      }> = [
+        { client: ttsAi, model: 'gemini-3.5-transcribe', timeoutMs: 12_000 },
+        { client: ai, model: 'gemini-4-hydrogen', timeoutMs: 14_000, thinkingLevel: 'low' },
+        { client: ai, model: 'gemini-helium', timeoutMs: 12_000, thinkingLevel: 'minimal' },
       ];
 
       let transcript = '';
+      let usedModel = '';
       let lastErr: unknown;
+
       for (const attempt of transcribeAttempts) {
         try {
-          const response = await withTimeout(
-            attempt.client.models.generateContent({
+          const interaction = await withTimeout(
+            attempt.client.interactions.create({
               model: attempt.model,
-              contents: audioParts,
+              input: [
+                {
+                  type: 'audio',
+                  data: audioBase64,
+                  mime_type: mimeType,
+                },
+                {
+                  type: 'text',
+                  text: instruction,
+                },
+              ],
+              ...(attempt.thinkingLevel
+                ? { generation_config: { thinking_level: attempt.thinkingLevel } }
+                : {}),
+              store: false,
             }),
-            20_000,
+            attempt.timeoutMs,
             'Gemini Transcription'
           );
-          const textOut = (response.text ?? '').trim();
-          if (textOut) {
-            transcript = textOut;
+
+          const rawOut = (interaction.output_text ?? '')
+            .replace(/^\s*["'“”]+|["'“”]+\s*$/g, '')
+            .replace(/^\[?(?:silence|no speech|inaudible|background noise|music|applause)\]?\.?$/gi, '')
+            .trim();
+
+          // Ignore non-speech bracket-only outputs
+          if (/^\[[^\]]{1,40}\]$/.test(rawOut) || /^\([^)]{1,40}\)$/.test(rawOut)) {
+            transcript = '';
+            usedModel = attempt.model;
+            break;
+          }
+
+          if (rawOut) {
+            transcript = rawOut;
+            usedModel = attempt.model;
             break;
           }
         } catch (err) {
@@ -677,11 +764,16 @@ export async function startServer(options?: { port?: number; host?: string }) {
         }
       }
 
-      if (!transcript && lastErr) {
+      if (!usedModel && lastErr) {
         throw lastErr;
       }
 
-      res.json({ transcript, language, provider: 'google-gemini' });
+      res.json({
+        transcript,
+        language,
+        provider: 'google-gemini',
+        model: usedModel || 'gemini-3.5-transcribe',
+      });
     } catch (err) {
       res.status(500).json({ error: safeErrorMessage(err) });
     }
@@ -853,12 +945,33 @@ export async function startServer(options?: { port?: number; host?: string }) {
     return null;
   };
 
+  const detectBuildCapabilities = () => {
+    const hasJava = fs.existsSync('/opt/jdk-21/bin/javac');
+    const hasAndroidSdk = fs.existsSync('/opt/android-sdk/platforms/android-35/android.jar');
+    const hasWine = process.platform === 'win32';
+    const hasNsis = hasWine;
+    return {
+      apk: hasJava && hasAndroidSdk,
+      exe: hasWine || hasNsis,
+      zip: true,
+      apkReason:
+        hasJava && hasAndroidSdk
+          ? null
+          : 'Java JDK 21 & Android SDK 35 are not installed on this server.',
+      exeReason:
+        hasWine || hasNsis
+          ? null
+          : 'Windows NSIS / Wine toolchain is not installed on this Linux server.',
+    };
+  };
+
   app.get('/api/release/files', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       files: listAvailableReleaseFiles(),
       building: releaseBuildInProgress,
       error: releaseBuildError || null,
+      capabilities: detectBuildCapabilities(),
     });
   });
 
@@ -866,6 +979,25 @@ export async function startServer(options?: { port?: number; host?: string }) {
     if (!requireParentAuth(req, res)) return;
     if (releaseBuildInProgress) {
       res.json({ started: false, building: true, message: 'Build already in progress.' });
+      return;
+    }
+
+    const target = String(req.query.target || 'zip').toLowerCase();
+    const caps = detectBuildCapabilities();
+    if (target === 'exe' && !caps.exe) {
+      res.status(501).json({
+        started: false,
+        building: false,
+        error: caps.exeReason || 'Windows .EXE builder is unavailable on this server.',
+      });
+      return;
+    }
+    if (target === 'apk' && !caps.apk) {
+      res.status(501).json({
+        started: false,
+        building: false,
+        error: caps.apkReason || 'Android .APK builder is unavailable on this server.',
+      });
       return;
     }
 
@@ -878,14 +1010,17 @@ export async function startServer(options?: { port?: number; host?: string }) {
       // ignore
     }
 
-    const child = spawn(
-      'sh',
-      [
-        '-c',
-        `node scripts/build-windows-installer.mjs --output-dir release && rm -rf release/win-unpacked electron/embeddedServer.cjs && node scripts/build-source-zip.mjs --output-dir release`,
-      ],
-      { cwd: SERVER_DIRNAME, stdio: ['ignore', 'pipe', 'pipe'] }
-    );
+    const buildCmd =
+      target === 'exe'
+        ? `node scripts/build-windows-installer.mjs --output-dir release && rm -rf release/win-unpacked electron/embeddedServer.cjs && npx tsx scripts/build-offline-update-zip.ts`
+        : target === 'apk'
+          ? `node scripts/build-android-apk.mjs`
+          : `npx tsx scripts/build-offline-update-zip.ts`;
+
+    const child = spawn('sh', ['-c', buildCmd], {
+      cwd: SERVER_DIRNAME,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
 
     let errTail = '';
     child.stderr.on('data', (chunk: Buffer) => {
@@ -902,7 +1037,7 @@ export async function startServer(options?: { port?: number; host?: string }) {
       }
     });
 
-    res.json({ started: true, building: true });
+    res.json({ started: true, building: true, target });
   });
 
   // Chunked byte-slice endpoint (<= 16 MB per request) so large 117+ MB files download reliably through Cloud Run
@@ -987,7 +1122,7 @@ export async function startServer(options?: { port?: number; host?: string }) {
     </div>
     <div id="list">Loading verified files...</div>
     <div class="note">
-      <strong>Windows SmartScreen Note:</strong> Installer download होने के बाद यदि Windows Defender "More info" दिखाए, तो <strong>More info → Run anyway</strong> पर क्लिक करें। डाउनलोड के समय यह टैब खुला रखें जब तक 100% पूरा न हो जाए।
+      <strong>Note:</strong> Download buttons appear only for verified real files hosted on this server. Keep this tab open until 100% completes. If Windows SmartScreen asks for confirmation on a locally built installer, choose <strong>More info → Run anyway</strong>.
     </div>
   </div>
   <script>

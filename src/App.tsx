@@ -31,6 +31,7 @@ import {
   Minimize2,
   Monitor,
   Moon,
+  Scale,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -79,6 +80,7 @@ import { EducationDownloadCenterView } from './components/EducationDownloadCente
 import { GrammarStudioView } from './components/GrammarStudioView';
 import { NepaliSignLanguageView } from './components/NepaliSignLanguageView';
 import { NepaliCalendarView } from './components/NepaliCalendarView';
+import { NepalSambidhanView } from './components/NepalSambidhanView';
 import { ParentDashboard } from './components/ParentDashboard';
 import { BookLibrary } from './components/BookLibrary';
 import { PdfLoaderView } from './components/PdfLoaderView';
@@ -357,6 +359,11 @@ function WorkspaceShell() {
       icon: Mic,
     },
     {
+      id: 'nepal-sambidhan',
+      label: tr('नेपालको संविधान २०७२ (३०८ धारा)', 'Nepal Constitution 2072 (308 Art.)', 'نیپال کا آئین २०७२ (۳۰۸ دفعات)'),
+      icon: Scale,
+    },
+    {
       id: 'all-in-one-book',
       label: tr('१. अल इन वन बुक (अफलाइन)', '1. All in One Book (Offline)', '1. آل ان ون بک (آف لائن)'),
       icon: BookOpen,
@@ -581,6 +588,11 @@ function WorkspaceShell() {
       'Nepali Calendar & Holidays (Hamro Patro)',
       'نیپالی کیلنڈر اور تعطیلات'
     ),
+    'nepal-sambidhan': tr(
+      'नेपालको संविधान २०७२ — ३५ भाग · ३०८ धारा · ९ अनुसूची (वकिल खोज)',
+      'Constitution of Nepal 2072 — 35 Parts · 308 Articles · 9 Schedules',
+      'نیپال کا آئین २०७२ — ۳۵ حصے · ۳۰۸ دفعات · ۹ شیڈول'
+    ),
     'download-center': tr(
       'डाउनलोड र अफलाइन किताब केन्द्र (School + Islamic)',
       'Download Everything · Offline Library · Storage & Updates',
@@ -606,7 +618,7 @@ function WorkspaceShell() {
     homework: tr('गृहकार्य (Homework)', 'Homework', 'ہوم ورک'),
     parent: tr('अभिभावक ड्यासबोर्ड', 'Parent Dashboard', 'والدین ڈیش بورڈ'),
     'update-center': tr('अफलाइन अपडेट केन्द्र', 'Offline Update Center', 'آف لائن اپ ڈیٹ مرکز'),
-    'setup-guide': tr('Windows .EXE / .ZIP डाउनलोड', 'Windows .EXE / .ZIP Download', 'ایپ اور فائل ڈاؤن لوڈ'),
+    'setup-guide': tr('एप र अफलाइन डाउनलोड (.APK / .EXE / .ZIP)', 'App Downloads (.APK / .EXE / .ZIP)', 'ایپ ڈاؤن لوڈ (.APK / .EXE / .ZIP)'),
     about: tr('MY SMART SCHOOL बारे जानकारी', 'About MY SMART SCHOOL', 'MY SMART SCHOOL کے بارے میں'),
     'super-admin': tr('Super Admin Master Dashboard', 'Super Admin Master Dashboard', 'سپر ایڈمن ڈیش بورڈ'),
     'admin-portal': tr('Admin Portal', 'Authorized Admin Portal', 'ایڈمن پورٹل'),
@@ -1028,7 +1040,7 @@ function WorkspaceShell() {
         {/* Main Content Area (Desktop Full-Screen Shell: Pinned Header + Single Scrollable Workspace) */}
         <div className="flex min-w-0 w-full max-w-full flex-1 flex-col lg:h-full lg:overflow-hidden">
           {/* Top Header Bar (Stitch Liquid Glass Bar) */}
-          <header className="mss-glass-bar sticky top-0 lg:static z-30 shrink-0 w-full border-b border-[#BDC9C6]/65 dark:border-[#3E4947]/70">
+          <header className="safe-top-bar mss-glass-bar sticky top-0 lg:static z-30 shrink-0 w-full border-b border-[#BDC9C6]/65 dark:border-[#3E4947]/70">
             <div className="flex h-13 sm:h-14 items-center justify-between gap-2 px-2.5 sm:px-4 xl:px-6 min-w-0">
               <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
                 <button
@@ -1386,7 +1398,7 @@ function WorkspaceShell() {
           {/* Responsive Auto-Adjusting Split Workspace: Dashboard shrinks smoothly when Calculator is ON and restores 100% Full Screen when OFF */}
           <div className="flex flex-1 min-h-0 min-w-0 flex-col lg:flex-row lg:overflow-hidden">
           <div className="flex flex-1 min-h-0 min-w-0 flex-col lg:overflow-y-auto lg:overscroll-contain">
-          <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-3 py-4 pb-24 sm:px-6 sm:py-5 lg:pb-6">
+          <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-3 py-3.5 pb-6 sm:px-6 sm:py-5 lg:pb-6">
             <Suspense
               fallback={
                 <div className="mss-glass-card flex min-h-[260px] flex-col items-center justify-center rounded-2xl p-8 text-center">
@@ -1452,6 +1464,7 @@ function WorkspaceShell() {
                   onCalendarUpdated={setHamroCalendar}
                 />
               )}
+              {activeView === 'nepal-sambidhan' && <NepalSambidhanView />}
               {activeView === 'download-center' && <EducationDownloadCenterView />}
               {activeView === 'dictionary' && <DictionaryView />}
               {activeView === 'pdf-loader' && effectiveRole === 'parent' && <PdfLoaderView />}
@@ -1490,7 +1503,7 @@ function WorkspaceShell() {
           </main>
 
           {/* Permanent App Footer with Developer Credit */}
-          <footer className="mt-auto border-t border-sky-200/70 bg-white/85 px-4 py-2.5 pb-18 sm:px-6 lg:pb-2.5 dark:border-slate-800 dark:bg-slate-900/85">
+          <footer className="safe-mobile-footer-pb mt-auto border-t border-sky-200/70 bg-white/85 px-3 py-2.5 sm:px-6 dark:border-slate-800 dark:bg-slate-900/85">
             <div className="mx-auto flex max-w-[1440px] flex-col gap-1.5 text-center sm:flex-row sm:items-center sm:justify-between sm:text-left">
               <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs text-slate-600 sm:justify-start dark:text-slate-400">
                 <span className="font-display font-bold text-slate-800 dark:text-slate-200">
@@ -1634,7 +1647,7 @@ function WorkspaceShell() {
       <ParentAuthLockModal />
 
       {toastMessage && (
-        <div className="fixed bottom-16 inset-x-3 sm:inset-x-auto sm:right-4 z-50 rounded-xl border border-slate-200 bg-slate-900 px-4 py-2.5 text-center sm:text-left text-xs font-medium text-white shadow-lg lg:bottom-5 dark:border-slate-700 dark:bg-white dark:text-slate-900">
+        <div className="safe-toast-bottom fixed inset-x-3 sm:inset-x-auto sm:right-4 z-50 rounded-xl border border-slate-200 bg-slate-900 px-4 py-2.5 text-center sm:text-left text-xs font-medium text-white shadow-lg dark:border-slate-700 dark:bg-white dark:text-slate-900">
           {toastMessage}
         </div>
       )}

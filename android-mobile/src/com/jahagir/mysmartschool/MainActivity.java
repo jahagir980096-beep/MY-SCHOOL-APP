@@ -1,7 +1,9 @@
 package com.jahagir.mysmartschool;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -16,6 +18,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -35,12 +38,14 @@ import java.util.Locale;
  */
 public class MainActivity extends Activity implements TextToSpeech.OnInitListener {
     private static final int FILE_CHOOSER_REQUEST_CODE = 4201;
+    private static final int AUDIO_PERMISSION_REQUEST_CODE = 4202;
 
     private WebView webView;
     private LocalAssetServer assetServer;
     private TextToSpeech textToSpeech;
     private volatile boolean ttsReady = false;
     private ValueCallback<Uri[]> filePathCallback;
+    private PermissionRequest pendingWebPermissionRequest;
     private long lastBackPressMs = 0L;
 
     @Override
@@ -63,7 +68,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         final String appOrigin = "http://localhost:" + port;
 
         final FrameLayout rootContainer = new FrameLayout(this);
-        rootContainer.setBackgroundColor(Color.parseColor("#0f172a"));
+        rootContainer.setBackgroundColor(Color.parseColor("#005F56"));
         rootContainer.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -97,7 +102,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         });
 
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#f8fafc"));
+        webView.setBackgroundColor(Color.parseColor("#F6FAF8"));
         webView.setLayoutParams(new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
@@ -142,6 +147,38 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        boolean wantsAudio = false;
+                        if (request.getResources() != null) {
+                            for (String res : request.getResources()) {
+                                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                                    wantsAudio = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!wantsAudio) {
+                            request.deny();
+                            return;
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                            if (pendingWebPermissionRequest != null) {
+                                pendingWebPermissionRequest.deny();
+                            }
+                            pendingWebPermissionRequest = request;
+                            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, AUDIO_PERMISSION_REQUEST_CODE);
+                        } else {
+                            request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                        }
+                    }
+                });
+            }
+
+            @Override
             public boolean onShowFileChooser(
                     WebView view,
                     ValueCallback<Uri[]> callback,
@@ -172,8 +209,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         if (window == null) return;
         window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setStatusBarColor(Color.parseColor("#0f172a"));
-        window.setNavigationBarColor(Color.parseColor("#0f172a"));
+        window.setStatusBarColor(Color.parseColor("#005F56"));
+        window.setNavigationBarColor(Color.parseColor("#005F56"));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(true);
             WindowInsetsController ctrl = window.getInsetsController();
@@ -184,6 +221,20 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                         WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                                 | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
             }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == AUDIO_PERMISSION_REQUEST_CODE && pendingWebPermissionRequest != null) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                pendingWebPermissionRequest.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+            } else {
+                pendingWebPermissionRequest.deny();
+            }
+            pendingWebPermissionRequest = null;
         }
     }
 

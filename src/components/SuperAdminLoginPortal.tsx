@@ -106,7 +106,7 @@ export const SuperAdminLoginPortal: React.FC<SuperAdminLoginPortalProps> = ({
                 {isSuperAdminTab
                   ? isNe
                     ? 'केवल Verified App Owner Gmail र Server-Side Cryptographic Token प्रमाणित भएपछि मात्र Master Control खुल्छ। सामान्य Gmail हालेर पहुँच मिल्दैन।'
-                    : 'Master control is restricted strictly to the single verified App Owner. Every login is cryptographically verified on the server via Google RS256 ID Tokens.'
+                    : 'Master control is restricted strictly to the single verified App Owner. Every login is securely verified on the server.'
                   : isNe
                     ? 'Super Admin द्वारा स्वीकृत (Approved) Active Admin ले मात्र तोकिएको अनुमति (Permissions) अनुसार Admin Portal प्रयोग गर्न सक्छन्।'
                     : 'Only active Admins explicitly approved by the App Owner can access this portal, strictly scoped to their assigned permissions.'}
@@ -115,7 +115,7 @@ export const SuperAdminLoginPortal: React.FC<SuperAdminLoginPortalProps> = ({
               <div className="mt-6 space-y-3 border-t border-[#BDC9C6]/60 pt-5 text-xs text-[#3E4947] dark:border-[#3E4947] dark:text-[#BDC9C6]">
                 <div className="flex items-start gap-2.5">
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#005F56] dark:text-[#7DD6C9]" />
-                  <span>Firebase Google Auth (`email_verified = true`) + Server RS256 Token Verification</span>
+                  <span>Verified Account Authentication + Secure Server Session Check</span>
                 </div>
                 <div className="flex items-start gap-2.5">
                   <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#005F56] dark:text-[#7DD6C9]" />
@@ -229,7 +229,7 @@ export const SuperAdminLoginPortal: React.FC<SuperAdminLoginPortalProps> = ({
               <div>
                 <p className="font-bold text-[#171D1C] dark:text-[#DFE3E1]">Server-Side Guard</p>
                 <p className="mt-0.5">
-                  No frontend-only email check. Every privileged request validates a live Google RS256 ID token.
+                  No frontend-only email check. Every privileged request validates a live encrypted session token.
                 </p>
               </div>
               <div>

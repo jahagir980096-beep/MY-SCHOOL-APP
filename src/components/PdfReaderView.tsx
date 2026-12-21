@@ -2210,8 +2210,8 @@ export const PdfReaderView: React.FC = () => {
                   </div>
                   <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                     {matchingVoice
-                      ? `Instant Offline Voice: ${matchingVoice.name}`
-                      : `Instant Offline Voice active for ${ttsLang === 'ne' ? 'नेपाली (Clear Engine)' : 'English'}.`}
+                      ? `Online Studio Voice (HD): ${ttsLang === 'ne' ? 'नेपाली (ne-NP)' : 'English (en-US)'}`
+                      : `Online Studio Voice active for ${ttsLang === 'ne' ? 'नेपाली (Clear Engine)' : 'English'}.`}
                   </p>
 
                   <div className="mt-3 space-y-2">

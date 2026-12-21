@@ -160,7 +160,7 @@ execSync(`npx tsx scripts/export-apk-book-assets.ts "${ASSETS_DIR}"`, {
   stdio: 'inherit',
 });
 
-// Verify critical web assets & bundled books exist inside assets/
+// Verify critical web assets & offline manifests exist inside assets/
 for (const mustHave of [
   'public/index.html',
   'public/cdc-cached-manifest.json',
@@ -169,7 +169,6 @@ for (const mustHave of [
   'public/fonts/NotoNaskhArabic-Regular.ttf',
   'public/fonts/NotoNastaliqUrdu-Regular.ttf',
   'public/assets/aistudio/IMG_1898_1847039a.jpeg',
-  'cdc-pdfs/cdc_g1_nepali.pdf',
 ]) {
   if (!fs.existsSync(path.join(ASSETS_DIR, mustHave))) {
     throw new Error(`Missing required asset in APK bundle: ${mustHave}`);

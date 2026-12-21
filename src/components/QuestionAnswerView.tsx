@@ -38,6 +38,7 @@ import {
   getVoiceState,
   speakTextHybrid,
   startHybridVoiceListening,
+  stopHybridVoiceListening,
   subscribeVoiceState,
   type VoiceMicSession,
   type VoicePlaybackState,
@@ -293,7 +294,13 @@ export const QuestionAnswerView: React.FC = () => {
 
   const handleToggleAskMic = async () => {
     if (listening) {
-      micRef.current?.stop();
+      if (micRef.current) {
+        micRef.current.stop();
+      } else {
+        stopHybridVoiceListening();
+        setListening(false);
+        setMicStatus(null);
+      }
       return;
     }
     setMicError(null);

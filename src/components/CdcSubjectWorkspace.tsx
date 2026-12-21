@@ -36,6 +36,7 @@ import {
   speakSequenceHybrid,
   speakTextHybrid,
   startHybridVoiceListening,
+  stopHybridVoiceListening,
   stopSpeaking,
   subscribeVoiceState,
   type VoiceMicSession,
@@ -229,7 +230,11 @@ export const CdcSubjectWorkspace: React.FC = () => {
   const handleToggleOralMic = async () => {
     if (!chapter) return;
     if (listeningOral) {
-      oralMicRef.current?.stop();
+      if (oralMicRef.current) {
+        oralMicRef.current.stop();
+      } else {
+        stopHybridVoiceListening();
+      }
       setListeningOral(false);
       return;
     }

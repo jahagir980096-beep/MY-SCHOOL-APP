@@ -18,6 +18,7 @@ import {
   Mic,
   Monitor,
   Play,
+  Scale,
   Sparkles,
   Square,
   Trophy,
@@ -580,6 +581,39 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </div>
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#005F56] dark:text-[#7DD6C9] shrink-0">
               <span>{tr('सुरु गर्नुहोस्', 'Start Speaking', 'شروع کریں')}</span>
+              <ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
+            </span>
+          </button>
+          {/* Pillar 8: Nepal Constitution 2072 (Standalone Top-Level Module) */}
+          <button
+            type="button"
+            onClick={() => setActiveView('nepal-sambidhan')}
+            className="sm:col-span-2 lg:col-span-3 mss-glass-card group flex flex-wrap items-center justify-between gap-4 rounded-2xl border-teal-700/35 p-5 text-left transition hover:-translate-y-0.5 hover:border-[#005F56] dark:border-[#7DD6C9]/35 dark:hover:border-[#7DD6C9]"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#005F56] text-[#ACFFF2]">
+                <Scale className="h-6 w-6" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+                    {tr('नेपालको संविधान २०७२ · पूर्ण टेक्स्ट र वकिल खोज', 'Constitution of Nepal 2072 · Full Text & Legal Finder', 'نیپال کا آئین २०७२ · مکمل متن اور قانونی رہنما')}
+                  </h3>
+                  <span className="font-mono-num text-xs font-extrabold text-[#005F56] dark:text-[#7DD6C9]">
+                    35 {tr('भाग', 'Parts', 'حصے')} · 308 {tr('धारा', 'Articles', 'دفعات')} · 9 {tr('अनुसूची', 'Schedules', 'شیڈول')}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                  {tr(
+                    'कुनै धारा नम्बर वा "मलाई यो समस्या भयो" (प्रहरी, नागरिकता, तलब, जग्गा, हिंसा) लेखेर तुरुन्त वकिलले प्रयोग गर्ने उपाय र रिट खोज्नुहोस्',
+                    'Search any Article or describe a real problem (arrest, citizenship, salary, land, violence) for lawyer-style remedies & steps',
+                    'کوئی بھی دفعہ یا مسئلہ لکھ کر فوراً لاگو دفعات اور قانونی حل تلاش کریں'
+                  )}
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#005F56] dark:text-[#7DD6C9] shrink-0">
+              <span>{tr('खोल्नुहोस्', 'Open Constitution', 'کھولیں')}</span>
               <ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
             </span>
           </button>

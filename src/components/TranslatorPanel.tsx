@@ -31,6 +31,7 @@ import {
   getVoiceState,
   speakTextHybrid,
   startHybridVoiceListening,
+  stopHybridVoiceListening,
   stopSpeaking,
   subscribeVoiceState,
   translateEnglishNepali,
@@ -148,7 +149,13 @@ export const TranslatorPanel: React.FC<{ initialText?: string }> = ({ initialTex
 
   const handleToggleMic = async () => {
     if (listening) {
-      micSessionRef.current?.stop();
+      if (micSessionRef.current) {
+        micSessionRef.current.stop();
+      } else {
+        stopHybridVoiceListening();
+        setListening(false);
+        setMicStatus(null);
+      }
       return;
     }
     setMicError(null);

@@ -116,11 +116,26 @@ async function main() {
       relNormalized === 'my-smart-school-logo.png' && compactLogoBuffer
         ? compactLogoBuffer
         : fs.readFileSync(item.fullPath);
-    // Security check: ensure zero hardcoded API keys in JS/HTML bundles
+    // Security check: ensure zero private API keys leaked into JS/HTML bundles
+    // (only the public browser Firebase Web App config key from firebase-applet-config.json is permitted)
     if (/\.(js|mjs|html|css|json)$/i.test(zipRelPath)) {
       const txt = content.toString('utf8');
-      if (/AIzaSy[0-9A-Za-z_-]{20,}/.test(txt)) {
-        throw new Error(`SECURITY BLOCK: API key pattern found in ${zipRelPath}`);
+      const matches = txt.match(/AIzaSy[0-9A-Za-z_-]{20,}/g) || [];
+      if (matches.length > 0) {
+        let allowedFirebaseKey = '';
+        const fbConfigPath = path.join(projectRoot, 'firebase-applet-config.json');
+        if (fs.existsSync(fbConfigPath)) {
+          try {
+            const fbCfg = JSON.parse(fs.readFileSync(fbConfigPath, 'utf8')) as { apiKey?: string };
+            if (typeof fbCfg.apiKey === 'string') allowedFirebaseKey = fbCfg.apiKey;
+          } catch {
+            // ignore
+          }
+        }
+        const unexpected = matches.filter((k) => k !== allowedFirebaseKey);
+        if (unexpected.length > 0) {
+          throw new Error(`SECURITY BLOCK: Unexpected API key pattern found in ${zipRelPath}`);
+        }
       }
     }
 
@@ -159,6 +174,44 @@ async function main() {
     assert(Boolean(manifestFilesMap[zipKey]), `Missing index.html referenced asset in ZIP: ${zipKey}`);
   }
 
+  const installGuideText = [
+    '==============================================================',
+    `  MY SMART SCHOOL — Offline Package v${version}`,
+    '  Developer: Developer Jahagir (+977 9800961009)',
+    `  Release Date: ${new Date().toISOString().slice(0, 10)}`,
+    '==============================================================',
+    '',
+    '1. OFFLINE UPDATE CENTER (EXISTING DESKTOP APP):',
+    '   - Open MY SMART SCHOOL -> Parent Dashboard -> Update Center.',
+    `   - Choose MY-SMART-SCHOOL-Offline-Update-v${version}.zip.`,
+    '   - Verify SHA-256 checksum & version, then click Install.',
+    '   - An automatic pre-update backup is created before upgrading.',
+    '   - All student progress, books, PDFs, and accounts stay intact.',
+    '',
+    '2. MANUAL WEB / PREVIEW INSPECTION:',
+    '   - Extract this archive into a folder.',
+    '   - Built production web files are located inside dist/.',
+    '   - Note: dist/ uses relative paths and requires a local HTTP',
+    '     server (e.g., npx serve dist) to load ES modules properly.',
+    '',
+    '3. INTEGRITY CHECK:',
+    '   - Every file hash is recorded inside update-manifest.json.',
+    '   - Compare SHA-256 before installing on any computer.',
+    '',
+    '4. BUILDING NATIVE INSTALLERS ON YOUR PC:',
+    '   - Windows x64 .EXE : npm install && npm run build:exe',
+    '   - Android .APK     : Open android/ in Android Studio or run',
+    '                        node scripts/build-android-apk.mjs with',
+    '                        JDK 21 + Android SDK 35 installed.',
+    '',
+    'Zero dummy files. Built directly from production dist/.',
+    '==============================================================',
+    '',
+  ].join('\n');
+  const installGuideBuf = Buffer.from(installGuideText, 'utf8');
+  manifestFilesMap['INSTALL_AND_UPDATE.txt'] = sha256Buffer(installGuideBuf);
+  zipFiles.push({ name: 'INSTALL_AND_UPDATE.txt', content: installGuideBuf, deflate: true });
+
   const manifest: UpdateManifest = {
     appName: APP_BRAND_NAME,
     version,
@@ -166,13 +219,12 @@ async function main() {
     releaseDate: new Date().toISOString().slice(0, 10),
     schemaVersion: 1,
     releaseNotes: [
-      'Fixed Voice Engine: eliminated "Online Google Voice server is not configured or unreachable" error with seamless zero-error local offline voice fallback.',
-      'Expanded Islamic Education Library to 23 verified offline-bundled books covering all 18 Islamic categories across Classes 1–10 with Arabic/Urdu RTL, English, Nepali Devanagari translations, and quizzes.',
-      'Completed full English <-> Nepali language switching across Voice Controls, Islamic Education, Download Center, Dictionary, Homework, Computer Subject, Offline Reader, Setup Guide, and Parent Dashboard.',
-      'Redesigned Dictionary into a fixed full-page Book Page view showing many A, B, C... words grouped together in 3 columns with A–Z / क–ह / اردو quick page jump and Previous / Next Page turning.',
-      'Protected downloaded Nepali & Nepal CDC books across app updates and older EXE restarts with canonical ID mirroring, disk-cache auto-detection, zero-internet Disk Restore, and automatic Silent Backup recovery.',
-      'Automatic startup registration of locally cached Nepal CDC textbooks (Classes 1–10) so Nepali, Math, English, Serofero, Science & Social books appear already installed immediately with zero repeated downloading.',
-      'Fixed Offline Update ZIP packaging: optimized package under 7 MB for reliable 1-click install on all older EXE versions, fixed relative font/image paths, included Typing Master chart, and prevented stale index.html caching.',
+      'Mobile Full-Screen & Android Safe-Area Fix: added viewport-fit=cover, keyboard resize support, top status bar & bottom navigation safe-area spacing, zero horizontal overflow, and consistent Himalayan Emerald bar colors.',
+      'Arabic Counting Learning System (1–1000): complete 1000-entry offline dataset inside Math Arena with Arabic words, Nepali pronunciation, Nepali/English/Urdu translations, audio, search, and quizzes.',
+      'Scientific Calculator Engine Upgrade: powered by Math.js 64-digit BigNumber with full BODMAS, implicit multiplication, DEG/RAD trig & inverse trig, factorial domain guards, Ans, and memory keys.',
+      'All in One Book (14 Offline Pages): integrated directly into the app in English, Nepali, and Urdu with zero external links.',
+      'Persistent Google Sign-In Session: preserved active user sessions across app updates while hiding internal storage implementation details.',
+      'Verified Download Center: removed any stale version labels and added honest 3-card availability status for Android .APK, Windows .EXE, and Offline .ZIP.',
     ],
     files: manifestFilesMap,
   };
@@ -210,7 +262,21 @@ async function main() {
       persistentDataDir: sandboxRoot,
     });
 
-    // Seed simulated existing v1.0.0 user data & app file
+    // Seed simulated existing v1.0.0 user data, version file & app file
+    fs.writeFileSync(
+      sandboxPaths.versionFile,
+      JSON.stringify(
+        {
+          appName: APP_BRAND_NAME,
+          version: '1.0.0',
+          schemaVersion: 1,
+          installedAt: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
     const userMarkerPath = path.join(sandboxPaths.persistentDataDir, 'student-progress-sentinel.json');
     const userMarkerData = JSON.stringify({ student: 'Aarav', books: 5, pdfs: 3, preserved: true });
     fs.writeFileSync(userMarkerPath, userMarkerData, 'utf8');

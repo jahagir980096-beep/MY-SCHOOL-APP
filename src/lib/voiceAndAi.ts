@@ -107,6 +107,19 @@ export function subscribeOnlineAiStatus(listener: (status: OnlineAiStatus) => vo
 // ============================================================================
 
 export type VoiceMode = 'auto' | 'online_only' | 'offline_only';
+export type OnlineVoiceName = 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
+
+export const ONLINE_VOICE_OPTIONS: Array<{
+  name: OnlineVoiceName;
+  labelEn: string;
+  labelNe: string;
+}> = [
+  { name: 'Kore', labelEn: 'Kore (Clear Warm)', labelNe: 'Kore (स्पष्ट र न्यानो)' },
+  { name: 'Zephyr', labelEn: 'Zephyr (Soft Bright)', labelNe: 'Zephyr (मधुर र उज्यालो)' },
+  { name: 'Puck', labelEn: 'Puck (Friendly Energetic)', labelNe: 'Puck (मित्रवत र छरितो)' },
+  { name: 'Charon', labelEn: 'Charon (Deep Calm)', labelNe: 'Charon (गम्भीर र शान्त)' },
+  { name: 'Fenrir', labelEn: 'Fenrir (Bold Strong)', labelNe: 'Fenrir (बलियो र स्पष्ट)' },
+];
 
 export interface VoiceSettings {
   rate: number; // 0.6 to 2.0 (default 1.0 for clear natural speech)
@@ -114,8 +127,9 @@ export interface VoiceSettings {
   volume: number; // 0.2 to 1.0 (default 1.0)
   enVoiceName: string; // '' = Auto Best Quality English
   neVoiceName: string; // '' = Auto Best Quality Nepali
+  onlineVoiceName: OnlineVoiceName; // Studio online voice (NE/EN/UR/AR)
   voiceMode: VoiceMode; // 'auto' = Online + Offline Fallback; 'online_only' = Online TTS Only; 'offline_only' = Local OS Only
-  preferOnlineHdNepali: boolean; // Gemini Server HD TTS (falls back smoothly in 'auto' mode)
+  preferOnlineHdNepali: boolean; // Online HD TTS (falls back smoothly in 'auto' mode)
 }
 
 const VOICE_SETTINGS_KEY = 'smart_school_voice_settings_v2';
@@ -127,14 +141,18 @@ const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   volume: 1.0,
   enVoiceName: '',
   neVoiceName: '',
-  voiceMode: 'auto',
+  onlineVoiceName: 'Kore',
+  voiceMode: 'online_only',
   preferOnlineHdNepali: true,
 };
 
-function clampVoiceMode(raw: unknown): VoiceMode {
-  if (raw === 'offline_only') return 'offline_only';
-  if (raw === 'online_only') return 'online_only';
-  return 'auto';
+function clampOnlineVoiceName(raw: unknown): OnlineVoiceName {
+  if (raw === 'Zephyr' || raw === 'Puck' || raw === 'Charon' || raw === 'Fenrir') return raw;
+  return 'Kore';
+}
+
+function clampVoiceMode(_raw: unknown): VoiceMode {
+  return 'online_only';
 }
 
 function clampPitch(raw: unknown): number {
@@ -167,6 +185,7 @@ function loadVoiceSettings(): VoiceSettings {
         volume: clampVolume(parsed.volume),
         enVoiceName: typeof parsed.enVoiceName === 'string' ? parsed.enVoiceName : '',
         neVoiceName: typeof parsed.neVoiceName === 'string' ? parsed.neVoiceName : '',
+        onlineVoiceName: clampOnlineVoiceName(parsed.onlineVoiceName),
         voiceMode: clampVoiceMode(parsed.voiceMode),
         preferOnlineHdNepali:
           typeof parsed.preferOnlineHdNepali === 'boolean' ? parsed.preferOnlineHdNepali : true,
@@ -212,6 +231,10 @@ export function updateVoiceSettings(patch: Partial<VoiceSettings>): VoiceSetting
     typeof patch.volume === 'number' ? clampVolume(patch.volume) : voiceSettings.volume;
   const nextMode =
     patch.voiceMode !== undefined ? clampVoiceMode(patch.voiceMode) : voiceSettings.voiceMode;
+  const nextOnlineVoice =
+    patch.onlineVoiceName !== undefined
+      ? clampOnlineVoiceName(patch.onlineVoiceName)
+      : voiceSettings.onlineVoiceName;
 
   voiceSettings = {
     ...voiceSettings,
@@ -219,6 +242,7 @@ export function updateVoiceSettings(patch: Partial<VoiceSettings>): VoiceSetting
     rate: nextRate,
     pitch: nextPitch,
     volume: nextVolume,
+    onlineVoiceName: nextOnlineVoice,
     voiceMode: nextMode,
   };
 
@@ -447,6 +471,23 @@ function base64ToWavUrl(base64: string, mimeType = 'audio/wav'): string {
   }
   const blob = new Blob([bytes], { type: mimeType });
   return URL.createObjectURL(blob);
+}
+
+function applyAudioQualitySettings(audio: HTMLAudioElement, rate: number, volume: number): void {
+  const clampedRate = Math.max(0.6, Math.min(2.0, rate));
+  const clampedVol = clampVolume(volume);
+  audio.preload = 'auto';
+  audio.volume = clampedVol;
+  audio.playbackRate = clampedRate;
+  // Preserve natural pitch so Nepali & English voices never distort at Slow/Fast speeds
+  const anyAudio = audio as HTMLAudioElement & {
+    preservesPitch?: boolean;
+    mozPreservesPitch?: boolean;
+    webkitPreservesPitch?: boolean;
+  };
+  if ('preservesPitch' in anyAudio) anyAudio.preservesPitch = true;
+  if ('mozPreservesPitch' in anyAudio) anyAudio.mozPreservesPitch = true;
+  if ('webkitPreservesPitch' in anyAudio) anyAudio.webkitPreservesPitch = true;
 }
 
 function refreshCachedVoicesSync(): SpeechSynthesisVoice[] {
@@ -955,12 +996,8 @@ function splitOnlineTtsChunks(text: string, maxChars = 650): string[] {
 }
 
 function shouldUseGoogleGeminiVoice(): boolean {
-  const settings = getVoiceSettings();
-  if (settings.voiceMode === 'offline_only') return false;
-  if (settings.voiceMode === 'auto' && !settings.preferOnlineHdNepali) return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   if (typeof window !== 'undefined' && window.location.protocol === 'file:') return false;
-  if (currentStatus.checkedAt > 0 && !currentStatus.serverAiReady) return false;
   return true;
 }
 
@@ -970,23 +1007,14 @@ async function fetchGoogleGeminiTtsBase64(
 ): Promise<string | null> {
   lastOnlineTtsError = null;
   if (!shouldUseGoogleGeminiVoice()) {
-    return null;
-  }
-
-  // Check /api/ai/status once (or refresh if stale >60s while online)
-  const isStale = Date.now() - currentStatus.checkedAt > 60_000;
-  if (currentStatus.checkedAt === 0 || (!currentStatus.serverAiReady && isStale)) {
-    await refreshOnlineAiStatus();
-  }
-  if (!currentStatus.serverAiReady) {
-    // Local Windows EXE / offline server: silently fall back to system offline voice with zero error
-    lastOnlineTtsError = null;
+    lastOnlineTtsError = 'इन्टरनेट जडान छैन। अनलाइन आवाजका लागि इन्टरनेट जोड्नुहोस्।';
     return null;
   }
 
   const clipped = text.trim().slice(0, 1500);
   if (!clipped) return null;
-  const cacheKey = `${effectiveLang}::${clipped}`;
+  const selectedVoice = clampOnlineVoiceName(getVoiceSettings().onlineVoiceName);
+  const cacheKey = `${effectiveLang}::${selectedVoice}::${clipped}`;
   const cached = ttsAudioCache.get(cacheKey);
   if (cached) {
     ttsAudioCache.delete(cacheKey);
@@ -998,44 +1026,73 @@ async function fetchGoogleGeminiTtsBase64(
   if (inflight) return inflight;
 
   const task = (async (): Promise<string | null> => {
-    try {
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 24_000);
-      const res = await fetch('/api/ai/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: clipped, language: effectiveLang }),
-        signal: controller.signal,
-      });
-      window.clearTimeout(timer);
-      if (!res.ok) {
-        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-        lastOnlineTtsError = errBody.error || `Online Voice failed (HTTP ${res.status}).`;
-        return null;
-      }
-      const data = (await res.json()) as { audioBase64?: string; error?: string };
-      if (data.audioBase64) {
-        if (ttsAudioCache.size >= CLIENT_TTS_CACHE_MAX) {
-          const firstKey = ttsAudioCache.keys().next().value;
-          if (firstKey) ttsAudioCache.delete(firstKey);
+    const maxAttempts = 2;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      let timer: number | null = null;
+      try {
+        const controller = new AbortController();
+        timer = window.setTimeout(() => controller.abort(), 28_000);
+        const res = await fetch('/api/ai/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: clipped,
+            language: effectiveLang,
+            voiceName: selectedVoice,
+          }),
+          signal: controller.signal,
+        });
+        window.clearTimeout(timer);
+        timer = null;
+
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+          lastOnlineTtsError = errBody.error || `Online Voice failed (HTTP ${res.status}).`;
+          // Retry once on transient 5xx errors only
+          if (res.status >= 500 && attempt < maxAttempts) {
+            await new Promise((r) => window.setTimeout(r, 450));
+            continue;
+          }
+          return null;
         }
-        ttsAudioCache.set(cacheKey, data.audioBase64);
-        return data.audioBase64;
-      }
-      lastOnlineTtsError = data.error || 'Online Voice returned empty audio.';
-      return null;
-    } catch (err) {
-      lastOnlineTtsError =
-        err instanceof Error && err.name === 'AbortError'
-          ? 'Online Voice timed out (24s).'
+        const data = (await res.json()) as { audioBase64?: string; error?: string };
+        if (data.audioBase64) {
+          if (!currentStatus.serverAiReady) {
+            currentStatus = {
+              browserOnline: true,
+              serverAiReady: true,
+              checkedAt: Date.now(),
+            };
+            emitStatus();
+          }
+          if (ttsAudioCache.size >= CLIENT_TTS_CACHE_MAX) {
+            const firstKey = ttsAudioCache.keys().next().value;
+            if (firstKey) ttsAudioCache.delete(firstKey);
+          }
+          ttsAudioCache.set(cacheKey, data.audioBase64);
+          return data.audioBase64;
+        }
+        lastOnlineTtsError = data.error || 'Online Voice returned empty audio.';
+        return null;
+      } catch (err) {
+        if (timer !== null) window.clearTimeout(timer);
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        lastOnlineTtsError = isAbort
+          ? 'Online Voice timed out.'
           : err instanceof Error
             ? err.message
             : 'Online Voice network error.';
-      return null;
-    } finally {
-      ttsInflightRequests.delete(cacheKey);
+        if (!isAbort && attempt < maxAttempts) {
+          await new Promise((r) => window.setTimeout(r, 450));
+          continue;
+        }
+        return null;
+      }
     }
-  })();
+    return null;
+  })().finally(() => {
+    ttsInflightRequests.delete(cacheKey);
+  });
 
   ttsInflightRequests.set(cacheKey, task);
   return task;
@@ -1337,16 +1394,8 @@ async function playSingleItemWithinSession(params: {
   activeUtterance = null;
 
   const effectiveLang = resolveEffectiveSpeechLang(trimmed, language);
-  const currentSettings = getVoiceSettings();
 
   if (shouldUseGoogleGeminiVoice()) {
-    if (currentStatus.checkedAt === 0) {
-      await refreshOnlineAiStatus();
-      if (mySession !== speakSessionId) return false;
-    }
-  }
-
-  if (shouldUseGoogleGeminiVoice() && currentStatus.serverAiReady) {
     const onlineChunks = splitOnlineTtsChunks(trimmed, 650);
     let anyChunkFailed = false;
     let playedAtLeastOne = false;
@@ -1363,7 +1412,7 @@ async function playSingleItemWithinSession(params: {
         activeId,
         sequenceId,
         engine: 'online_tts',
-        activeVoiceName: 'Google Gemini Studio Voice',
+        activeVoiceName: `Online Studio (${getVoiceSettings().onlineVoiceName})`,
         lastError: null,
         statusMessage:
           onlineChunks.length > 1
@@ -1402,8 +1451,7 @@ async function playSingleItemWithinSession(params: {
         const url = base64ToWavUrl(audioBase64, 'audio/wav');
         currentAudioUrl = url;
         const audio = new Audio(url);
-        audio.playbackRate = Math.max(0.6, Math.min(2.0, rate));
-        audio.volume = clampVolume(getVoiceSettings().volume);
+        applyAudioQualitySettings(audio, rate, getVoiceSettings().volume);
         currentAudioEl = audio;
 
         let settled = false;
@@ -1444,12 +1492,12 @@ async function playSingleItemWithinSession(params: {
                 activeId,
                 sequenceId,
                 engine: 'online_tts',
-                activeVoiceName: 'Google Gemini Studio Voice',
+                activeVoiceName: `Online Studio (${getVoiceSettings().onlineVoiceName})`,
                 lastError: null,
                 statusMessage:
                   onlineChunks.length > 1
-                    ? `Online Google Voice (${cIdx + 1}/${onlineChunks.length})`
-                    : 'Online Google Voice',
+                    ? `Online Voice (${cIdx + 1}/${onlineChunks.length})`
+                    : 'Online Voice',
               });
             } else {
               done(false);
@@ -1481,8 +1529,8 @@ async function playSingleItemWithinSession(params: {
     sequenceId: null,
     engine: null,
     activeVoiceName: null,
-    lastError: lastOnlineTtsError || 'Online Voice required. Offline voice has been removed.',
-    statusMessage: 'Online Voice required.',
+    lastError: lastOnlineTtsError || 'अनलाइन आवाज सुन्न इन्टरनेट जडान आवश्यक छ।',
+    statusMessage: 'Online Voice unavailable.',
   });
   return false;
 }
@@ -1763,12 +1811,7 @@ async function playBatchedChunkWithGoogleVoice(params: {
   clearVoiceTimers();
   cleanupHtmlAudioOnly();
   activeUtterance = null;
-
-  if (currentStatus.checkedAt === 0) {
-    await refreshOnlineAiStatus();
-    if (mySession !== speakSessionId) return false;
-  }
-  if (!currentStatus.serverAiReady) return false;
+  if (!shouldUseGoogleGeminiVoice()) return false;
 
   const firstItem = chunk.items[0];
   try {
@@ -1802,7 +1845,7 @@ async function playBatchedChunkWithGoogleVoice(params: {
     const url = base64ToWavUrl(audioBase64, 'audio/wav');
     currentAudioUrl = url;
     const audio = new Audio(url);
-    audio.playbackRate = Math.max(0.6, Math.min(2.0, rate));
+    applyAudioQualitySettings(audio, rate, getVoiceSettings().volume);
     currentAudioEl = audio;
 
     let itemStarts: number[] = [0];
@@ -1972,8 +2015,8 @@ export async function speakSequenceHybrid(params: {
         sequenceId: null,
         engine: null,
         activeVoiceName: null,
-        lastError: 'Online Voice required for sequence reading. Offline voice has been removed.',
-        statusMessage: 'Online Voice required.',
+        lastError: lastOnlineTtsError || 'अनलाइन आवाज सुन्न इन्टरनेट जडान आवश्यक छ।',
+        statusMessage: 'Online Voice unavailable.',
       });
       break;
     } else if (hasMoreChunks && pauseBetweenMs > 0) {
@@ -2004,25 +2047,31 @@ export async function speakSequenceHybrid(params: {
 }
 
 // ============================================================================
-// 4. HYBRID VOICE LISTENER / MICROPHONE (SUNNE WALA — ENGLISH & NEPALI)
-//    - Online AI connected: MediaRecorder + Gemini 3.5 Transcribe (accurate Nepali & English)
-//    - Offline: Web Speech Recognition (ne-NP / en-US)
+// 4. ONLINE STUDIO VOICE TYPING / MICROPHONE (NEPALI, ENGLISH, URDU, ARABIC)
+//    - Primary: MediaRecorder (echoCancellation + noiseSuppression) + Voice Activity Auto-Stop
+//    - Fallback: Pure Web Audio 16kHz Mono PCM WAV Recorder (works if MediaRecorder fails)
+//    - Server: /api/ai/transcribe (Gemini 3.5 Transcribe via v1beta Interactions API)
+//    - Zero offline SpeechRecognition interference (never mangles Nepali!)
 // ============================================================================
-
-interface BrowserSpeechRecognition {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }> }) => void) | null;
-  onerror: ((ev: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
 
 export interface VoiceMicSession {
   stop: () => void;
+}
+
+let activeMicStopFn: (() => void) | null = null;
+let micSessionSeq = 0;
+
+export function stopHybridVoiceListening(): void {
+  micSessionSeq++;
+  const stopFn = activeMicStopFn;
+  activeMicStopFn = null;
+  if (stopFn) {
+    try {
+      stopFn();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -2038,6 +2087,112 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+function encodeFloat32ChunksToWavBase64(chunks: Float32Array[], sourceSampleRate: number): string {
+  let totalLen = 0;
+  for (const c of chunks) totalLen += c.length;
+  if (totalLen === 0) return '';
+
+  const merged = new Float32Array(totalLen);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.length;
+  }
+
+  const targetRate = 16000;
+  let samples: Float32Array;
+  if (sourceSampleRate > targetRate) {
+    const ratio = sourceSampleRate / targetRate;
+    const outLen = Math.max(1, Math.floor(merged.length / ratio));
+    samples = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
+      let sum = 0;
+      let count = 0;
+      for (let j = start; j < end; j++) {
+        sum += merged[j];
+        count++;
+      }
+      samples[i] = count > 0 ? sum / count : merged[start] || 0;
+    }
+  } else {
+    samples = merged;
+  }
+
+  const actualRate = sourceSampleRate > targetRate ? targetRate : Math.round(sourceSampleRate);
+  const dataBytes = samples.length * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+
+  const writeStr = (pos: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(pos + i, s.charCodeAt(i));
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, actualRate, true);
+  view.setUint32(28, actualRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataBytes, true);
+
+  let p = 44;
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(p, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    p += 2;
+  }
+
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function sendAudioToOnlineTranscribe(
+  audioBase64: string,
+  mimeType: string,
+  language: StudyLanguage
+): Promise<string> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 24_000);
+  try {
+    const res = await fetch('/api/ai/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audioBase64, mimeType, language }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errData.error || 'Voice transcription failed.');
+    }
+    const data = (await res.json()) as { transcript?: string };
+    if (!currentStatus.serverAiReady) {
+      currentStatus = {
+        ...currentStatus,
+        browserOnline: true,
+        serverAiReady: true,
+        checkedAt: Date.now(),
+      };
+      emitStatus();
+    }
+    return (data.transcript || '').trim();
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function startHybridVoiceListening(params: {
   language: StudyLanguage;
   onInterim?: (text: string) => void;
@@ -2046,163 +2201,351 @@ export async function startHybridVoiceListening(params: {
   onError: (message: string) => void;
   onEnd: () => void;
 }): Promise<VoiceMicSession | null> {
-  const { language, onInterim, onStatus, onTranscript, onError, onEnd } = params;
+  const { language, onStatus, onTranscript, onError, onEnd } = params;
 
   stopSpeaking();
+  stopHybridVoiceListening();
+  const mySeq = ++micSessionSeq;
 
-  const status =
-    Date.now() - currentStatus.checkedAt > 30_000
-      ? await refreshOnlineAiStatus()
-      : currentStatus;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    onError(
+      language === 'ne'
+        ? 'भ्वाइस टाइपिङ्गको लागि इन्टरनेट जडान आवश्यक छ।'
+        : 'Internet connection is required for Online Voice Typing.'
+    );
+    onEnd();
+    return null;
+  }
 
-  const canMediaRecord =
-    typeof navigator !== 'undefined' &&
-    Boolean(navigator.mediaDevices?.getUserMedia) &&
-    typeof MediaRecorder !== 'undefined';
+  const hasGetUserMedia =
+    typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
 
-  // MODE A: Online Gemini Transcribe (when internet AI is connected)
-  if (status.serverAiReady && canMediaRecord) {
-    try {
-      onStatus?.(
+  if (!hasGetUserMedia) {
+    onError(
+      language === 'ne'
+        ? 'यो यन्त्र वा ब्राउजरमा माइक (Microphone) उपलब्ध छैन।'
+        : 'Microphone is not available in this browser or device.'
+    );
+    onEnd();
+    return null;
+  }
+
+  onStatus?.(
+    language === 'ne'
+      ? 'माइक खोल्दैछ... कृपया अनुमति दिनुहोस्'
+      : 'Opening microphone...'
+  );
+
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+  } catch (err) {
+    const errName = err instanceof Error ? err.name : '';
+    if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+      onError(
         language === 'ne'
-          ? 'माइक सुन्दैछ... नेपाली वा English बोल्नुहोस्, अनि Stop थिच्नुहोस्'
-          : 'Listening... Speak in English or Nepali, then click Stop'
+          ? 'माइक अनुमति (Microphone Permission) बन्द छ। ब्राउजर सेटिङमा Allow गर्नुहोस्।'
+          : 'Microphone permission was blocked. Please allow microphone access in your browser.'
       );
+    } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+      onError(
+        language === 'ne'
+          ? 'यो यन्त्रमा माइक भेटिएन। कृपया माइक जडान जाँच गर्नुहोस्।'
+          : 'No microphone found on this device.'
+      );
+    } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+      onError(
+        language === 'ne'
+          ? 'माइक अर्को एपले प्रयोग गरिरहेको छ। कृपया बन्द गरेर फेरि प्रयास गर्नुहोस्।'
+          : 'Microphone is busy in another app. Close it and try again.'
+      );
+    } else {
+      onError(
+        language === 'ne'
+          ? 'माइक सुरु गर्न सकिएन। कृपया फेरि प्रयास गर्नुहोस्।'
+          : 'Could not start microphone. Please try again.'
+      );
+    }
+    onEnd();
+    return null;
+  }
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  // If user cancelled or started a newer session while permission prompt was open
+  if (mySeq !== micSessionSeq) {
+    stream.getTracks().forEach((t) => t.stop());
+    onEnd();
+    return null;
+  }
+
+  const releaseTracks = () => {
+    stream.getTracks().forEach((t) => {
+      try {
+        t.stop();
+      } catch {
+        // ignore
+      }
+    });
+  };
+
+  let finished = false;
+  let stopTriggered = false;
+  let autoStopTimer: number | null = null;
+  let silenceMonitorTimer: number | null = null;
+  let audioCtx: AudioContext | null = null;
+  let pcmProcessor: ScriptProcessorNode | null = null;
+  let pcmSource: MediaStreamAudioSourceNode | null = null;
+  let pcmSampleRate = 16000;
+  const pcmBackupChunks: Float32Array[] = [];
+  let maxPeakLevel = 0;
+
+  const cleanupMonitoring = () => {
+    if (autoStopTimer !== null) {
+      window.clearTimeout(autoStopTimer);
+      autoStopTimer = null;
+    }
+    if (silenceMonitorTimer !== null) {
+      window.clearInterval(silenceMonitorTimer);
+      silenceMonitorTimer = null;
+    }
+    try {
+      pcmProcessor?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      pcmSource?.disconnect();
+    } catch {
+      // ignore
+    }
+    pcmProcessor = null;
+    pcmSource = null;
+    if (audioCtx) {
+      void audioCtx.close().catch(() => {});
+      audioCtx = null;
+    }
+  };
+
+  const finalizeAudio = async (audioBase64: string, mimeType: string) => {
+    if (finished) return;
+    finished = true;
+    activeMicStopFn = null;
+    cleanupMonitoring();
+    releaseTracks();
+
+    if (!audioBase64 || audioBase64.length < 180) {
+      onError(
+        language === 'ne'
+          ? 'आवाज रेकर्ड भएन। माइक नजिकबाट स्पष्ट बोल्नुहोस्।'
+          : 'No voice captured. Please speak clearly near the microphone.'
+      );
+      onEnd();
+      return;
+    }
+
+    onStatus?.(
+      language === 'ne'
+        ? 'आवाज लेखिँदैछ (Online Voice Typing)...'
+        : 'Transcribing your voice...'
+    );
+
+    try {
+      const finalTranscript = await sendAudioToOnlineTranscribe(audioBase64, mimeType, language);
+      if (finalTranscript) {
+        onTranscript(finalTranscript);
+      } else {
+        onError(
+          language === 'ne'
+            ? 'स्पष्ट आवाज सुनिएन। कृपया माइक नजिकबाट अलि चर्को बोल्नुहोस्।'
+            : 'Could not hear any clear speech. Please speak closer to the microphone.'
+        );
+      }
+    } catch (err) {
+      onError(
+        err instanceof Error
+          ? err.message
+          : language === 'ne'
+            ? 'अनलाइन भ्वाइस टाइपिङ्ग असफल भयो। फेरि प्रयास गर्नुहोस्।'
+            : 'Online voice typing failed. Please try again.'
+      );
+    } finally {
+      onEnd();
+    }
+  };
+
+  // Optional MediaRecorder + Web Audio RMS Monitor (with 16kHz PCM backup in same AudioContext)
+  const canMediaRecord = typeof MediaRecorder !== 'undefined';
+  let recorder: MediaRecorder | null = null;
+  const mediaChunks: Blob[] = [];
+
+  if (canMediaRecord) {
+    try {
       const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
         : MediaRecorder.isTypeSupported('audio/webm')
           ? 'audio/webm'
-          : MediaRecorder.isTypeSupported('audio/mp4')
-            ? 'audio/mp4'
-            : '';
-
-      const recorder = preferredMime
+          : MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')
+            ? 'audio/ogg;codecs=opus'
+            : MediaRecorder.isTypeSupported('audio/mp4')
+              ? 'audio/mp4'
+              : '';
+      recorder = preferredMime
         ? new MediaRecorder(stream, { mimeType: preferredMime })
         : new MediaRecorder(stream);
-
-      const audioChunks: Blob[] = [];
-      let stopped = false;
-
-      let previewRec: BrowserSpeechRecognition | null = null;
-      const SpeechRecCtor =
-        (window as unknown as { SpeechRecognition?: new () => BrowserSpeechRecognition; webkitSpeechRecognition?: new () => BrowserSpeechRecognition })
-          .SpeechRecognition ||
-        (window as unknown as { webkitSpeechRecognition?: new () => BrowserSpeechRecognition })
-          .webkitSpeechRecognition;
-
-      if (SpeechRecCtor) {
-        try {
-          previewRec = new SpeechRecCtor();
-          previewRec.lang = language === 'ne' ? 'ne-NP' : 'en-US';
-          previewRec.continuous = true;
-          previewRec.interimResults = true;
-          previewRec.onresult = (ev) => {
-            let live = '';
-            for (let i = 0; i < ev.results.length; i++) {
-              live += ev.results[i][0]?.transcript || '';
-            }
-            if (live.trim()) onInterim?.(live.trim());
-          };
-          previewRec.onerror = () => {
-            // ignore
-          };
-          previewRec.start();
-        } catch {
-          previewRec = null;
-        }
-      }
-
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
-          audioChunks.push(ev.data);
+          mediaChunks.push(ev.data);
         }
       };
+    } catch {
+      recorder = null;
+    }
+  }
 
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        try {
-          previewRec?.stop();
-        } catch {
-          // ignore
-        }
+  const triggerStop = () => {
+    if (stopTriggered || finished) return;
+    stopTriggered = true;
+    cleanupMonitoring();
 
-        if (audioChunks.length === 0) {
-          onError(language === 'ne' ? 'आवाज रेकर्ड भएन। फेरि प्रयास गर्नुहोस्।' : 'No voice captured. Please try again.');
-          onEnd();
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.requestData?.();
+      } catch {
+        // ignore
+      }
+      try {
+        recorder.stop();
+        return;
+      } catch {
+        // Fall through to PCM backup if recorder.stop() fails
+      }
+    }
+
+    const wavB64 = encodeFloat32ChunksToWavBase64(pcmBackupChunks, pcmSampleRate);
+    void finalizeAudio(wavB64, 'audio/wav');
+  };
+
+  activeMicStopFn = triggerStop;
+
+  if (recorder) {
+    recorder.onstop = async () => {
+      if (finished) return;
+      try {
+        const blob = new Blob(mediaChunks, { type: recorder?.mimeType || 'audio/webm' });
+        if (blob.size >= 350) {
+          const b64 = await blobToBase64(blob);
+          await finalizeAudio(b64, blob.type || 'audio/webm');
           return;
         }
+      } catch {
+        // Fall back to PCM WAV backup below
+      }
+      const wavB64 = encodeFloat32ChunksToWavBase64(pcmBackupChunks, pcmSampleRate);
+      await finalizeAudio(wavB64, 'audio/wav');
+    };
+  }
 
-        onStatus?.(language === 'ne' ? 'आवाज बुझ्दैछ (Voice Transcribing)...' : 'Understanding your voice...');
+  // Attach AudioContext for live speech indicator, auto-stop on silence, and PCM WAV backup
+  try {
+    const AudioCtxCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtxCtor) {
+      audioCtx = new AudioCtxCtor();
+      if (audioCtx.state === 'suspended') {
+        void audioCtx.resume().catch(() => {});
+      }
+      pcmSampleRate = audioCtx.sampleRate || 16000;
+      pcmSource = audioCtx.createMediaStreamSource(stream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 1024;
+      pcmSource.connect(analyser);
 
-        try {
-          const blob = new Blob(audioChunks, { type: recorder.mimeType || 'audio/webm' });
-          const base64 = await blobToBase64(blob);
-          const res = await fetch('/api/ai/transcribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              audioBase64: base64,
-              mimeType: blob.type || 'audio/webm',
-              language,
-            }),
-          });
-
-          if (!res.ok) {
-            const errData = (await res.json().catch(() => ({}))) as { error?: string };
-            throw new Error(errData.error || 'Transcription failed');
+      // Keep lightweight PCM backup whenever MediaRecorder is missing or flaky
+      if (!recorder || typeof audioCtx.createScriptProcessor === 'function') {
+        pcmProcessor = audioCtx.createScriptProcessor(2048, 1, 1);
+        const silentGain = audioCtx.createGain();
+        silentGain.gain.value = 0;
+        pcmProcessor.onaudioprocess = (ev) => {
+          if (stopTriggered || finished) return;
+          const input = ev.inputBuffer.getChannelData(0);
+          if (!recorder || pcmBackupChunks.length < 400) {
+            pcmBackupChunks.push(new Float32Array(input));
           }
+        };
+        pcmSource.connect(pcmProcessor);
+        pcmProcessor.connect(silentGain);
+        silentGain.connect(audioCtx.destination);
+      }
 
-          const data = (await res.json()) as { transcript?: string };
-          const finalTranscript = (data.transcript || '').trim();
-          if (finalTranscript) {
-            onTranscript(finalTranscript);
-          } else {
-            onError(
+      const timeBuf = new Uint8Array(analyser.fftSize);
+      const startTs = Date.now();
+      let speechHeardAt = 0;
+      let speechDurationMs = 0;
+      let lastSpeechTs = 0;
+      let lastStatusSpeechState: 'waiting' | 'speaking' = 'waiting';
+
+      silenceMonitorTimer = window.setInterval(() => {
+        if (stopTriggered || finished) return;
+        analyser.getByteTimeDomainData(timeBuf);
+        let sumSq = 0;
+        for (let i = 0; i < timeBuf.length; i++) {
+          const norm = (timeBuf[i] - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / timeBuf.length);
+        if (rms > maxPeakLevel) maxPeakLevel = rms;
+        const now = Date.now();
+
+        if (rms > 0.016) {
+          if (!speechHeardAt) speechHeardAt = now;
+          lastSpeechTs = now;
+          speechDurationMs += 120;
+          if (lastStatusSpeechState !== 'speaking') {
+            lastStatusSpeechState = 'speaking';
+            onStatus?.(
               language === 'ne'
-                ? 'स्पष्ट आवाज सुनिएन। माइक नजिकबाट बोल्नुहोस्।'
-                : 'Could not hear clearly. Please speak closer to the microphone.'
+                ? '🗣️ आवाज सुन्दैछ... बोल्दै जानुहोस् (सकिएपछि Stop वा एकछिन रोक्नुहोस्)'
+                : '🗣️ Hearing your voice... keep speaking (pause or tap Stop when done)'
             );
           }
-        } catch (err) {
-          onError(
-            err instanceof Error
-              ? err.message
-              : language === 'ne'
-                ? 'आवाज चिन्न सकिएन।'
-                : 'Voice recognition failed.'
-          );
-        } finally {
-          onEnd();
+        } else if (
+          speechDurationMs >= 240 &&
+          now - startTs >= 1200 &&
+          lastSpeechTs > 0 &&
+          now - lastSpeechTs >= 1750
+        ) {
+          triggerStop();
         }
-      };
+      }, 120);
+    }
+  } catch {
+    // AudioContext optional; manual Stop + 25s max timer always work
+  }
 
-      const autoStopTimer = window.setTimeout(() => {
-        if (!stopped && recorder.state === 'recording') {
-          stopped = true;
-          recorder.stop();
-        }
-      }, 20_000);
+  onStatus?.(
+    language === 'ne'
+      ? '🎤 माइक तयार छ... नेपाली वा English स्पष्ट बोल्नुहोस्'
+      : '🎤 Mic ready... speak clearly in English or Nepali'
+  );
 
-      recorder.start(250);
-
-      return {
-        stop: () => {
-          window.clearTimeout(autoStopTimer);
-          if (!stopped && recorder.state === 'recording') {
-            stopped = true;
-            recorder.stop();
-          }
-        },
-      };
-    } catch (err) {
-      const errName = err instanceof Error ? err.name : '';
-      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+  if (recorder) {
+    try {
+      recorder.start(200);
+    } catch {
+      recorder = null;
+      if (!pcmProcessor) {
+        releaseTracks();
+        cleanupMonitoring();
         onError(
           language === 'ne'
-            ? 'माइक अनुमति (Microphone permission) बन्द छ। ब्राउजरमा Allow गर्नुहोस्।'
-            : 'Microphone permission was blocked. Please allow microphone access in your browser.'
+            ? 'यस ब्राउजरमा आवाज रेकर्ड गर्न सकिएन।'
+            : 'Audio recording failed in this browser.'
         );
         onEnd();
         return null;
@@ -2210,102 +2553,13 @@ export async function startHybridVoiceListening(params: {
     }
   }
 
-  // MODE B: Offline Web Speech Recognition (English / Nepali)
-  const SpeechRecCtor =
-    (typeof window !== 'undefined' &&
-      ((window as unknown as { SpeechRecognition?: new () => BrowserSpeechRecognition }).SpeechRecognition ||
-        (window as unknown as { webkitSpeechRecognition?: new () => BrowserSpeechRecognition })
-          .webkitSpeechRecognition)) ||
-    null;
+  autoStopTimer = window.setTimeout(() => {
+    triggerStop();
+  }, 25_000);
 
-  if (!SpeechRecCtor) {
-    onError(
-      language === 'ne'
-        ? 'यो ब्राउजरमा अफलाइन माइक सपोर्ट छैन। इन्टरनेट जोड्नुहोस् वा Chrome/Edge प्रयोग गर्नुहोस्।'
-        : 'Offline voice input needs Chrome/Edge or an active internet connection for online voice listening.'
-    );
-    onEnd();
-    return null;
-  }
-
-  try {
-    const rec = new SpeechRecCtor();
-    rec.lang = language === 'ne' ? 'ne-NP' : 'en-US';
-    rec.continuous = false;
-    rec.interimResults = true;
-
-    let finalStr = '';
-    let gotAny = false;
-
-    onStatus?.(
-      language === 'ne'
-        ? 'माइक सुन्दैछ (नेपाली)... बोल्नुहोस्'
-        : 'Listening (English)... Please speak now'
-    );
-
-    rec.onresult = (ev) => {
-      let interim = '';
-      for (let i = 0; i < ev.results.length; i++) {
-        const chunk = ev.results[i][0]?.transcript || '';
-        if (ev.results[i].isFinal) {
-          finalStr += (finalStr ? ' ' : '') + chunk;
-        } else {
-          interim += chunk;
-        }
-      }
-      const preview = (finalStr + ' ' + interim).trim();
-      if (preview) {
-        gotAny = true;
-        onInterim?.(preview);
-      }
-    };
-
-    rec.onerror = (ev) => {
-      if (ev.error === 'not-allowed') {
-        onError(
-          language === 'ne'
-            ? 'माइक अनुमति (Microphone permission) बन्द छ। ब्राउजरमा Allow गर्नुहोस्।'
-            : 'Microphone permission denied. Please allow microphone access.'
-        );
-      } else if (ev.error === 'no-speech') {
-        onError(
-          language === 'ne' ? 'कुनै आवाज सुनिएन। फेरि बोल्नुहोस्।' : 'No speech detected. Please speak clearly.'
-        );
-      } else {
-        onError(
-          language === 'ne'
-            ? `माइक त्रुटि (${ev.error})। नेट जोडेर Online Voice प्रयोग गर्नुहोस्।`
-            : `Voice listening error (${ev.error}). Connect to internet for online voice listening.`
-        );
-      }
-    };
-
-    rec.onend = () => {
-      if (finalStr.trim()) {
-        onTranscript(finalStr.trim());
-      } else if (!gotAny) {
-        // Error handler already notified if needed
-      }
-      onEnd();
-    };
-
-    rec.start();
-    return {
-      stop: () => {
-        try {
-          rec.stop();
-        } catch {
-          // ignore
-        }
-      },
-    };
-  } catch {
-    onError(
-      language === 'ne' ? 'माइक सुरु गर्न सकिएन।' : 'Unable to start voice listening.'
-    );
-    onEnd();
-    return null;
-  }
+  return {
+    stop: triggerStop,
+  };
 }
 
 // ============================================================================

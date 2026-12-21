@@ -36,6 +36,7 @@ import {
 import {
   speakTextHybrid,
   startHybridVoiceListening,
+  stopHybridVoiceListening,
   stopSpeaking,
   type VoiceMicSession,
 } from '../lib/voiceAndAi';
@@ -381,7 +382,11 @@ export const HelloEnglishView: React.FC<HelloEnglishViewProps> = ({ onBack, onOp
   // ---------------- MIC SPEAKING PRACTICE ----------------
   const toggleMicPractice = async () => {
     if (isListening) {
-      micSessionRef.current?.stop();
+      if (micSessionRef.current) {
+        micSessionRef.current.stop();
+      } else {
+        stopHybridVoiceListening();
+      }
       micSessionRef.current = null;
       setIsListening(false);
       return;
@@ -400,6 +405,7 @@ export const HelloEnglishView: React.FC<HelloEnglishViewProps> = ({ onBack, onOp
     );
     setIsListening(true);
 
+    let gotError = false;
     try {
       const session = await startHybridVoiceListening({
         language: 'en',
@@ -410,6 +416,7 @@ export const HelloEnglishView: React.FC<HelloEnglishViewProps> = ({ onBack, onOp
           evaluateSpokenText(finalText);
         },
         onError: (msg) => {
+          gotError = true;
           setMicError(msg);
           setIsListening(false);
           setShowManualType(true);
@@ -422,26 +429,30 @@ export const HelloEnglishView: React.FC<HelloEnglishViewProps> = ({ onBack, onOp
       if (!session) {
         setIsListening(false);
         setShowManualType(true);
-        setMicError(
-          tr(
-            'माइक उपलब्ध भएन — तल टाइप गरेर अभ्यास गर्न सक्नुहुन्छ।',
-            'Microphone unavailable on this device — use the Practice Typing box below.',
-            'مائیک دستیاب نہیں — نیچے ٹائپ کر کے مشق کریں۔'
-          )
-        );
+        if (!gotError) {
+          setMicError(
+            tr(
+              'माइक उपलब्ध भएन — तल टाइप गरेर अभ्यास गर्न सक्नुहुन्छ।',
+              'Microphone unavailable on this device — use the Practice Typing box below.',
+              'مائیک دستیاب نہیں — نیچے ٹائپ کر کے مشق کریں۔'
+            )
+          );
+        }
       } else {
         micSessionRef.current = session;
       }
     } catch {
       setIsListening(false);
       setShowManualType(true);
-      setMicError(
-        tr(
-          'माइक अनुमति अस्वीकृत भयो — तल टाइप गरेर अभ्यास गर्नुहोस्।',
-          'Microphone permission declined — practice typing below instead.',
-          'مائیک کی اجازت نہیں ملی — نیچے ٹائپ کر کے مشق کریں۔'
-        )
-      );
+      if (!gotError) {
+        setMicError(
+          tr(
+            'माइक अनुमति अस्वीकृत भयो — तल टाइप गरेर अभ्यास गर्नुहोस्।',
+            'Microphone permission declined — practice typing below instead.',
+            'مائیک کی اجازت نہیں ملی — نیچے ٹائپ کر کے مشق کریں۔'
+          )
+        );
+      }
     }
   };
 

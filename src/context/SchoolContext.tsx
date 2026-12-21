@@ -1324,14 +1324,67 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             localStorage.removeItem(SESSION_KEY);
           }
         } else {
-          // Fresh install — Parent Gmail Login or Offline Setup will be shown (zero dummy passwords!)
-          localStorage.removeItem(SESSION_KEY);
+          // Google-only users (without separate offline password) may still have a saved
+          // persistent Google or Child session. Do NOT wipe SESSION_KEY here or updates/reloads
+          // will log them out before onAuthStateChanged finishes restoring their session.
           clearDevTestingSession(false);
+          const savedRole = localStorage.getItem(SESSION_KEY) as UserRole | null;
+          const explicitOut = localStorage.getItem(DEV_LOGGED_OUT_KEY) === '1';
+          if (!explicitOut && savedRole === 'student') {
+            const [rawStuds, clsList] = await Promise.all([
+              dbGetAll<StudentProfile>('studentProfiles'),
+              dbGetAll<ClassroomRecord>('classrooms'),
+            ]);
+            const studs = rawStuds.filter((s) => isRealParentCreatedChild(s));
+            const savedStudentId = localStorage.getItem(SESSION_STUDENT_ID_KEY);
+            const matchedChild =
+              (savedStudentId ? studs.find((s) => s.id === savedStudentId) : null) || studs[0] || null;
+            if (matchedChild) {
+              const childGrade = extractGradeFromStudent(matchedChild);
+              const canonicalId =
+                childGrade === 1 ? DEFAULT_GRADE1_CLASSROOM_ID : `class_grade_${childGrade}`;
+              const targetCls =
+                clsList.find((c) => c.id === matchedChild.classroomId && c.gradeNumber === childGrade) ||
+                clsList.find((c) => c.id === canonicalId) ||
+                clsList.find((c) => c.gradeNumber === childGrade);
+              setActiveStudentId(matchedChild.id);
+              if (targetCls) setActiveClassroomId(targetCls.id);
+              setUser({
+                uid: matchedChild.id,
+                displayName: matchedChild.name,
+                role: 'student',
+              });
+            }
+          } else if (!savedRole) {
+            localStorage.removeItem(SESSION_KEY);
+          }
         }
       } catch (err) {
         console.error('Offline startup error:', err);
       } finally {
-        setAuthLoading(false);
+        const savedRole = (() => {
+          try {
+            return localStorage.getItem(SESSION_KEY);
+          } catch {
+            return null;
+          }
+        })();
+        const explicitOut = (() => {
+          try {
+            return localStorage.getItem(DEV_LOGGED_OUT_KEY) === '1';
+          } catch {
+            return false;
+          }
+        })();
+        // If a Parent session is saved and not explicitly logged out, allow the persistent
+        // Google auth listener a brief moment to restore the session so there is no login flash.
+        if (savedRole === 'parent' && !explicitOut && !authListenerResolvedRef.current) {
+          window.setTimeout(() => {
+            setAuthLoading(false);
+          }, 1800);
+        } else {
+          setAuthLoading(false);
+        }
       }
     };
     void init();
@@ -1355,6 +1408,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     stars: cdcState.stars || 0,
   };
   const gmailLoginInProgressRef = useRef(false);
+  const authListenerResolvedRef = useRef(false);
   const completeParentGoogleSignInRef = useRef<
     ((fbUser: FirebaseUser, preferredEmail?: string | null) => Promise<void>) | null
   >(null);
@@ -1383,9 +1437,11 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
 
     const unsubscribe = subscribeFirebaseAuth((fbUser) => {
+      authListenerResolvedRef.current = true;
       if (!fbUser) {
         setFirebaseUser(null);
         setCloudProfile(null);
+        setAuthLoading(false);
         return;
       }
       const resolvedEmail = resolveFirebaseUserEmail(fbUser);
@@ -1393,6 +1449,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!resolvedEmail && !isGoogleProvider) {
         setFirebaseUser(null);
         setCloudProfile(null);
+        setAuthLoading(false);
         return;
       }
       const safeEmail = resolvedEmail || `${fbUser.uid.slice(0, 10)}@google.local`;
@@ -1569,10 +1626,16 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             await refreshAllData();
           }
 
-          // Auto-resume ONLY Parent Gmail session if savedRole === 'parent' (never overwrite active Child session!)
+          // Auto-resume connected Google Parent session across updates/reloads
+          // unless the user explicitly logged out or is currently in Child Mode.
           const explicitOut = localStorage.getItem(DEV_LOGGED_OUT_KEY) === '1';
           const savedRole = localStorage.getItem(SESSION_KEY) as UserRole | null;
-          if (!explicitOut && savedRole === 'parent') {
+          if (!explicitOut && savedRole !== 'student') {
+            try {
+              localStorage.setItem(SESSION_KEY, 'parent');
+            } catch {
+              // ignore
+            }
             setUser((prev) => {
               if (prev && prev.role === 'student') return prev;
               return prev
@@ -1595,7 +1658,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             });
           }
         } catch (err) {
-          console.error('Firebase cloud profile sync error:', err);
+          console.error('Account sync error:', err);
+        } finally {
+          setAuthLoading(false);
         }
       })();
     });
@@ -2569,7 +2634,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const host = typeof window !== 'undefined' ? window.location.hostname : '';
         return {
           ok: false,
-          error: `यो वेबसाइट डोमेन (${host || 'current domain'}) Google लगइनका लागि Firebase Authorized Domains मा थप्न बाँकी छ। अहिलेको लागि तलको अफलाइन अभिभावक पासवर्ड प्रयोग गर्न सक्नुहुन्छ।`,
+          error: `यो वेबसाइट (${host || 'current domain'}) मा Google लगइन हाल अनुमति प्राप्त छैन। अहिलेको लागि तलको अफलाइन अभिभावक पासवर्ड प्रयोग गर्न सक्नुहुन्छ।`,
         };
       }
       if (

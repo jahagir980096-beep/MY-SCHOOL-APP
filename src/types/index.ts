@@ -550,6 +550,7 @@ export type ActiveView =
   | 'setup-guide'
   | 'nepali-sign-language'
   | 'nepali-calendar'
+  | 'nepal-sambidhan'
   | 'about'
   | 'super-admin'
   | 'admin-portal';

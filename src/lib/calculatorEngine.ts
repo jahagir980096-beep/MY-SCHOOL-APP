@@ -1,11 +1,12 @@
 /**
- * MY SMART SCHOOL — Safe Normal & Scientific Calculator Engine
- * Pure TypeScript tokenizer + recursive-descent math parser (ZERO eval / Function).
- * Supports Normal arithmetic (+, -, ×, ÷, %, decimals) and Scientific functions
- * (sin, cos, tan, asin, acos, atan, log, ln, sqrt, cbrt, pow, factorial, abs, exp, pi, e, brackets).
+ * MY SMART SCHOOL — Scientific Calculator Calculation Engine
+ * Powered by Math.js configured with 64-digit arbitrary-precision BigNumber.
+ * ZERO eval() / ZERO Function(). Strict real-domain & BODMAS accuracy.
  */
+import { create, all, type BigNumber, type MathJsInstance } from 'mathjs';
 
-export type CalculatorAngleMode = 'DEG' | 'RAD';
+export type AngleMode = 'DEG' | 'RAD';
+export type CalculatorAngleMode = AngleMode;
 
 export interface CalculatorEvalResult {
   ok: boolean;
@@ -14,418 +15,527 @@ export interface CalculatorEvalResult {
   error?: string;
 }
 
-type TokenType = 'number' | 'op' | 'func' | 'lparen' | 'rparen' | 'const' | 'postfix';
+const math: MathJsInstance = create(all, {
+  number: 'BigNumber',
+  precision: 64,
+});
 
-interface Token {
-  type: TokenType;
-  value: string;
-}
+const BN = (val: string | number | BigNumber): BigNumber => math.bignumber(val);
 
-const FUNCTIONS = new Set([
-  'sin',
-  'cos',
-  'tan',
+const ZERO = BN(0);
+const ONE = BN(1);
+const NEG_ONE = BN(-1);
+const DEG_HALF_TURN = BN(180);
+const DEG_RIGHT_ANGLE = BN(90);
+const ZERO_SNAP_EPSILON = BN('1e-50');
+const MAX_FACTORIAL = 1000;
+const MAX_EXP_ARG = BN(10000);
+
+const MATH_FUNCTIONS = new Set([
   'asin',
   'acos',
   'atan',
-  'log',
-  'ln',
   'sqrt',
   'cbrt',
+  'nthroot',
+  'sin',
+  'cos',
+  'tan',
+  'log',
+  'ln',
   'abs',
   'exp',
 ]);
 
-function factorial(n: number): number {
-  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) {
-    throw new Error('Factorial requires a non-negative integer');
+// Security: block unsafe Math.js assignment/statement/indexing syntax
+const UNSAFE_SYNTAX_RE = /[=;\[\]{}"'`\\$@#&|~<>:?]/;
+
+function isBigNumberLike(v: unknown): v is BigNumber {
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    'isBigNumber' in v &&
+    Boolean((v as { isBigNumber?: unknown }).isBigNumber)
+  );
+}
+
+function isComplexLike(v: unknown): boolean {
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    'isComplex' in v &&
+    Boolean((v as { isComplex?: unknown }).isComplex)
+  );
+}
+
+function assertRealBigNumber(v: unknown): BigNumber {
+  if (isComplexLike(v)) {
+    throw new Error('Math Error');
   }
-  if (n > 170) {
-    throw new Error('Result too large');
+  if (isBigNumberLike(v)) {
+    if (!v.isFinite() || v.isNaN()) {
+      throw new Error('Math Error');
+    }
+    return v;
   }
-  let res = 1;
-  for (let i = 2; i <= n; i++) {
-    res *= i;
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v)) {
+      throw new Error('Math Error');
+    }
+    return BN(v);
   }
+  throw new Error('Math Error');
+}
+
+function snapTinyZero(bn: BigNumber): BigNumber {
+  if (bn.isZero()) return ZERO;
+  if (bn.abs().lt(ZERO_SNAP_EPSILON)) return ZERO;
+  return bn;
+}
+
+function getPi(): BigNumber {
+  return BN(math.pi as unknown as BigNumber);
+}
+
+function getE(): BigNumber {
+  return BN(math.e as unknown as BigNumber);
+}
+
+function toRadians(x: BigNumber, angleMode: AngleMode): BigNumber {
+  if (angleMode === 'DEG') {
+    return math.divide(math.multiply(x, getPi()), DEG_HALF_TURN) as BigNumber;
+  }
+  return x;
+}
+
+function fromRadians(x: BigNumber, angleMode: AngleMode): BigNumber {
+  if (angleMode === 'DEG') {
+    return math.divide(math.multiply(x, DEG_HALF_TURN), getPi()) as BigNumber;
+  }
+  return x;
+}
+
+function isOddMultipleOf90(deg: BigNumber): boolean {
+  // Check whether (deg - 90) / 180 is an integer (within tiny epsilon)
+  const shifted = math.divide(math.subtract(deg, DEG_RIGHT_ANGLE), DEG_HALF_TURN) as BigNumber;
+  const rounded = shifted.round();
+  return shifted.minus(rounded).abs().lt(ZERO_SNAP_EPSILON);
+}
+
+function isMultipleOf180(deg: BigNumber): boolean {
+  const turns = math.divide(deg, DEG_HALF_TURN) as BigNumber;
+  const rounded = turns.round();
+  return turns.minus(rounded).abs().lt(ZERO_SNAP_EPSILON);
+}
+
+const rawFactorial = math.factorial.bind(math);
+
+function safeFactorial(raw: unknown): BigNumber {
+  const x = assertRealBigNumber(raw);
+  if (x.lt(ZERO) || !x.isInteger()) {
+    throw new Error('Math Error');
+  }
+  if (x.gt(MAX_FACTORIAL)) {
+    throw new Error('Math Error');
+  }
+  const res = assertRealBigNumber(rawFactorial(x));
   return res;
 }
 
-export function formatCalculatorNumber(n: number): string {
-  if (!Number.isFinite(n)) {
-    throw new Error('Result is undefined');
+// Ensure postfix `!` operator enforces domain and overflow guards instead of bypassing scope
+math.import(
+  {
+    factorial: safeFactorial,
+  },
+  { override: true }
+);
+
+function safeNthRoot(rawX: unknown, rawN: unknown): BigNumber {
+  const x = assertRealBigNumber(rawX);
+  const n = assertRealBigNumber(rawN);
+  if (n.isZero()) {
+    throw new Error('Math Error');
   }
-  // Eliminate floating-point dust around 0 (e.g. cos(90°) = 6.12e-17 -> 0)
-  if (Math.abs(n) < 1e-12) {
-    return '0';
+  if (x.lt(ZERO)) {
+    if (!n.isInteger() || n.mod(2).isZero()) {
+      throw new Error('Math Error');
+    }
   }
-  const abs = Math.abs(n);
-  if (abs >= 1e12 || (abs > 0 && abs < 1e-8)) {
-    return Number(n.toPrecision(10)).toExponential().replace(/\.?0+e/, 'e');
-  }
-  // Clean floating-point rounding (e.g. 0.1 + 0.2 = 0.30000000000000004 -> 0.3)
-  const rounded = Number(n.toPrecision(12));
-  return String(rounded);
+  return assertRealBigNumber(math.nthRoot(x, n));
 }
 
-function tokenize(rawInput: string): Token[] {
-  const normalized = rawInput
+function buildScope(angleMode: AngleMode, ansValue?: string) {
+  const ansBn = (() => {
+    if (!ansValue || ansValue === 'Math Error') return ZERO;
+    try {
+      return assertRealBigNumber(BN(ansValue));
+    } catch {
+      return ZERO;
+    }
+  })();
+
+  return {
+    sin: (raw: unknown): BigNumber => {
+      const x = assertRealBigNumber(raw);
+      if (angleMode === 'DEG' && isMultipleOf180(x)) return ZERO;
+      if (angleMode === 'DEG') {
+        const mod360 = x.mod(360).plus(360).mod(360);
+        if (mod360.eq(30) || mod360.eq(150)) return BN('0.5');
+        if (mod360.eq(210) || mod360.eq(330)) return BN('-0.5');
+        if (mod360.eq(90)) return ONE;
+        if (mod360.eq(270)) return NEG_ONE;
+      }
+      const res = assertRealBigNumber(math.sin(toRadians(x, angleMode)));
+      return snapTinyZero(res);
+    },
+
+    cos: (raw: unknown): BigNumber => {
+      const x = assertRealBigNumber(raw);
+      if (angleMode === 'DEG') {
+        if (isOddMultipleOf90(x)) return ZERO;
+        const mod360 = x.mod(360).plus(360).mod(360);
+        if (mod360.eq(60) || mod360.eq(300)) return BN('0.5');
+        if (mod360.eq(120) || mod360.eq(240)) return BN('-0.5');
+        if (mod360.eq(0)) return ONE;
+        if (mod360.eq(180)) return NEG_ONE;
+      }
+      const res = assertRealBigNumber(math.cos(toRadians(x, angleMode)));
+      return snapTinyZero(res);
+    },
+
+    tan: (raw: unknown): BigNumber => {
+      const x = assertRealBigNumber(raw);
+      if (angleMode === 'DEG') {
+        if (isOddMultipleOf90(x)) {
+          throw new Error('Math Error');
+        }
+        if (isMultipleOf180(x)) return ZERO;
+        const mod180 = x.mod(180).plus(180).mod(180);
+        if (mod180.eq(45)) return ONE;
+        if (mod180.eq(135)) return NEG_ONE;
+      } else {
+        const rad = x;
+        const c = assertRealBigNumber(math.cos(rad));
+        if (c.abs().lt(ZERO_SNAP_EPSILON)) {
+          throw new Error('Math Error');
+        }
+      }
+      const res = assertRealBigNumber(math.tan(toRadians(x, angleMode)));
+      return snapTinyZero(res);
+    },
+
+    asin: (raw: unknown): BigNumber => {
+      const x = assertRealBigNumber(raw);
+      if (x.lt(NEG_ONE) || x.gt(ONE)) {
+        throw new Error('Math Error');
+      }
+      if (angleMode === 'DEG') {
+        if (x.eq(BN('0.5'))) return BN(30);
+        if (x.eq(BN('-0.5'))) return BN(-30);
+        if (x.eq(ONE)) return BN(90);
+        if (x.eq(NEG_ONE)) return BN(-90);
+        if (x.isZero()) return ZERO;
+      }
+      return snapTinyZero(fromRadians(assertRealBigNumber(math.asin(x)), angleMode));
+    },
+
+    acos: (raw: unknown): BigNumber => {
+      const x = assertRealBigNumber(raw);
+      if (x.lt(NEG_ONE) || x.gt(ONE)) {
+        throw new Error('Math Error');
+      }
+      if (angleMode === 'DEG') {
+        if (x.eq(BN('0.5'))) return BN(60);
+        if (x.eq(BN('-0.5'))) return BN(120);
+        if (x.eq(ONE)) return ZERO;
+        if (x.eq(NEG_ONE)) return BN(180);
+        if (x.isZero()) return BN(90);
+      }
+      return snapTinyZero(fromRadians(assertRealBigNumber(math.acos(x)), angleMode));
+    },
+
+    atan: (raw: unknown): BigNumber => {
+      const x = assertRealBigNumber(raw);
+      if (angleMode === 'DEG') {
+        if (x.eq(ONE)) return BN(45);
+        if (x.eq(NEG_ONE)) return BN(-45);
+        if (x.isZero()) return ZERO;
+      }
+      return snapTinyZero(fromRadians(assertRealBigNumber(math.atan(x)), angleMode));
+    },
+
+    log: (raw: unknown): BigNumber => {
+      const x = assertRealBigNumber(raw);
+      if (x.lte(ZERO)) {
+        throw new Error('Math Error');
+      }
+      return snapTinyZero(assertRealBigNumber(math.log10(x)));
+    },
+
+    ln: (raw: unknown): BigNumber => {
+      const x = assertRealBigNumber(raw);
+      if (x.lte(ZERO)) {
+        throw new Error('Math Error');
+      }
+      return snapTinyZero(assertRealBigNumber(math.log(x)));
+    },
+
+    sqrt: (raw: unknown): BigNumber => {
+      const x = assertRealBigNumber(raw);
+      if (x.lt(ZERO)) {
+        throw new Error('Math Error');
+      }
+      return assertRealBigNumber(math.sqrt(x));
+    },
+
+    cbrt: (raw: unknown): BigNumber => {
+      const x = assertRealBigNumber(raw);
+      return assertRealBigNumber(math.cbrt(x));
+    },
+
+    nthRoot: (x: unknown, n: unknown): BigNumber => safeNthRoot(x, n),
+
+    abs: (raw: unknown): BigNumber => {
+      const x = assertRealBigNumber(raw);
+      return assertRealBigNumber(math.abs(x));
+    },
+
+    exp: (raw: unknown): BigNumber => {
+      const x = assertRealBigNumber(raw);
+      if (x.abs().gt(MAX_EXP_ARG)) {
+        throw new Error('Math Error');
+      }
+      return assertRealBigNumber(math.exp(x));
+    },
+
+    factorial: (raw: unknown): BigNumber => safeFactorial(raw),
+
+    pi: getPi(),
+    e: getE(),
+    Ans: ansBn,
+    ans: ansBn,
+  };
+}
+
+/**
+ * Wraps postfix `%` operands with `(.../100)` so Math.js evaluates percentage
+ * instead of modulo, preserving precedence for cases like `100/50%` => `200`,
+ * `200*10%` => `20`, `(20+30)%` => `0.5`, and `50%` => `0.5`.
+ */
+function convertPostfixPercent(expr: string): string {
+  let out = expr;
+  let guard = 0;
+
+  while (out.includes('%') && guard < 64) {
+    guard++;
+    const idx = out.indexOf('%');
+    if (idx <= 0) {
+      throw new Error('Math Error');
+    }
+
+    let start = idx - 1;
+    const prev = out[start];
+
+    if (prev === ')') {
+      let depth = 0;
+      while (start >= 0) {
+        if (out[start] === ')') depth++;
+        else if (out[start] === '(') {
+          depth--;
+          if (depth === 0) break;
+        }
+        start--;
+      }
+      if (start < 0) throw new Error('Math Error');
+      // Include preceding function name (e.g. sin(30)%)
+      while (start > 0 && /[a-zA-Z]/.test(out[start - 1])) {
+        start--;
+      }
+    } else if (/[0-9.a-zA-Z]/.test(prev)) {
+      while (start > 0 && /[0-9.a-zA-Z]/.test(out[start - 1])) {
+        start--;
+      }
+      // Handle scientific notation like 1e-2%
+      if (
+        start >= 2 &&
+        (out[start - 1] === '+' || out[start - 1] === '-') &&
+        (out[start - 2] === 'e' || out[start - 2] === 'E') &&
+        start >= 3 &&
+        /[0-9.]/.test(out[start - 3])
+      ) {
+        start -= 3;
+        while (start > 0 && /[0-9.]/.test(out[start - 1])) {
+          start--;
+        }
+      }
+    } else {
+      throw new Error('Math Error');
+    }
+
+    const operand = out.slice(start, idx);
+    out = `${out.slice(0, start)}((${operand})/100)${out.slice(idx + 1)}`;
+  }
+
+  if (out.includes('%')) {
+    throw new Error('Math Error');
+  }
+  return out;
+}
+
+/**
+ * Normalizes calculator display syntax into safe Math.js expression syntax.
+ * Handles Unicode operators, superscripts, roots without parens, %, and implicit multiplication.
+ */
+function normalizeExpression(raw: string): string {
+  let expr = raw
+    .trim()
     .replace(/\s+/g, '')
     .replace(/×/g, '*')
+    .replace(/·/g, '*')
     .replace(/÷/g, '/')
-    .replace(/−/g, '-')
+    .replace(/[−–—]/g, '-')
     .replace(/π/g, 'pi')
-    .replace(/√/g, 'sqrt')
     .replace(/²/g, '^2')
     .replace(/³/g, '^3');
 
-  const rawTokens: Token[] = [];
-  let i = 0;
+  if (!expr) return '';
 
-  while (i < normalized.length) {
-    const ch = normalized[i];
-
-    // Numbers (including scientific notation like 1.5e-4)
-    if ((ch >= '0' && ch <= '9') || ch === '.') {
-      let numStr = '';
-      let dotCount = 0;
-      while (i < normalized.length && ((normalized[i] >= '0' && normalized[i] <= '9') || normalized[i] === '.')) {
-        if (normalized[i] === '.') {
-          dotCount++;
-          if (dotCount > 1) throw new Error('Invalid decimal number');
-        }
-        numStr += normalized[i];
-        i++;
-      }
-      // Scientific notation exponent e.g. 1e+5 or 2.3e-4
-      if (
-        i < normalized.length &&
-        (normalized[i] === 'e' || normalized[i] === 'E') &&
-        (i + 1 < normalized.length) &&
-        ((normalized[i + 1] >= '0' && normalized[i + 1] <= '9') ||
-          ((normalized[i + 1] === '+' || normalized[i + 1] === '-') &&
-            i + 2 < normalized.length &&
-            normalized[i + 2] >= '0' &&
-            normalized[i + 2] <= '9'))
-      ) {
-        numStr += normalized[i];
-        i++;
-        if (normalized[i] === '+' || normalized[i] === '-') {
-          numStr += normalized[i];
-          i++;
-        }
-        while (i < normalized.length && normalized[i] >= '0' && normalized[i] <= '9') {
-          numStr += normalized[i];
-          i++;
-        }
-      }
-      if (numStr === '.') throw new Error('Invalid number');
-      rawTokens.push({ type: 'number', value: numStr });
-      continue;
-    }
-
-    // Identifiers (functions or constants: pi, e)
-    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
-      let word = '';
-      while (i < normalized.length && ((normalized[i] >= 'a' && normalized[i] <= 'z') || (normalized[i] >= 'A' && normalized[i] <= 'Z'))) {
-        word += normalized[i].toLowerCase();
-        i++;
-      }
-      if (word === 'pi' || word === 'e') {
-        rawTokens.push({ type: 'const', value: word });
-      } else if (FUNCTIONS.has(word)) {
-        rawTokens.push({ type: 'func', value: word });
-      } else {
-        throw new Error(`Unknown function: ${word}`);
-      }
-      continue;
-    }
-
-    if (ch === '(') {
-      rawTokens.push({ type: 'lparen', value: '(' });
-      i++;
-      continue;
-    }
-    if (ch === ')') {
-      rawTokens.push({ type: 'rparen', value: ')' });
-      i++;
-      continue;
-    }
-    if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '^') {
-      rawTokens.push({ type: 'op', value: ch });
-      i++;
-      continue;
-    }
-    if (ch === '%' || ch === '!') {
-      rawTokens.push({ type: 'postfix', value: ch });
-      i++;
-      continue;
-    }
-
-    throw new Error(`Unexpected symbol: ${ch}`);
+  if (UNSAFE_SYNTAX_RE.test(expr)) {
+    throw new Error('Math Error');
   }
 
-  // Auto-balance missing closing parentheses at the end for smooth UX (e.g. "sin(30" -> "sin(30)")
+  // Convert Unicode roots cleanly with implicit multiplication and bare-argument wrapping:
+  // e.g. 5√4 -> 5*sqrt(4), √144 -> sqrt(144), √(9+16) -> sqrt(9+16), ∛27 -> cbrt(27)
+  expr = expr
+    .replace(/([0-9.)!])([√∛])/g, '$1*$2')
+    .replace(/(\bpi|\bAns|\bans)([√∛])/g, '$1*$2')
+    .replace(/√([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|pi\b|Ans\b|ans\b|e\b)/g, 'sqrt($1)')
+    .replace(/∛([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|pi\b|Ans\b|ans\b|e\b)/g, 'cbrt($1)')
+    .replace(/√/g, 'sqrt')
+    .replace(/∛/g, 'cbrt');
+
+  // Convert bare function calls without parens (e.g. sqrt144 -> sqrt(144), sin30 -> sin(30), 5sqrt4 -> 5*sqrt(4))
+  expr = expr.replace(
+    /(^|[^a-zA-Z])(asin|acos|atan|sqrt|cbrt|sin|cos|tan|log|ln|abs|exp)(?!\()([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|pi|Ans|ans|e)(?![a-zA-Z])/g,
+    '$1$2($3)'
+  );
+
+  // Convert postfix % into exact division by 100 before implicit multiplication
+  expr = convertPostfixPercent(expr);
+
+  // Implicit multiplication rules (carefully preserves scientific notation like 1.5e-4):
+  expr = expr
+    // 2(3+4) -> 2*(3+4), (2)(3) -> (2)*(3), 5!(2) -> 5!*(2)
+    .replace(/(\d|\)|!)(\()/g, '$1*$2')
+    // (2)3 -> (2)*3, (2)pi -> (2)*pi, (2)sin(30) -> (2)*sin(30)
+    .replace(/(\))(\d|pi\b|Ans\b|ans\b|e\b|asin\b|acos\b|atan\b|sqrt\b|cbrt\b|nthRoot\b|nthroot\b|sin\b|cos\b|tan\b|log\b|ln\b|abs\b|exp\b)/g, '$1*$2')
+    // 5!2 -> 5!*2, 5!pi -> 5!*pi
+    .replace(/(!)(\d|pi\b|Ans\b|ans\b|e\b|asin\b|acos\b|atan\b|sqrt\b|cbrt\b|nthRoot\b|nthroot\b|sin\b|cos\b|tan\b|log\b|ln\b|abs\b|exp\b)/g, '$1*$2')
+    // 2pi -> 2*pi, 5sqrt(4) -> 5*sqrt(4), 3sin(30) -> 3*sin(30), 2Ans -> 2*Ans
+    .replace(/(\d)(pi\b|Ans\b|ans\b|asin\b|acos\b|atan\b|sqrt\b|cbrt\b|nthRoot\b|nthroot\b|sin\b|cos\b|tan\b|log\b|ln\b|abs\b|exp\b)/g, '$1*$2')
+    // 2e -> 2*e ONLY when `e` is NOT followed by digits or +/-digit (i.e. NOT scientific notation 1e5 / 1e-4)
+    .replace(/(\d)(e)(?![0-9+-])/g, '$1*$2')
+    // pi followed by (, digit, pi, e, Ans, or function
+    .replace(/\b(pi)(\(|[0-9]|pi\b|e\b|Ans\b|ans\b|asin\b|acos\b|atan\b|sqrt\b|cbrt\b|nthRoot\b|nthroot\b|sin\b|cos\b|tan\b|log\b|ln\b|abs\b|exp\b)/g, '$1*$2')
+    // Ans followed by (, digit, pi, e, or function
+    .replace(/\b(Ans|ans)(\(|[0-9]|pi\b|e\b|asin\b|acos\b|atan\b|sqrt\b|cbrt\b|nthRoot\b|nthroot\b|sin\b|cos\b|tan\b|log\b|ln\b|abs\b|exp\b)/g, '$1*$2')
+    // standalone e followed by (, pi, Ans, or function (avoid scientific notation 2e3)
+    .replace(/(?<![a-zA-Z0-9.])(e)(\(|pi\b|Ans\b|ans\b|asin\b|acos\b|atan\b|sqrt\b|cbrt\b|nthRoot\b|nthroot\b|sin\b|cos\b|tan\b|log\b|ln\b|abs\b|exp\b)/g, '$1*$2')
+    // Normalize nthroot -> nthRoot
+    .replace(/\bnthroot\b/gi, 'nthRoot');
+
+  // Auto-balance trailing missing closing parentheses for smooth calculator UX (e.g. "sin(30" -> "sin(30)")
   let openCount = 0;
-  for (const t of rawTokens) {
-    if (t.type === 'lparen') openCount++;
-    else if (t.type === 'rparen') openCount--;
+  for (let i = 0; i < expr.length; i++) {
+    if (expr[i] === '(') openCount++;
+    else if (expr[i] === ')') {
+      openCount--;
+      if (openCount < 0) throw new Error('Math Error');
+    }
   }
   while (openCount > 0) {
-    rawTokens.push({ type: 'rparen', value: ')' });
+    expr += ')';
     openCount--;
   }
 
-  // Insert implicit multiplication where appropriate:
-  // e.g. 2pi -> 2*pi, 2(3+4) -> 2*(3+4), (2)(3) -> (2)*(3), 3sin(30) -> 3*sin(30), pi(2) -> pi*(2)
-  const tokens: Token[] = [];
-  for (let idx = 0; idx < rawTokens.length; idx++) {
-    const curr = rawTokens[idx];
-    const prev = tokens[tokens.length - 1];
-    if (prev) {
-      const prevEndsValue =
-        prev.type === 'number' ||
-        prev.type === 'const' ||
-        prev.type === 'rparen' ||
-        prev.type === 'postfix';
-      const currStartsValue =
-        curr.type === 'lparen' ||
-        curr.type === 'func' ||
-        curr.type === 'const' ||
-        curr.type === 'number';
-      if (prevEndsValue && currStartsValue) {
-        tokens.push({ type: 'op', value: '*' });
-      }
-    }
-    tokens.push(curr);
-  }
-
-  return tokens;
+  return expr;
 }
 
+function formatBigNumber(bn: BigNumber): string {
+  const clean = snapTinyZero(bn);
+  if (clean.isZero()) return '0';
+
+  const formatted = math.format(clean, {
+    precision: 16,
+    notation: 'auto',
+    lowerExp: -9,
+    upperExp: 15,
+  });
+
+  if (formatted === 'NaN' || formatted === 'Infinity' || formatted === '-Infinity') {
+    throw new Error('Math Error');
+  }
+  return formatted;
+}
+
+/**
+ * Primary Math.js BigNumber calculation function.
+ * Returns formatted string result or "Math Error" for invalid expressions/domains.
+ */
+export function calculate(
+  expression: string,
+  angleMode: AngleMode = 'DEG',
+  ansValue?: string
+): string {
+  try {
+    if (!expression || !expression.trim()) return '0';
+
+    const normalized = normalizeExpression(expression);
+    if (!normalized) return '0';
+
+    const scope = buildScope(angleMode, ansValue);
+    const rawResult = math.evaluate(normalized, scope);
+
+    if (typeof rawResult === 'function') {
+      return 'Math Error';
+    }
+
+    const bn = assertRealBigNumber(rawResult);
+    return formatBigNumber(bn);
+  } catch {
+    return 'Math Error';
+  }
+}
+
+/**
+ * Structured evaluator used by SmartCalculatorPanel.
+ * Preserves existing interface while delegating 100% of math to Math.js BigNumber engine.
+ */
 export function evaluateCalculatorExpression(
   expression: string,
-  angleMode: CalculatorAngleMode = 'DEG'
+  angleMode: CalculatorAngleMode = 'DEG',
+  ansValue?: string
 ): CalculatorEvalResult {
   const trimmed = (expression || '').trim();
   if (!trimmed) {
     return { ok: true, value: 0, formatted: '0' };
   }
 
-  try {
-    const tokens = tokenize(trimmed);
-    if (tokens.length === 0) {
-      return { ok: true, value: 0, formatted: '0' };
-    }
-
-    let pos = 0;
-    const peek = (): Token | undefined => tokens[pos];
-    const consume = (): Token => tokens[pos++];
-
-    const toRad = (v: number) => (angleMode === 'DEG' ? (v * Math.PI) / 180 : v);
-    const fromRad = (v: number) => (angleMode === 'DEG' ? (v * 180) / Math.PI : v);
-
-    // Grammar:
-    // Expr     -> AddSub
-    // AddSub   -> MulDiv ( ('+' | '-') MulDiv )*   [with smart % handling: A + B% = A + (A * B/100)]
-    // MulDiv   -> Unary ( ('*' | '/') Unary )*
-    // Unary    -> ('+' | '-') Unary | Power
-    // Power    -> Postfix ( '^' Unary )?
-    // Postfix  -> Primary ( '%' | '!' )*
-    // Primary  -> NUMBER | CONST | FUNC '(' Expr ')' | FUNC Unary | '(' Expr ')'
-
-    const parseAddSub = (): number => {
-      let left = parseMulDiv();
-      while (peek()?.type === 'op' && (peek()!.value === '+' || peek()!.value === '-')) {
-        const op = consume().value;
-        // Detect smart calculator percentage: e.g. 200 + 10% => 200 + 20 = 220
-        const startPos = pos;
-        let hasTrailingPercent = false;
-        let tempRight = 0;
-
-        // Check if next term is a simple number/paren immediately followed by '%'
-        if (
-          peek()?.type === 'number' &&
-          tokens[pos + 1]?.type === 'postfix' &&
-          tokens[pos + 1]?.value === '%' &&
-          (!tokens[pos + 2] ||
-            (tokens[pos + 2].type === 'op' && (tokens[pos + 2].value === '+' || tokens[pos + 2].value === '-')) ||
-            tokens[pos + 2].type === 'rparen')
-        ) {
-          const pctNum = Number(consume().value);
-          consume(); // consume '%'
-          tempRight = left * (pctNum / 100);
-          hasTrailingPercent = true;
-        } else {
-          pos = startPos;
-          tempRight = parseMulDiv();
-        }
-
-        if (op === '+') {
-          left = left + tempRight;
-        } else {
-          left = left - tempRight;
-        }
-        void hasTrailingPercent;
-      }
-      return left;
-    };
-
-    const parseMulDiv = (): number => {
-      let left = parseUnary();
-      while (peek()?.type === 'op' && (peek()!.value === '*' || peek()!.value === '/')) {
-        const op = consume().value;
-        const right = parseUnary();
-        if (op === '*') {
-          left = left * right;
-        } else {
-          if (right === 0) throw new Error('Cannot divide by zero');
-          left = left / right;
-        }
-      }
-      return left;
-    };
-
-    const parseUnary = (): number => {
-      if (peek()?.type === 'op' && (peek()!.value === '+' || peek()!.value === '-')) {
-        const op = consume().value;
-        const val = parseUnary();
-        return op === '-' ? -val : val;
-      }
-      return parsePower();
-    };
-
-    const parsePower = (): number => {
-      const base = parsePostfix();
-      if (peek()?.type === 'op' && peek()!.value === '^') {
-        consume();
-        const exponent = parseUnary();
-        const result = Math.pow(base, exponent);
-        if (!Number.isFinite(result)) {
-          throw new Error('Math error (invalid power)');
-        }
-        return result;
-      }
-      return base;
-    };
-
-    const parsePostfix = (): number => {
-      let val = parsePrimary();
-      while (peek()?.type === 'postfix') {
-        const op = consume().value;
-        if (op === '%') {
-          val = val / 100;
-        } else if (op === '!') {
-          val = factorial(val);
-        }
-      }
-      return val;
-    };
-
-    const applyFunction = (fnName: string, arg: number): number => {
-      switch (fnName) {
-        case 'sin':
-          return Math.sin(toRad(arg));
-        case 'cos':
-          return Math.cos(toRad(arg));
-        case 'tan': {
-          if (angleMode === 'DEG' && Math.abs(((arg - 90) % 180 + 180) % 180) < 1e-12) {
-            throw new Error('tan(90°) is undefined');
-          }
-          const res = Math.tan(toRad(arg));
-          if (!Number.isFinite(res) || Math.abs(res) > 1e14) {
-            throw new Error('Undefined tangent value');
-          }
-          return res;
-        }
-        case 'asin':
-          if (arg < -1 || arg > 1) throw new Error('asin domain is [-1, 1]');
-          return fromRad(Math.asin(arg));
-        case 'acos':
-          if (arg < -1 || arg > 1) throw new Error('acos domain is [-1, 1]');
-          return fromRad(Math.acos(arg));
-        case 'atan':
-          return fromRad(Math.atan(arg));
-        case 'log':
-          if (arg <= 0) throw new Error('log requires positive number');
-          return Math.log10(arg);
-        case 'ln':
-          if (arg <= 0) throw new Error('ln requires positive number');
-          return Math.log(arg);
-        case 'sqrt':
-          if (arg < 0) throw new Error('Square root of negative number');
-          return Math.sqrt(arg);
-        case 'cbrt':
-          return Math.cbrt(arg);
-        case 'abs':
-          return Math.abs(arg);
-        case 'exp':
-          return Math.exp(arg);
-        default:
-          throw new Error(`Unsupported function: ${fnName}`);
-      }
-    };
-
-    const parsePrimary = (): number => {
-      const tok = peek();
-      if (!tok) {
-        throw new Error('Incomplete expression');
-      }
-
-      if (tok.type === 'number') {
-        consume();
-        const n = Number(tok.value);
-        if (!Number.isFinite(n)) throw new Error('Invalid number');
-        return n;
-      }
-
-      if (tok.type === 'const') {
-        consume();
-        return tok.value === 'pi' ? Math.PI : Math.E;
-      }
-
-      if (tok.type === 'func') {
-        const fnName = consume().value;
-        let arg: number;
-        if (peek()?.type === 'lparen') {
-          consume();
-          arg = parseAddSub();
-          if (peek()?.type !== 'rparen') {
-            throw new Error('Missing closing bracket');
-          }
-          consume();
-        } else {
-          arg = parseUnary();
-        }
-        const res = applyFunction(fnName, arg);
-        if (!Number.isFinite(res)) throw new Error('Math error');
-        return res;
-      }
-
-      if (tok.type === 'lparen') {
-        consume();
-        const inner = parseAddSub();
-        if (peek()?.type !== 'rparen') {
-          throw new Error('Missing closing bracket');
-        }
-        consume();
-        return inner;
-      }
-
-      throw new Error('Invalid expression');
-    };
-
-    const value = parseAddSub();
-    if (pos < tokens.length) {
-      throw new Error('Unexpected trailing input');
-    }
-
-    const formatted = formatCalculatorNumber(value);
-    return { ok: true, value, formatted };
-  } catch (err) {
+  const formatted = calculate(trimmed, angleMode, ansValue);
+  if (formatted === 'Math Error') {
     return {
       ok: false,
-      formatted: '',
-      error: err instanceof Error ? err.message : 'Math Error',
+      formatted: 'Math Error',
+      error: 'Math Error',
     };
   }
+
+  const numeric = Number(formatted);
+  return {
+    ok: true,
+    value: Number.isFinite(numeric) ? numeric : undefined,
+    formatted,
+  };
 }
+
+export { MATH_FUNCTIONS };

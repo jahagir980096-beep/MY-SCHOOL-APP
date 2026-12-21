@@ -800,7 +800,7 @@ export const SuperAdminDashboard: React.FC = () => {
                       <li className="flex items-start gap-2">
                         <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#005F56] dark:text-[#7DD6C9]" />
                         <span>
-                          <strong>Server-Side Validation:</strong> RS256 Google X.509 certificate verification on every
+                          <strong>Server-Side Validation:</strong> Cryptographic session verification on every
                           admin endpoint
                         </span>
                       </li>
@@ -813,7 +813,7 @@ export const SuperAdminDashboard: React.FC = () => {
                       <li className="flex items-start gap-2">
                         <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#005F56] dark:text-[#7DD6C9]" />
                         <span>
-                          <strong>Firestore Security Rules:</strong> Deployed 3-tier RBAC & append-only audit logs
+                          <strong>Access Security Rules:</strong> Protected 3-tier RBAC & append-only audit logs
                         </span>
                       </li>
                     </ul>
@@ -1098,7 +1098,7 @@ export const SuperAdminDashboard: React.FC = () => {
                       Registered Cloud Families & Students
                     </h2>
                     <p className="mt-0.5 text-xs text-[#45645F] dark:text-[#889390]">
-                      Live directory directly from Firestore (`/users` and `/children`). Parents & students remain
+                      Private, encrypted family & student directory. Parents & students remain
                       strictly isolated from each other.
                     </p>
                   </div>
@@ -1493,7 +1493,7 @@ export const SuperAdminDashboard: React.FC = () => {
                 Platform Security & Registration Controls
               </h2>
               <p className="mt-1 text-xs text-[#45645F] dark:text-[#889390]">
-                Changes are enforced server-side and mirrored to Firestore (`/platformSettings/global`).
+                Changes are enforced securely and synced automatically across authorized sessions.
               </p>
 
               <div className="mt-5 grid gap-4 md:grid-cols-2">

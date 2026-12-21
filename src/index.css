@@ -76,7 +76,10 @@
   }
 
   html,
-  body {
+  body,
+  #root {
+    min-height: 100dvh;
+    width: 100%;
     max-width: 100%;
     overflow-x: clip;
     -webkit-text-size-adjust: 100%;
@@ -97,8 +100,41 @@
     color: var(--mss-on-surface);
   }
 
+  input,
+  textarea,
+  select {
+    scroll-margin-bottom: 6.5rem;
+    scroll-margin-top: 5rem;
+  }
+
+  .safe-top-bar {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+
   .safe-bottom-nav {
     padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+
+  .safe-mobile-footer-pb {
+    padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .safe-toast-bottom {
+    bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  @media (min-width: 1024px) {
+    .safe-mobile-footer-pb {
+      padding-bottom: 0.625rem;
+    }
+
+    .safe-toast-bottom {
+      bottom: 1.25rem;
+    }
   }
 
   h1, h2, h3, h4, .font-display {

@@ -44,17 +44,20 @@ export const SmartCalculatorPanel: React.FC<SmartCalculatorPanelProps> = ({
   const [angleMode, setAngleMode] = useState<CalculatorAngleMode>('DEG');
   const [showHistory, setShowHistory] = useState<boolean>(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [lastAns, setLastAns] = useState<string>('0');
+  const [memoryValue, setMemoryValue] = useState<string>('0');
+  const [hasMemory, setHasMemory] = useState<boolean>(false);
   const panelRef = useRef<HTMLElement | null>(null);
 
   // Live preview of valid expressions while typing
   const livePreview = useMemo(() => {
     if (!expression.trim() || justEvaluated) return '';
     // Only show preview when expression contains an operator, function, constant, or bracket
-    if (!/[+\-×÷^%!(πe√a-z]/i.test(expression)) return '';
-    const res = evaluateCalculatorExpression(expression, angleMode);
+    if (!/[+\-×÷^%!(πe√∛²³a-z]/i.test(expression)) return '';
+    const res = evaluateCalculatorExpression(expression, angleMode, lastAns);
     if (!res.ok || res.formatted === expression) return '';
     return res.formatted;
-  }, [expression, angleMode, justEvaluated]);
+  }, [expression, angleMode, justEvaluated, lastAns]);
 
   const appendValue = useCallback(
     (val: string, isFunction = false) => {
@@ -63,7 +66,7 @@ export const SmartCalculatorPanel: React.FC<SmartCalculatorPanelProps> = ({
         if (justEvaluated) {
           setJustEvaluated(false);
           // Continue calculation if user taps an operator after "="
-          if (OPERATORS.has(val) || val === '%' || val === '²' || val === '!') {
+          if (OPERATORS.has(val) || val === '%' || val === '²' || val === '³' || val === '!') {
             return (prev || '0') + val;
           }
           // Start fresh expression on digit / function / constant / '('
@@ -104,10 +107,13 @@ export const SmartCalculatorPanel: React.FC<SmartCalculatorPanelProps> = ({
     setJustEvaluated(false);
     setExpression((prev) => {
       if (!prev) return '';
-      // Remove whole trailing function token like "sin(", "sqrt(", "asin(" cleanly
-      const fnMatch = /(asin|acos|atan|sqrt|cbrt|sin|cos|tan|log|abs|exp|ln)\($/.exec(prev);
+      // Remove whole trailing function token like "sin(", "sqrt(", "asin(", "nthRoot(" cleanly
+      const fnMatch = /(nthRoot|asin|acos|atan|sqrt|cbrt|sin|cos|tan|log|abs|exp|ln)\($/.exec(prev);
       if (fnMatch) {
         return prev.slice(0, prev.length - fnMatch[0].length);
+      }
+      if (prev.endsWith('Ans')) {
+        return prev.slice(0, -3);
       }
       return prev.slice(0, -1);
     });
@@ -132,26 +138,62 @@ export const SmartCalculatorPanel: React.FC<SmartCalculatorPanelProps> = ({
     setErrorMsg(null);
     setExpression((prev) => {
       const target = prev.trim() || '0';
-      const evalRes = evaluateCalculatorExpression(`1/(${target})`, angleMode);
+      const evalRes = evaluateCalculatorExpression(`1/(${target})`, angleMode, lastAns);
       if (!evalRes.ok) {
-        setErrorMsg(evalRes.error || 'Math Error');
+        setErrorMsg('Math Error');
         return prev;
       }
       setLastEvaluatedExpr(`1/(${target})`);
+      setLastAns(evalRes.formatted);
       setJustEvaluated(true);
       return evalRes.formatted;
     });
-  }, [angleMode]);
+  }, [angleMode, lastAns]);
+
+  const handleMemoryAction = useCallback(
+    (action: 'MC' | 'MR' | 'M+' | 'M-') => {
+      setErrorMsg(null);
+      if (action === 'MC') {
+        setMemoryValue('0');
+        setHasMemory(false);
+        return;
+      }
+      if (action === 'MR') {
+        appendValue(memoryValue);
+        return;
+      }
+      const currentExpr = expression.trim() || '0';
+      const evalRes = evaluateCalculatorExpression(currentExpr, angleMode, lastAns);
+      if (!evalRes.ok) {
+        setErrorMsg('Math Error');
+        return;
+      }
+      const op = action === 'M+' ? '+' : '-';
+      const nextMem = evaluateCalculatorExpression(
+        `(${memoryValue})${op}(${evalRes.formatted})`,
+        angleMode,
+        lastAns
+      );
+      if (!nextMem.ok) {
+        setErrorMsg('Math Error');
+        return;
+      }
+      setMemoryValue(nextMem.formatted);
+      setHasMemory(nextMem.formatted !== '0');
+    },
+    [angleMode, appendValue, expression, lastAns, memoryValue]
+  );
 
   const handleEvaluate = useCallback(() => {
     if (!expression.trim()) return;
-    const res = evaluateCalculatorExpression(expression, angleMode);
+    const res = evaluateCalculatorExpression(expression, angleMode, lastAns);
     if (!res.ok) {
-      setErrorMsg(res.error || 'Math Error');
+      setErrorMsg('Math Error');
       return;
     }
     setErrorMsg(null);
     setLastEvaluatedExpr(expression);
+    setLastAns(res.formatted);
     setExpression(res.formatted);
     setJustEvaluated(true);
     setHistory((prev) =>
@@ -164,7 +206,7 @@ export const SmartCalculatorPanel: React.FC<SmartCalculatorPanelProps> = ({
         ...prev,
       ].slice(0, 15)
     );
-  }, [expression, angleMode]);
+  }, [expression, angleMode, lastAns]);
 
   // Keyboard support (numbers, operators, Enter/=, Backspace, Delete, ESC to close)
   useEffect(() => {
@@ -221,6 +263,9 @@ export const SmartCalculatorPanel: React.FC<SmartCalculatorPanelProps> = ({
       } else if (key === '!') {
         e.preventDefault();
         appendValue('!');
+      } else if (key === ',') {
+        e.preventDefault();
+        appendValue(',');
       } else if (key === 'Enter' || key === '=') {
         e.preventDefault();
         handleEvaluate();
@@ -448,6 +493,17 @@ export const SmartCalculatorPanel: React.FC<SmartCalculatorPanelProps> = ({
             <button type="button" onClick={() => appendValue('!')} className={btnSci}>n!</button>
             <button type="button" onClick={handleReciprocal} className={btnSci}>1/x</button>
             <button type="button" onClick={() => appendValue('abs', true)} className={btnSci}>|x|</button>
+
+            <button type="button" onClick={() => appendValue('³')} className={btnSci}>x³</button>
+            <button type="button" onClick={() => appendValue('nthRoot', true)} title="nthRoot(x,n)" className={btnSci}>ⁿ√x</button>
+            <button type="button" onClick={() => handleMemoryAction('MC')} className={btnSci}>MC</button>
+            <button type="button" onClick={() => handleMemoryAction('MR')} className={`${btnSci} ${hasMemory ? 'ring-1 ring-indigo-400' : ''}`}>MR</button>
+            <button type="button" onClick={() => appendValue('Ans')} className={btnSci}>Ans</button>
+            <button type="button" onClick={() => handleMemoryAction('M+')} className={btnSci}>M+</button>
+            <button type="button" onClick={() => handleMemoryAction('M-')} className={btnSci}>M−</button>
+            <button type="button" onClick={() => appendValue('cbrt', true)} className={btnSci}>∛x</button>
+            <button type="button" onClick={() => appendValue(',')} className={btnSci}>,</button>
+            <button type="button" onClick={() => appendValue('e+')} title="Scientific Notation" className={btnSci}>EE</button>
           </div>
         )}
 

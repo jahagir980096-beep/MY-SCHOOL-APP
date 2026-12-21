@@ -10,7 +10,9 @@ import {
   Heart,
   HelpCircle,
   Keyboard,
+  Languages,
   Lightbulb,
+  MessageSquareText,
   Mic,
   Play,
   Rocket,
@@ -47,9 +49,14 @@ import {
 } from '../lib/mathArenaData';
 import { HELLO_ENGLISH_TOTAL_COUNT } from '../lib/helloEnglishData';
 import { speakTextHybrid, stopSpeaking } from '../lib/voiceAndAi';
+import { ArabicCounting1000View } from './ArabicCounting1000View';
+import { DailyEnglish1000View } from './DailyEnglish1000View';
+import { DAILY_ENGLISH_TOTAL_COUNT } from '../lib/dailyEnglishData';
 
 type GameId =
   | 'hub'
+  | 'arabic-counting-1000'
+  | 'daily-english-1000'
   | 'math-1000-practice'
   | 'math-levels'
   | 'math-rocket'
@@ -71,6 +78,8 @@ interface ArcadeStats {
 const DEFAULT_STATS: ArcadeStats = {
   totalStars: 0,
   bestScores: {
+    'arabic-counting-1000': 0,
+    'daily-english-1000': 0,
     'math-1000-practice': 0,
     'math-levels': 0,
     'math-rocket': 0,
@@ -1352,6 +1361,19 @@ export const GamesArcadeView: React.FC = () => {
     accentText: string;
   }> = [
     {
+      id: 'arabic-counting-1000',
+      titleNe: 'अरबी गन्ती सिकाइ (१–१००० · AR·NE·EN·UR)',
+      titleEn: 'Arabic Counting 1–1000 (AR · NE · EN · UR)',
+      titleUr: 'عربی گنتی (۱–۱۰۰۰ · AR·NE·EN·UR)',
+      descNe: '१ देखि १००० सम्म प्रत्येक सङ्ख्या: अरबी शब्द (RTL), नेपाली उच्चारण, नेपाली, अङ्ग्रेजी र उर्दू अर्थ, आवाज, सर्च र क्विज!',
+      descEn: 'Complete 1–1000 Arabic counting with Devanagari pronunciation, Nepali, English & Urdu meanings, audio, lessons & quiz.',
+      descUr: '۱ تا ۱۰۰۰ مکمل عربی گنتی مع نیپالی تلفظ، نیپالی، انگلش اور اردو ترجمہ، آواز، تلاش اور کوئز!',
+      tag: '1–1000 · Audio + Quiz',
+      icon: Languages,
+      accentBg: 'bg-amber-100 dark:bg-amber-950/55',
+      accentText: 'text-amber-800 dark:text-amber-300',
+    },
+    {
       id: 'math-1000-practice',
       titleNe: '१,२००+ गणित र शब्द समस्या (नेपाली आवाज)',
       titleEn: '1,200+ Random Math & Word Problems',
@@ -1444,6 +1466,19 @@ export const GamesArcadeView: React.FC = () => {
     accentBg: string;
     accentText: string;
   }> = [
+    {
+      id: 'daily-english-1000',
+      titleNe: `दैनिक अंग्रेजी वाक्य (${DAILY_ENGLISH_TOTAL_COUNT}+ टेक्स्ट + आवाज)`,
+      titleEn: `Daily Use English Sentences (${DAILY_ENGLISH_TOTAL_COUNT}+ Text)`,
+      titleUr: `روزمرہ انگریزی جملے (${DAILY_ENGLISH_TOTAL_COUNT}+ متن)`,
+      descNe: 'तपाईंको २९ वाक्य चार्ट सहित १,२४५ वास्तविक वाक्य: नेपाली — English — (नेपाली उच्चारण), उर्दू अर्थ, सर्च, कपी, अडियो र क्विज!',
+      descEn: 'All 29 chart sentences + 1,216 everyday phrases in selectable text with Devanagari pronunciation, Urdu, audio & quiz.',
+      descUr: 'آپ کے ۲۹ جملوں سمیت ۱,۲۴۵ روزمرہ جملے نیپالی، انگریزی تلفظ، اردو ترجمہ، آواز اور کوئز کے ساتھ۔',
+      tag: `${DAILY_ENGLISH_TOTAL_COUNT}+ Sentences`,
+      icon: MessageSquareText,
+      accentBg: 'bg-amber-100 dark:bg-amber-950/50',
+      accentText: 'text-amber-800 dark:text-amber-300',
+    },
     {
       id: 'typing-meteor',
       titleNe: 'टाइपिङ उल्का खेल',
@@ -1712,6 +1747,20 @@ export const GamesArcadeView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* ARABIC COUNTING 1–1000 LEARNING SYSTEM                                */}
+      {/* ===================================================================== */}
+      {activeGame === 'arabic-counting-1000' && (
+        <ArabicCounting1000View onBack={() => setActiveGame('hub')} />
+      )}
+
+      {/* ===================================================================== */}
+      {/* DAILY USE ENGLISH SENTENCES 1,245+ (TEXT + AUDIO + QUIZ)              */}
+      {/* ===================================================================== */}
+      {activeGame === 'daily-english-1000' && (
+        <DailyEnglish1000View onBack={() => setActiveGame('hub')} />
       )}
 
       {/* ===================================================================== */}
