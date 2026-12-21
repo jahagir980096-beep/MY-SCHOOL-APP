@@ -3829,6 +3829,17 @@ export class ErrorOverlay extends BaseHTMLElement {}
 `);
     });
 
+    app.use('/node_modules/.vite', (_req, res, next) => {
+      const origSetHeader = res.setHeader.bind(res);
+      res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+        if (name.toLowerCase() === 'cache-control') {
+          return origSetHeader(name, 'no-cache');
+        }
+        return origSetHeader(name, value);
+      }) as typeof res.setHeader;
+      origSetHeader('Cache-Control', 'no-cache');
+      next();
+    });
     app.use(vite.middlewares);
   } else {
     const bundledPkgVersion = readPackageVersion();

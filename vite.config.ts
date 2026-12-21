@@ -7,7 +7,7 @@ import { defineConfig } from 'vite';
 
 const rootDir = import.meta.dirname ?? path.dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
   let pkgVersion = '1.0.0';
   try {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(rootDir, 'package.json'), 'utf8')) as {
@@ -21,7 +21,7 @@ export default defineConfig(() => {
   const buildNumber = `${maj}.${min}.${pat}-b${Number(maj) * 1000 + Number(min) * 100 + Number(pat) + 100}`;
 
   return {
-    base: './',
+    base: command === 'build' ? './' : '/',
     define: {
       __APP_VERSION__: JSON.stringify(pkgVersion),
       __APP_BUILD_NUMBER__: JSON.stringify(buildNumber),
@@ -47,9 +47,25 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(rootDir, '.'),
       },
+      dedupe: ['react', 'react-dom', 'react-is'],
     },
     optimizeDeps: {
-      include: ['pdfjs-dist/legacy/build/pdf.mjs'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-is',
+        'lucide-react',
+        'recharts',
+        'mathjs',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+        'pdfjs-dist/legacy/build/pdf.mjs',
+        'tesseract.js',
+      ],
     },
     build: {
       target: 'es2022',
