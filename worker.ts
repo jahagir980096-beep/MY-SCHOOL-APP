@@ -10,6 +10,7 @@ interface WorkerAssetsBinding {
 
 interface WorkerEnv {
   ASSETS?: WorkerAssetsBinding;
+  GEMINI_API_KEY?: string;
 }
 
 interface WorkerExecutionContext {
@@ -601,6 +602,723 @@ async function handleCdcSearch(request: Request): Promise<Response> {
   }
 }
 
+const GEMINI_INTERACTIONS_V1BETA_URL =
+  'https://generativelanguage.googleapis.com/v1beta/interactions';
+const ALLOWED_AI_LANGS = new Set(['en', 'ne', 'both']);
+const ALLOWED_TTS_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/webm;codecs=opus',
+  'audio/ogg',
+  'audio/ogg;codecs=opus',
+  'audio/mp4',
+  'audio/aac',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/flac',
+]);
+
+const EDGE_AI_RATE_WINDOW_MS = 60_000;
+const EDGE_AI_RATE_MAX = 36;
+const EDGE_TTS_RATE_MAX = 180;
+const edgeAiRateBuckets = new Map<string, number[]>();
+const edgeTtsRateBuckets = new Map<string, number[]>();
+
+function getEdgeGeminiKey(env: WorkerEnv): string {
+  return typeof env.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
+}
+
+function checkEdgeRateLimit(
+  buckets: Map<string, number[]>,
+  maxRequests: number,
+  request: Request
+): { allowed: boolean; retryAfterSec: number } {
+  const ip = (request.headers.get('CF-Connecting-IP') || 'edge').slice(0, 64);
+  const now = Date.now();
+  const prev = buckets.get(ip) || [];
+  const recent = prev.filter((ts) => now - ts < EDGE_AI_RATE_WINDOW_MS);
+  if (recent.length >= maxRequests) {
+    buckets.set(ip, recent);
+    const oldest = recent[0] || now;
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((EDGE_AI_RATE_WINDOW_MS - (now - oldest)) / 1000)),
+    };
+  }
+  recent.push(now);
+  buckets.set(ip, recent);
+  if (buckets.size > 500) {
+    const firstKey = buckets.keys().next().value;
+    if (firstKey) buckets.delete(firstKey);
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function normalizeEdgeAudioMime(mime: unknown): string {
+  if (typeof mime !== 'string') return 'audio/webm';
+  const lowered = mime.trim().toLowerCase();
+  const cleaned = lowered.split(';')[0].trim();
+  if (cleaned === 'audio/x-wav') return 'audio/wav';
+  if (cleaned === 'audio/m4a' || cleaned === 'audio/x-m4a') return 'audio/mp4';
+  if (ALLOWED_AUDIO_MIMES.has(lowered) || ALLOWED_AUDIO_MIMES.has(cleaned)) {
+    return cleaned;
+  }
+  return 'audio/webm';
+}
+
+function safeEdgeAiError(err: unknown): string {
+  const msg = err instanceof Error ? err.message || '' : '';
+  if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+    return 'Google Gemini service key is missing or invalid on the server.';
+  }
+  if (/RESOURCE_EXHAUSTED|\b429\b|quota|rate limit/i.test(msg)) {
+    return 'Voice & study service usage limit reached temporarily. Please try again in a moment.';
+  }
+  if (/abort|timed out|timeout/i.test(msg)) {
+    return 'Connection timed out. Please check your internet and try again.';
+  }
+  return 'Study request failed.';
+}
+
+interface InteractionContentPart {
+  type?: string;
+  text?: string;
+  data?: string;
+  mime_type?: string;
+}
+
+interface InteractionStep {
+  type?: string;
+  content?: InteractionContentPart[];
+}
+
+interface InteractionRestResponse {
+  output_text?: string;
+  output_audio?: { data?: string; mime_type?: string };
+  steps?: InteractionStep[];
+  error?: { message?: string; status?: string; code?: number };
+}
+
+function extractInteractionText(data: InteractionRestResponse): string {
+  if (typeof data.output_text === 'string' && data.output_text.trim()) {
+    return data.output_text;
+  }
+  const steps = Array.isArray(data.steps) ? data.steps : [];
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i];
+    if (step?.type === 'model_output' && Array.isArray(step.content)) {
+      const joined = step.content
+        .filter((c) => c?.type === 'text' && typeof c.text === 'string')
+        .map((c) => c.text as string)
+        .join('');
+      if (joined.trim()) return joined;
+    }
+  }
+  return '';
+}
+
+function extractInteractionAudio(
+  data: InteractionRestResponse
+): { data: string; mime_type?: string } | null {
+  if (data.output_audio?.data) {
+    return { data: data.output_audio.data, mime_type: data.output_audio.mime_type };
+  }
+  const steps = Array.isArray(data.steps) ? data.steps : [];
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i];
+    if (step?.type === 'model_output' && Array.isArray(step.content)) {
+      for (let j = step.content.length - 1; j >= 0; j--) {
+        const part = step.content[j];
+        if (part?.type === 'audio' && typeof part.data === 'string' && part.data.length > 0) {
+          return { data: part.data, mime_type: part.mime_type };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function bytesToBase64Edge(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function wrapEdgePcmAsWavIfNeeded(b64: string, mime?: string): string {
+  const binary = atob(b64);
+  const len = binary.length;
+  const pcm = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    pcm[i] = binary.charCodeAt(i);
+  }
+  const hasRiff =
+    pcm.byteLength >= 12 &&
+    pcm[0] === 0x52 &&
+    pcm[1] === 0x49 &&
+    pcm[2] === 0x46 &&
+    pcm[3] === 0x46;
+  if (hasRiff || (mime && mime.includes('wav') && pcm.byteLength >= 44)) {
+    return b64;
+  }
+  // Wrap headerless 24kHz mono 16-bit LE PCM in a valid 44-byte RIFF/WAVE header
+  const sampleRate = 24000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const out = new Uint8Array(44 + pcm.byteLength);
+  const view = new DataView(out.buffer);
+  out.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  view.setUint32(4, 36 + pcm.byteLength, true);
+  out.set([0x57, 0x41, 0x56, 0x45], 8); // WAVE
+  out.set([0x66, 0x6d, 0x74, 0x20], 12); // fmt 
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  out.set([0x64, 0x61, 0x74, 0x61], 36); // data
+  view.setUint32(40, pcm.byteLength, true);
+  out.set(pcm, 44);
+  return bytesToBase64Edge(out);
+}
+
+async function callGeminiInteractions(
+  apiKey: string,
+  payload: Record<string, unknown>,
+  timeoutMs: number
+): Promise<InteractionRestResponse> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(GEMINI_INTERACTIONS_V1BETA_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+        'User-Agent': 'aistudio-build',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const text = await resp.text();
+    let parsed: InteractionRestResponse = {};
+    try {
+      parsed = JSON.parse(text) as InteractionRestResponse;
+    } catch {
+      parsed = {};
+    }
+    if (!resp.ok) {
+      const errMsg = parsed.error?.message || `Gemini HTTP ${resp.status}`;
+      throw new Error(`${resp.status} ${parsed.error?.status || ''} ${errMsg}`.trim());
+    }
+    return parsed;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function generateEdgeJsonWithFallback(params: {
+  apiKey: string;
+  input: string;
+  systemInstruction: string;
+  schema: Record<string, unknown>;
+  timeoutMs?: number;
+}): Promise<string> {
+  const attempts: Array<{ model: string; thinking_level: 'low' | 'minimal' }> = [
+    { model: 'gemini-4-hydrogen', thinking_level: 'low' },
+    { model: 'gemini-3.5-flash-lite', thinking_level: 'minimal' },
+  ];
+  let lastErr: unknown;
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    try {
+      const res = await callGeminiInteractions(
+        params.apiKey,
+        {
+          model: attempt.model,
+          input: params.input,
+          system_instruction: params.systemInstruction,
+          generation_config: { thinking_level: attempt.thinking_level },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: params.schema,
+          },
+          store: false,
+        },
+        params.timeoutMs ?? 18_000
+      );
+      const out = extractInteractionText(res).trim();
+      if (out) return out;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : '';
+      const isTransient = /\b(503|429)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|abort|timeout/i.test(msg);
+      if (!isTransient && i === attempts.length - 1) throw err;
+    }
+  }
+  throw lastErr ?? new Error('Online study generation unavailable.');
+}
+
+async function handleEdgeAiTranscribe(request: Request, env: WorkerEnv): Promise<Response> {
+  try {
+    const limit = checkEdgeRateLimit(edgeAiRateBuckets, EDGE_AI_RATE_MAX, request);
+    if (!limit.allowed) {
+      return jsonResponse(
+        { error: `Voice limit reached temporarily. Retry in ${limit.retryAfterSec}s.` },
+        429
+      );
+    }
+    const apiKey = getEdgeGeminiKey(env);
+    if (!apiKey) {
+      return jsonResponse(
+        { error: 'Online voice recognition service is not configured on Cloudflare (GEMINI_API_KEY secret missing).' },
+        503
+      );
+    }
+
+    let body: { audioBase64?: unknown; mimeType?: unknown; language?: unknown };
+    try {
+      body = (await request.json()) as {
+        audioBase64?: unknown;
+        mimeType?: unknown;
+        language?: unknown;
+      };
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON request payload.' }, 400);
+    }
+
+    const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    if (!audioBase64 || audioBase64.length < 32 || audioBase64.length > 12_000_000) {
+      return jsonResponse({ error: 'Valid recorded audio is required.' }, 400);
+    }
+
+    const mimeType = normalizeEdgeAudioMime(body.mimeType);
+    const rawLang = typeof body.language === 'string' ? body.language.trim().toLowerCase() : 'ne';
+    const language = rawLang === 'en' || rawLang === 'ur' || rawLang === 'ar' || rawLang === 'ne' ? rawLang : 'ne';
+
+    const instruction =
+      language === 'ne'
+        ? 'Transcribe the exact spoken words accurately into Nepali Devanagari script (नेपाली देवनागरी). If the speaker clearly speaks English words or sentences, write them accurately in English. Return ONLY the clean spoken text with proper punctuation, nothing else. If there is only silence or background noise with no speech, return an empty response.'
+        : language === 'ur'
+          ? 'Transcribe the exact spoken words accurately into Urdu script (اردو) or English if spoken in English. Return ONLY the clean spoken text, nothing else. If there is only silence or background noise, return an empty response.'
+          : language === 'ar'
+            ? 'Transcribe the exact spoken words accurately into Arabic script (العربية). Return ONLY the clean spoken text, nothing else. If there is only silence or background noise, return an empty response.'
+            : 'Transcribe the exact spoken words accurately into clean English (or Nepali Devanagari if the speaker clearly speaks Nepali). Return ONLY the clean spoken text with proper punctuation, nothing else. If there is only silence or background noise with no speech, return an empty response.';
+
+    const attempts: Array<{ model: string; timeoutMs: number; thinkingLevel?: 'minimal' | 'low' }> = [
+      { model: 'gemini-3.5-transcribe', timeoutMs: 11_000 },
+      { model: 'gemini-4-hydrogen', timeoutMs: 10_000, thinkingLevel: 'low' },
+      { model: 'gemini-helium', timeoutMs: 9_000, thinkingLevel: 'minimal' },
+    ];
+
+    let transcript = '';
+    let usedModel = '';
+    let lastErr: unknown;
+
+    for (const attempt of attempts) {
+      try {
+        const payload: Record<string, unknown> = {
+          model: attempt.model,
+          input: [
+            { type: 'audio', data: audioBase64, mime_type: mimeType },
+            { type: 'text', text: instruction },
+          ],
+          store: false,
+        };
+        if (attempt.thinkingLevel) {
+          payload.generation_config = { thinking_level: attempt.thinkingLevel };
+        }
+        const res = await callGeminiInteractions(apiKey, payload, attempt.timeoutMs);
+        const rawOut = extractInteractionText(res)
+          .replace(/^\s*["'“”]+|["'“”]+\s*$/g, '')
+          .replace(/^\[?(?:silence|no speech|inaudible|background noise|music|applause)\]?\.?$/gi, '')
+          .trim();
+
+        if (/^\[[^\]]{1,40}\]$/.test(rawOut) || /^\([^)]{1,40}\)$/.test(rawOut)) {
+          transcript = '';
+          usedModel = attempt.model;
+          break;
+        }
+        if (rawOut) {
+          transcript = rawOut;
+          usedModel = attempt.model;
+          break;
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    if (!usedModel && lastErr) {
+      const msg = lastErr instanceof Error ? lastErr.message : '';
+      const status = /RESOURCE_EXHAUSTED|\b429\b/i.test(msg) ? 429 : 500;
+      return jsonResponse({ error: safeEdgeAiError(lastErr) }, status);
+    }
+
+    return jsonResponse({
+      transcript,
+      language,
+      provider: 'google-gemini',
+      model: usedModel || 'gemini-3.5-transcribe',
+    });
+  } catch (err) {
+    return jsonResponse({ error: safeEdgeAiError(err) }, 500);
+  }
+}
+
+async function handleEdgeAiTts(request: Request, env: WorkerEnv): Promise<Response> {
+  try {
+    const apiKey = getEdgeGeminiKey(env);
+    if (!apiKey) {
+      return jsonResponse(
+        {
+          error: 'Google Online Voice service is not configured on Cloudflare (GEMINI_API_KEY secret missing).',
+          code: 'TTS_NOT_CONFIGURED',
+        },
+        503
+      );
+    }
+
+    let body: { text?: unknown; language?: unknown; voiceName?: unknown };
+    try {
+      body = (await request.json()) as {
+        text?: unknown;
+        language?: unknown;
+        voiceName?: unknown;
+      };
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON request payload.' }, 400);
+    }
+
+    const rawText = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!rawText) {
+      return jsonResponse({ error: 'Text is required for speech.', code: 'TEXT_REQUIRED' }, 400);
+    }
+
+    const language =
+      body.language === 'ne' || body.language === 'ur' || body.language === 'ar'
+        ? body.language
+        : 'en';
+    const cleanText = rawText
+      .replace(/[#*_`~<>|\\]/g, ' ')
+      .replace(/https?:\/\/\S+/g, ' ')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+      .replace(/।\s*/g, '। ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1600);
+
+    if (!cleanText) {
+      return jsonResponse({ error: 'Speakable text is required.', code: 'TEXT_REQUIRED' }, 400);
+    }
+
+    const voiceName =
+      typeof body.voiceName === 'string' && ALLOWED_TTS_VOICES.has(body.voiceName)
+        ? body.voiceName
+        : 'Kore';
+    const bcp47Language =
+      language === 'ne'
+        ? 'ne-NP'
+        : language === 'ur'
+          ? 'ur-PK'
+          : language === 'ar'
+            ? 'ar-SA'
+            : 'en-US';
+
+    const limit = checkEdgeRateLimit(edgeTtsRateBuckets, EDGE_TTS_RATE_MAX, request);
+    if (!limit.allowed) {
+      return jsonResponse(
+        { error: `Voice limit reached temporarily. Retry in ${limit.retryAfterSec}s.` },
+        429
+      );
+    }
+
+    const style =
+      language === 'ne'
+        ? 'Natural, crystal-clear native Nepali speaker (नेपाली भाषा, no Hindi accent) with a warm, calm, friendly teacher tone, crisp Nepali consonant/vowel pronunciation, steady natural pacing, and a brief clear pause at each । mark.'
+        : language === 'ur'
+          ? 'Natural, crystal-clear native Urdu speaker with a warm, respectful teacher tone, accurate Urdu articulation, steady pacing, and a brief clear pause at each ۔ mark.'
+          : language === 'ar'
+            ? 'Clear, respectful Arabic teacher reciting Arabic letters, words and ayat distinctly with accurate Makhraj, steady pacing, and a brief clear pause at each ۔ mark.'
+            : 'Natural, crystal-clear, warm English teacher with articulate pronunciation, steady conversational pacing, and natural pauses at punctuation.';
+
+    const ttsModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
+    let base64Audio: string | null = null;
+    let usedModel: string = ttsModels[0];
+    let lastErr: unknown;
+
+    for (const ttsModel of ttsModels) {
+      try {
+        const res = await callGeminiInteractions(
+          apiKey,
+          {
+            model: ttsModel,
+            input: [
+              {
+                type: 'text',
+                text: cleanText,
+                annotations: [{ type: 'speech_metadata', style }],
+              },
+            ],
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: [{ language: bcp47Language, voice: voiceName }],
+            },
+            store: false,
+          },
+          10_000
+        );
+        const audio = extractInteractionAudio(res);
+        if (audio?.data) {
+          base64Audio = wrapEdgePcmAsWavIfNeeded(audio.data, audio.mime_type);
+          usedModel = ttsModel;
+          break;
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    if (!base64Audio) {
+      if (lastErr) {
+        const msg = lastErr instanceof Error ? lastErr.message : '';
+        const status = /RESOURCE_EXHAUSTED|\b429\b/i.test(msg) ? 429 : 500;
+        return jsonResponse({ error: safeEdgeAiError(lastErr) }, status);
+      }
+      return jsonResponse({ error: 'No audio returned by online speech model.' }, 502);
+    }
+
+    return jsonResponse({
+      audioBase64: base64Audio,
+      mimeType: 'audio/wav',
+      language,
+      bcp47Language,
+      provider: 'google-gemini',
+      model: usedModel,
+      voiceName,
+    });
+  } catch (err) {
+    return jsonResponse({ error: safeEdgeAiError(err) }, 500);
+  }
+}
+
+async function handleEdgeAiAsk(request: Request, env: WorkerEnv): Promise<Response> {
+  try {
+    const limit = checkEdgeRateLimit(edgeAiRateBuckets, EDGE_AI_RATE_MAX, request);
+    if (!limit.allowed) {
+      return jsonResponse(
+        { error: `Please pause briefly (${limit.retryAfterSec}s) before asking another question.` },
+        429
+      );
+    }
+    const apiKey = getEdgeGeminiKey(env);
+    if (!apiKey) {
+      return jsonResponse(
+        { error: 'Online study service is not configured on Cloudflare (GEMINI_API_KEY secret missing).' },
+        503
+      );
+    }
+
+    let body: {
+      question?: unknown;
+      language?: unknown;
+      classLevel?: unknown;
+      mode?: unknown;
+      bookTitle?: unknown;
+      contextSnippets?: unknown;
+    };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON request payload.' }, 400);
+    }
+
+    const question = typeof body.question === 'string' ? body.question.trim().slice(0, 1200) : '';
+    if (!question) {
+      return jsonResponse({ error: 'Question is required.' }, 400);
+    }
+
+    const language =
+      typeof body.language === 'string' && ALLOWED_AI_LANGS.has(body.language)
+        ? body.language
+        : 'en';
+    const classLevel =
+      typeof body.classLevel === 'string' && body.classLevel.trim()
+        ? body.classLevel.trim().slice(0, 40)
+        : 'Grade 1 (कक्षा १)';
+    const mode = typeof body.mode === 'string' ? body.mode.trim().slice(0, 40) : 'answer';
+    const bookTitle = typeof body.bookTitle === 'string' ? body.bookTitle.trim().slice(0, 160) : '';
+
+    const snippetsRaw = Array.isArray(body.contextSnippets) ? body.contextSnippets : [];
+    const sanitizedSnippets = snippetsRaw
+      .slice(0, 6)
+      .map((item) => {
+        if (!item || typeof item !== 'object') return null;
+        const s = item as Record<string, unknown>;
+        const page = typeof s.pageNumber === 'number' ? Math.max(1, Math.floor(s.pageNumber)) : 1;
+        const bTitle = typeof s.bookTitle === 'string' ? s.bookTitle.slice(0, 120) : bookTitle;
+        const chTitle = typeof s.chapterTitle === 'string' ? s.chapterTitle.slice(0, 120) : '';
+        const text = typeof s.text === 'string' ? s.text.slice(0, 900) : '';
+        if (!text.trim()) return null;
+        return `[Book: ${bTitle || 'Textbook'} | Chapter: ${chTitle || 'Page ' + page} | Page ${page}]\n${text}`;
+      })
+      .filter((x): x is string => Boolean(x));
+
+    const langRule =
+      language === 'ne'
+        ? 'Respond strictly in very simple, warm, child-friendly Nepali (सरल नेपाली देवनागरी लिपि) suitable for a Nepal Grade 1 school child. Never use Hindi words where standard Nepali words exist.'
+        : language === 'both'
+          ? 'Provide the answer in very simple child-friendly English followed by warm, simple Nepali (सरल नेपाली).'
+          : 'Respond strictly in simple, child-friendly English (with easy Nepali pronunciation tips when teaching words).';
+
+    const systemInstruction = [
+      `You are a kind, encouraging primary school teacher for a ${classLevel} student following the Government of Nepal Curriculum Development Centre (CDC) syllabus in MY SMART SCHOOL.`,
+      'Always follow the Nepal CDC Grade 1 syllabus (never default to CBSE/ICSE/Common Core).',
+      langRule,
+      'Core Nepal CDC Grade 1 Teaching Rules:',
+      '1) Explain lessons simply using familiar Nepali examples (स्याउ, पेन्सिल, लालीगुराँस, गाई, डाँफे, नेपाली रूपैयाँ रू).',
+      '2) When teaching English words, give easy pronunciation guidance and keep grammar age-appropriate.',
+      '3) When teaching Mathematics, explain clearly step by step with counting objects.',
+      '4) NEVER scold the child—always encourage gently (e.g., "स्याबास!", "धेरै राम्रो प्रयास!").',
+      '5) When asking the child to practice or check understanding, ask ONLY ONE short question at a time, and give a helpful HINT before giving away the answer if the mode is "hint_quiz" or practice.',
+      '6) If the child seems stuck or asks to repeat, gently repeat the concept in simpler words and recommend a short revision.',
+      '7) Grounding rule: If official textbook excerpts are provided and answer the question, use them strictly, cite the exact textbook/page, and set foundInTextbook=true. NEVER invent official CDC textbook chapter numbers or claim supplementary AI examples are official CDC textbook pages.',
+      '8) If no matching textbook excerpt is provided, set foundInTextbook=false and give a clear, accurate, child-friendly explanation in textbookAnswer, plus a warm hint, pronunciation/example tip, or 1 gentle follow-up practice question in additionalExplanation.',
+    ].join(' ');
+
+    const promptParts = [
+      `Study Mode: ${mode}`,
+      bookTitle ? `Selected Official Textbook: ${bookTitle}` : '',
+      sanitizedSnippets.length > 0
+        ? `Official Textbook / Lesson Excerpts (Ground Truth):\n${sanitizedSnippets.join('\n\n')}`
+        : 'No matching textbook excerpts were provided; answer accurately as a helpful Nepal CDC teacher without inventing fake CDC chapter numbers.',
+      `Student Question: ${question}`,
+    ].filter(Boolean);
+
+    const rawJson = await generateEdgeJsonWithFallback({
+      apiKey,
+      input: promptParts.join('\n\n'),
+      systemInstruction,
+      schema: {
+        type: 'object',
+        properties: {
+          textbookAnswer: {
+            type: 'string',
+            description: 'Complete, accurate, student-friendly answer in the requested language.',
+          },
+          additionalExplanation: {
+            type: 'string',
+            description: 'Helpful simple example, memory tip, or short bilingual summary.',
+          },
+          foundInTextbook: {
+            type: 'boolean',
+            description: 'True if the provided textbook excerpts directly contained the answer.',
+          },
+        },
+        required: ['textbookAnswer', 'additionalExplanation', 'foundInTextbook'],
+      },
+    });
+
+    const parsed = JSON.parse(rawJson) as {
+      textbookAnswer?: string;
+      additionalExplanation?: string;
+      foundInTextbook?: boolean;
+    };
+
+    return jsonResponse({
+      textbookAnswer: parsed.textbookAnswer || 'No answer generated.',
+      additionalExplanation: parsed.additionalExplanation || '',
+      foundInTextbook: Boolean(parsed.foundInTextbook),
+      source: 'online_ai',
+    });
+  } catch (err) {
+    return jsonResponse({ error: safeEdgeAiError(err) }, 500);
+  }
+}
+
+async function handleEdgeAiTranslate(request: Request, env: WorkerEnv): Promise<Response> {
+  try {
+    const apiKey = getEdgeGeminiKey(env);
+    if (!apiKey) {
+      return jsonResponse(
+        { error: 'Online translation service is not configured on Cloudflare (GEMINI_API_KEY secret missing).' },
+        503
+      );
+    }
+
+    let body: { text?: unknown; from?: unknown; to?: unknown };
+    try {
+      body = (await request.json()) as { text?: unknown; from?: unknown; to?: unknown };
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON request payload.' }, 400);
+    }
+
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 3000) : '';
+    if (!text) {
+      return jsonResponse({ error: 'Text to translate is required.' }, 400);
+    }
+
+    const from = body.from === 'ne' ? 'ne' : 'en';
+    const to = body.to === 'en' ? 'en' : 'ne';
+    const directionText =
+      from === 'en' && to === 'ne'
+        ? 'Translate from English into natural, accurate Nepali (नेपाली देवनागरी लिपि). Never use Hindi words where standard Nepali words exist.'
+        : 'Translate from Nepali (नेपाली) into natural, accurate English.';
+
+    const rawJson = await generateEdgeJsonWithFallback({
+      apiKey,
+      input: `Translate the following text:\n\n${text}`,
+      systemInstruction: `You are an expert English-Nepali bilingual school translator. ${directionText} Provide accurate translation, easy Roman pronunciation (for Nepali output) or pronunciation guide (for English output), and 1 short school-friendly example sentence.`,
+      schema: {
+        type: 'object',
+        properties: {
+          translatedText: {
+            type: 'string',
+            description: 'The clean translated text in the target language.',
+          },
+          pronunciation: {
+            type: 'string',
+            description: 'Simple phonetic/Roman pronunciation.',
+          },
+          exampleSentence: {
+            type: 'string',
+            description: 'One short example sentence using the translated meaning.',
+          },
+        },
+        required: ['translatedText', 'pronunciation', 'exampleSentence'],
+      },
+    });
+
+    const parsed = JSON.parse(rawJson) as {
+      translatedText?: string;
+      pronunciation?: string;
+      exampleSentence?: string;
+    };
+
+    return jsonResponse({
+      translatedText: parsed.translatedText || '',
+      pronunciation: parsed.pronunciation || '',
+      exampleSentence: parsed.exampleSentence || '',
+      from,
+      to,
+      source: 'online_ai',
+    });
+  } catch (err) {
+    return jsonResponse({ error: safeEdgeAiError(err) }, 500);
+  }
+}
+
 export default {
   async fetch(
     request: Request,
@@ -612,6 +1330,47 @@ export default {
     if (url.pathname.startsWith('/api/')) {
       if (request.method === 'OPTIONS') {
         return new Response(null, { status: 204, headers: CORS_HEADERS });
+      }
+
+      if (url.pathname === '/api/health' && request.method === 'GET') {
+        return jsonResponse({
+          ok: true,
+          online: true,
+          mode: 'online-first',
+          geminiConfigured: getEdgeGeminiKey(env).length > 0,
+          embeddedElectron: false,
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      if (url.pathname === '/api/ai/status' && request.method === 'GET') {
+        return jsonResponse({
+          online: true,
+          geminiConfigured: getEdgeGeminiKey(env).length > 0,
+          provider: 'google-gemini',
+          languages: ['en', 'ne'],
+          models: {
+            text: 'gemini-4-hydrogen',
+            tts: 'gemini-3.8-flash-lite-tts',
+            transcribe: 'gemini-3.5-transcribe',
+          },
+        });
+      }
+
+      if (url.pathname === '/api/ai/transcribe' && request.method === 'POST') {
+        return handleEdgeAiTranscribe(request, env);
+      }
+
+      if (url.pathname === '/api/ai/tts' && request.method === 'POST') {
+        return handleEdgeAiTts(request, env);
+      }
+
+      if (url.pathname === '/api/ai/ask' && request.method === 'POST') {
+        return handleEdgeAiAsk(request, env);
+      }
+
+      if (url.pathname === '/api/ai/translate' && request.method === 'POST') {
+        return handleEdgeAiTranslate(request, env);
       }
 
       if (url.pathname === '/api/cdc-books/cached' && request.method === 'GET') {
