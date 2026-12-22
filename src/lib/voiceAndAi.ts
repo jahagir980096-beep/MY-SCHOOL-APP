@@ -1,6 +1,7 @@
 import { answerOfflineQuestion, type OfflineTutorResponse } from './offlineEngine';
 import { nepaliToPhoneticRoman, translateOfflineFromDictionary } from './offlineDictionary';
 import { retrieveRelevantChunks } from './rag';
+import { canReachHttpApi, resolveApiUrl } from './apiBase';
 import type { Citation, StudyLanguage, TextChunk } from '../types';
 
 export interface OnlineAiStatus {
@@ -51,11 +52,12 @@ export async function refreshOnlineAiStatus(): Promise<OnlineAiStatus> {
   const browserOnline = typeof navigator !== 'undefined' ? navigator.onLine : false;
   let serverAiReady = false;
 
-  if (browserOnline && typeof window !== 'undefined' && window.location.protocol !== 'file:') {
+  const statusUrl = resolveApiUrl('/api/ai/status');
+  if (browserOnline && canReachHttpApi(statusUrl)) {
     try {
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 3000);
-      const res = await fetch('/api/ai/status', {
+      const res = await fetch(statusUrl, {
         method: 'GET',
         cache: 'no-store',
         signal: controller.signal,
@@ -1047,7 +1049,7 @@ async function fetchGoogleGeminiTtsBase64(
       try {
         const controller = new AbortController();
         timer = window.setTimeout(() => controller.abort(), 28_000);
-        const res = await fetch('/api/ai/tts', {
+        const res = await fetch(resolveApiUrl('/api/ai/tts'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2183,7 +2185,7 @@ async function sendAudioToOnlineTranscribe(
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 24_000);
   try {
-    const res = await fetch('/api/ai/transcribe', {
+    const res = await fetch(resolveApiUrl('/api/ai/transcribe'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ audioBase64, mimeType, language }),
@@ -2624,7 +2626,7 @@ export async function translateEnglishNepali(params: {
 
   if (status.serverAiReady) {
     try {
-      const res = await fetch('/api/ai/translate', {
+      const res = await fetch(resolveApiUrl('/api/ai/translate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: trimmed, from, to }),
@@ -2878,7 +2880,7 @@ export async function askHybridQuestion(params: {
 
   if (status.serverAiReady) {
     try {
-      const res = await fetch('/api/ai/ask', {
+      const res = await fetch(resolveApiUrl('/api/ai/ask'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

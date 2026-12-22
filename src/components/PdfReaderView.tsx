@@ -76,6 +76,7 @@ import { CancelConfirmDialog } from './CancelConfirmDialog';
 import { CdcIllustratedBookView } from './CdcIllustratedBookView';
 import { getBundledCdcTextbook } from '../lib/cdcBundledTextbooks';
 import { speakAssistantFast, subscribeVoiceAction } from '../lib/voiceAssistantEngine';
+import { resolveApiUrl } from '../lib/apiBase';
 import type { HighlightItem, StudyLanguage, TextChunk } from '../types';
 
 if (typeof window !== 'undefined' && typeof pdfWorkerUrl === 'string' && pdfWorkerUrl.length > 0) {
@@ -1152,7 +1153,7 @@ export const PdfReaderView: React.FC = () => {
       const timer = window.setTimeout(() => controller.abort(), 30_000);
       let resp: Response;
       try {
-        resp = await fetch('/api/ai/extract-page-text', {
+        resp = await fetch(resolveApiUrl('/api/ai/extract-page-text'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

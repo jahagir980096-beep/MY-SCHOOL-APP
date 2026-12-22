@@ -11,6 +11,7 @@ interface WorkerAssetsBinding {
 interface WorkerEnv {
   ASSETS?: WorkerAssetsBinding;
   GEMINI_API_KEY?: string;
+  GOOGLE_API_KEY?: string;
 }
 
 interface WorkerExecutionContext {
@@ -631,7 +632,9 @@ const edgeTtsCache = new Map<string, string>();
 const EDGE_TTS_CACHE_MAX = 60;
 
 function getEdgeGeminiKey(env: WorkerEnv): string {
-  return typeof env.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
+  const primary = typeof env.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
+  if (primary) return primary;
+  return typeof env.GOOGLE_API_KEY === 'string' ? env.GOOGLE_API_KEY.trim() : '';
 }
 
 function checkEdgeRateLimit(
