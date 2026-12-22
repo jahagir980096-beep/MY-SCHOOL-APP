@@ -3,6 +3,10 @@ const fs = require('fs');
 const { app, BrowserWindow, session, Menu, ipcMain, dialog, powerMonitor } = require('electron');
 const { ElectronSilentBackupManager } = require('./silentBackup.cjs');
 
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.mysmartschool.desktop');
+}
+
 // Dedicated persistent user data directory (completely outside installation directory)
 // so ZIP & EXE updates NEVER overwrite or delete student, parent, teacher, or PDF data.
 const persistentUserDataDir = path.join(
@@ -180,11 +184,12 @@ function createMainWindow() {
     minWidth: 1024,
     minHeight: 640,
     show: false,
-    title: 'MY SMART SCHOOL · Online-First Study Platform',
+    title: 'MY SMART SCHOOL',
     icon:
-      isRuntimeOverlayNewerThanBundle(app.getPath('userData')) &&
-      fs.existsSync(path.join(app.getPath('userData'), 'app-runtime', 'public', 'pwa-512x512.png'))
-        ? path.join(app.getPath('userData'), 'app-runtime', 'public', 'pwa-512x512.png')
+      process.platform === 'win32'
+        ? app.isPackaged
+          ? path.join(process.resourcesPath, 'icon.ico')
+          : path.join(__dirname, '..', 'public', 'icon.ico')
         : path.join(__dirname, '..', 'public', 'pwa-512x512.png'),
     autoHideMenuBar: true,
     backgroundColor: '#EFF6FF',

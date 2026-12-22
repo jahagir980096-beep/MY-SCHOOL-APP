@@ -18,6 +18,8 @@ on:
         default: true
         type: boolean
   push:
+    branches:
+      - main
     tags:
       - 'v*'
 
@@ -34,22 +36,24 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Install dependencies
         run: npm ci
@@ -66,17 +70,40 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Prepare versioned APK filename
+      - name: Verify Android APK branding and signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="android/app/build/outputs/apk/debug/app-debug.apk"
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$aapt"
+          test -x "$apksigner"
+
+          "$aapt" dump badging "$apk" | tee "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fq "package: name='com.jahagir.mysmartschool'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fq "application-label:'MY SMART SCHOOL'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fq "versionName='1.1.3-b${GITHUB_RUN_NUMBER}'" "$RUNNER_TEMP/apk-badging.txt"
+
+          entries="$(unzip -Z1 "$apk")"
+          grep -Fxq 'res/mipmap-anydpi-v26/ic_launcher.xml' <<< "$entries"
+          for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            grep -Eq "^res/mipmap-${density}(-[^/]*)?/ic_launcher.png$" <<< "$entries"
+          done
+          splash_count="$(grep -Ec '^res/drawable(-land|-port)?(-(mdpi|hdpi|xhdpi|xxhdpi|xxxhdpi))?(-v[0-9]+)?/splash.png$' <<< "$entries")"
+          test "$splash_count" -ge 11
+          unzip -p "$apk" assets/public/my-smart-school-logo.png | cmp - public/my-smart-school-logo.png
+          "$apksigner" verify --verbose "$apk"
+
+      - name: Prepare branded APK filename
         id: apk_meta
         run: |
-          VERSION=$(node -p "require('./package.json').version")
-          RUN_NO="${{ github.run_number }}"
-          OUT_NAME="MY-SMART-SCHOOL-${VERSION}-b${RUN_NO}.apk"
+          OUT_NAME="MY-SMART-SCHOOL.apk"
           cp android/app/build/outputs/apk/debug/app-debug.apk "android/app/build/outputs/apk/debug/${OUT_NAME}"
           echo "apk_path=android/app/build/outputs/apk/debug/${OUT_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MY-SMART-SCHOOL-Android-APK
           path: ${{ steps.apk_meta.outputs.apk_path }}
@@ -92,10 +119,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -132,8 +161,104 @@ jobs:
           }
           "exe_path=$dst" >> $env:GITHUB_OUTPUT
 
+      - name: Verify Windows installer branding, shortcuts, and uninstall
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $installer = (Resolve-Path '${{ steps.exe_meta.outputs.exe_path }}').Path
+          $officialIcon = (Resolve-Path 'public/icon.ico').Path
+          $installDir = Join-Path $env:RUNNER_TEMP 'MY SMART SCHOOL verification'
+
+          function Get-NormalizedIconPixels([System.Drawing.Icon] $sourceIcon) {
+            $bitmap = [System.Drawing.Bitmap]::new(32, 32)
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            try {
+              $graphics.Clear([System.Drawing.Color]::Transparent)
+              $sourceBitmap = $sourceIcon.ToBitmap()
+              try {
+                $graphics.DrawImage($sourceBitmap, 0, 0, 32, 32)
+              } finally {
+                $sourceBitmap.Dispose()
+              }
+              $pixels = [System.Collections.Generic.List[int]]::new()
+              for ($y = 0; $y -lt 32; $y++) {
+                for ($x = 0; $x -lt 32; $x++) {
+                  $pixels.Add($bitmap.GetPixel($x, $y).ToArgb())
+                }
+              }
+              return ,($pixels.ToArray())
+            } finally {
+              $graphics.Dispose()
+              $bitmap.Dispose()
+            }
+          }
+
+          function Assert-OfficialIcon([string] $path, [string] $description) {
+            if ([System.IO.Path]::GetExtension($path) -ieq '.ico') {
+              $actualIcon = [System.Drawing.Icon]::new($path, 32, 32)
+            } else {
+              $actualIcon = [System.Drawing.Icon]::ExtractAssociatedIcon($path)
+            }
+            if ($null -eq $actualIcon) {
+              throw "$description has no readable Windows icon: $path"
+            }
+            $expected = [System.Drawing.Icon]::new($officialIcon, 32, 32)
+            try {
+              $expectedPixels = Get-NormalizedIconPixels $expected
+              $actualPixels = Get-NormalizedIconPixels $actualIcon
+              $differentPixels = 0
+              for ($i = 0; $i -lt $expectedPixels.Length; $i++) {
+                if ($expectedPixels[$i] -ne $actualPixels[$i]) { $differentPixels++ }
+              }
+              if ($differentPixels -gt 32) {
+                throw "$description icon differs from public/icon.ico ($differentPixels of 1024 pixels differ)"
+              }
+              Write-Host "Verified official icon: $description"
+            } finally {
+              $expected.Dispose()
+              $actualIcon.Dispose()
+            }
+          }
+
+          Assert-OfficialIcon $installer 'NSIS installer'
+          $install = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Silent installer failed with exit code $($install.ExitCode)" }
+
+          $appExe = Join-Path $installDir 'MY SMART SCHOOL.exe'
+          $uninstaller = Join-Path $installDir 'Uninstall MY SMART SCHOOL.exe'
+          if (!(Test-Path $appExe)) { throw "Installed app executable missing: $appExe" }
+          if (!(Test-Path $uninstaller)) { throw "Installed uninstaller missing: $uninstaller" }
+          Assert-OfficialIcon $appExe 'installed application'
+          Assert-OfficialIcon $uninstaller 'uninstaller'
+
+          $desktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'MY SMART SCHOOL.lnk'
+          $startMenuRoot = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+          $startMenuShortcut = Get-ChildItem $startMenuRoot -Filter 'MY SMART SCHOOL.lnk' -Recurse |
+            Select-Object -First 1
+          if (!(Test-Path $desktopShortcut)) { throw "Desktop shortcut missing: $desktopShortcut" }
+          if ($null -eq $startMenuShortcut) { throw 'Start Menu shortcut missing' }
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($shortcutPath in @($desktopShortcut, $startMenuShortcut.FullName)) {
+            $shortcut = $shell.CreateShortcut($shortcutPath)
+            if ([IO.Path]::GetFullPath($shortcut.TargetPath) -ne [IO.Path]::GetFullPath($appExe)) {
+              throw "Shortcut target is incorrect: $shortcutPath -> $($shortcut.TargetPath)"
+            }
+            $iconPath = $shortcut.IconLocation -replace ',\d+$', ''
+            if ($iconPath -and (Test-Path $iconPath)) {
+              Assert-OfficialIcon $iconPath "shortcut icon for $shortcutPath"
+            } else {
+              Assert-OfficialIcon $appExe "shortcut target icon for $shortcutPath"
+            }
+          }
+
+          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "Silent uninstaller failed with exit code $($uninstall.ExitCode)" }
+          if (Test-Path $appExe) { throw 'Silent uninstall left the application executable behind' }
+          if (Test-Path $desktopShortcut) { throw 'Silent uninstall left the Desktop shortcut behind' }
+          if (Test-Path $startMenuShortcut.FullName) { throw 'Silent uninstall left the Start Menu shortcut behind' }
+
       - name: Upload Windows EXE artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MY-SMART-SCHOOL-Windows-EXE
           path: ${{ steps.exe_meta.outputs.exe_path }}
@@ -157,14 +282,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Resolve unique release tag & title
         id: release_meta
         run: |
           VERSION=$(node -p "require('./package.json').version")
           RUN_NO="${{ github.run_number }}"
-          if [ "${{ github.event_name }}" = "push" ]; then
+          if [ "${{ github.ref_type }}" = "tag" ]; then
             TAG="${{ github.ref_name }}"
             TITLE="MY SMART SCHOOL ${TAG} (Build #${RUN_NO})"
           else
@@ -175,7 +302,7 @@ jobs:
           echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
 
       - name: Download built APK & EXE artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release-assets
           merge-multiple: true
@@ -184,7 +311,7 @@ jobs:
         run: ls -lh release-assets/
 
       - name: Create latest GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           name: ${{ steps.release_meta.outputs.title }}

@@ -1,4 +1,4 @@
-# MY SMART SCHOOL AI — 100% Offline Windows Desktop Edition
+# MY SMART SCHOOL — 100% Offline Windows Desktop Edition
 
 एक **100% ऑफलाइन (Offline-Only)** डिजिटल टेक्स्टबुक लाइब्रेरी और स्टडी स्टूडियो जिसे बिना इंटरनेट, बिना Firebase और बिना किसी क्लाउड API के किसी भी Windows कंप्यूटर पर `.exe` के रूप में चलाया जा सकता है।
 
@@ -23,8 +23,10 @@ npm install
 npm run build:exe
 ```
 
-4. बिल्ड पूरा होने के बाद `release\` फोल्डर में दो `.exe` फाइलें बन जाएंगी:
-   - **`MY-SMART-SCHOOL-AI-nsis-1.0.0.exe`** — Windows Installer (डेस्कटॉप और Start Menu शॉर्टकट सहित)
-   - **`MY-SMART-SCHOOL-AI-Portable-1.0.0.exe`** — डायरेक्ट Portable `.exe` (बिना इंस्टॉल किए सीधे चलाएं)
+4. बिल्ड पूरा होने के बाद `release\MY-SMART-SCHOOL-Setup-<version>.exe` branded Windows installer बनेगा (Desktop और Start Menu shortcuts सहित)।
 
 एक बार `.exe` बन जाने के बाद इसे किसी भी ऑफलाइन Windows कंप्यूटर में कॉपी करके बिना इंटरनेट के चलाया जा सकता है।
+
+## APK और EXE के स्वचालित अपडेट
+
+`main` branch पर हर push के बाद GitHub Actions अपने-आप Android APK और Windows installer बनाकर GitHub Releases में प्रकाशित करता है। APK का download नाम `MY-SMART-SCHOOL.apk` है; हर build की version और Release tag unique run number रखती है। किसी tagged `v*` release को push करने पर भी दोनों installers बनते हैं।

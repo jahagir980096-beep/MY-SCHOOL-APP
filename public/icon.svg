@@ -1,6 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <rect width="512" height="512" rx="112" fill="#1D4ED8"/>
-  <path d="M128 164C128 148.536 140.536 136 156 136H226C242.569 136 256 149.431 256 166V364C256 350.745 245.255 340 232 340H156C140.536 340 128 327.464 128 312V164Z" fill="#FFFFFF"/>
-  <path d="M384 164C384 148.536 371.464 136 356 136H286C269.431 136 256 149.431 256 166V364C256 350.745 266.745 340 280 340H356C371.464 340 384 327.464 384 312V164Z" fill="#E0F2FE"/>
-  <path d="M256 184L276 226L318 246L276 266L256 308L236 266L194 246L236 226L256 184Z" fill="#38BDF8"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <image href="./my-smart-school-logo.png" width="512" height="512" preserveAspectRatio="xMidYMid meet"/>
 </svg>

@@ -1,5 +1,20 @@
 apply plugin: 'com.android.application'
 
+def appVersion = new groovy.json.JsonSlurper().parse(rootProject.file('../package.json')).version
+def appVersionParts = appVersion.tokenize('.')
+if (appVersionParts.size() != 3 || !appVersionParts.every { it.isInteger() }) {
+    throw new GradleException("Expected package.json version to be numeric major.minor.patch: ${appVersion}")
+}
+def appBuildNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
+def appVersionCode = (appVersionParts[0].toInteger() * 10000) +
+        (appVersionParts[1].toInteger() * 100) +
+        appVersionParts[2].toInteger() +
+        appBuildNumber
+def appVersionName = appBuildNumber > 0 ? "${appVersion}-b${appBuildNumber}" : appVersion
+if (appVersionCode > 2100000000) {
+    throw new GradleException("Android versionCode exceeds the supported maximum: ${appVersionCode}")
+}
+
 android {
     namespace "com.jahagir.mysmartschool"
     compileSdk rootProject.ext.compileSdkVersion
@@ -7,8 +22,8 @@ android {
         applicationId "com.jahagir.mysmartschool"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 10103
-        versionName "1.1.3"
+        versionCode appVersionCode
+        versionName appVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

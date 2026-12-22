@@ -18,6 +18,12 @@
     "!.env*",
     "!**/PersistentData/**"
   ],
+  "extraResources": [
+    {
+      "from": "public/icon.ico",
+      "to": "icon.ico"
+    }
+  ],
   "win": {
     "target": [
       {
@@ -25,7 +31,7 @@
         "arch": ["x64"]
       }
     ],
-    "signAndEditExecutable": false,
+    "signAndEditExecutable": true,
     "icon": "public/icon.ico"
   },
   "nsis": {
@@ -36,6 +42,9 @@
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
     "shortcutName": "MY SMART SCHOOL",
+    "installerIcon": "public/icon.ico",
+    "uninstallerIcon": "public/icon.ico",
+    "installerHeaderIcon": "public/icon.ico",
     "artifactName": "MY-SMART-SCHOOL-Setup-${version}.${ext}"
   }
 }

@@ -354,7 +354,11 @@ async function main() {
   } else {
     // Native Linux cross-build without Wine:
     // 2a. Package authentic Windows x64 Electron binary + app.asar via electron-builder --win dir --x64
+    console.warn(
+      '[NOTICE] Without Wine, the installed app and shortcuts use the branded icon, but the Windows EXE file icon can only be embedded on Windows or with Wine.'
+    );
     const ebDirArgs = ['electron-builder', '--win', 'dir', '--x64', '--publish', 'never', '--config', 'electron-builder.json'];
+    ebDirArgs.push('--config.win.signAndEditExecutable=false');
     if (customOutDir) {
       ebDirArgs.push(`--config.directories.output=${customOutDir}`);
     }
@@ -370,7 +374,11 @@ async function main() {
     const makensisBin = path.join(nsisDir, 'linux', 'makensis');
     const winUnpackedDir = path.join(outputDir, 'win-unpacked');
     const iconPath = path.join(projectRoot, 'public', 'icon.ico');
+    const installedIconPath = path.join(winUnpackedDir, 'resources', 'icon.ico');
     const nsiPath = path.join(outputDir, 'my-smart-school-installer.nsi');
+    if (!fs.existsSync(installedIconPath)) {
+      throw new Error(`Expected bundled Windows icon not found at: ${installedIconPath}`);
+    }
 
     const nsiScript = [
       'Unicode true',
@@ -391,9 +399,9 @@ async function main() {
       `  File /r "${winUnpackedDir}/*"`,
       '  WriteUninstaller "$INSTDIR\\Uninstall MY SMART SCHOOL.exe"',
       '  CreateDirectory "$SMPROGRAMS\\MY SMART SCHOOL"',
-      '  CreateShortcut "$SMPROGRAMS\\MY SMART SCHOOL\\MY SMART SCHOOL.lnk" "$INSTDIR\\MY SMART SCHOOL.exe"',
-      '  CreateShortcut "$SMPROGRAMS\\MY SMART SCHOOL\\Uninstall MY SMART SCHOOL.lnk" "$INSTDIR\\Uninstall MY SMART SCHOOL.exe"',
-      '  CreateShortcut "$DESKTOP\\MY SMART SCHOOL.lnk" "$INSTDIR\\MY SMART SCHOOL.exe"',
+      '  CreateShortcut "$SMPROGRAMS\\MY SMART SCHOOL\\MY SMART SCHOOL.lnk" "$INSTDIR\\MY SMART SCHOOL.exe" "$INSTDIR\\resources\\icon.ico"',
+      '  CreateShortcut "$SMPROGRAMS\\MY SMART SCHOOL\\Uninstall MY SMART SCHOOL.lnk" "$INSTDIR\\Uninstall MY SMART SCHOOL.exe" "$INSTDIR\\resources\\icon.ico"',
+      '  CreateShortcut "$DESKTOP\\MY SMART SCHOOL.lnk" "$INSTDIR\\MY SMART SCHOOL.exe" "$INSTDIR\\resources\\icon.ico"',
       '  WriteRegStr HKCU "Software\\MY SMART SCHOOL" "InstallDir" "$INSTDIR"',
       '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MY SMART SCHOOL" "DisplayName" "MY SMART SCHOOL"',
       `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MY SMART SCHOOL" "DisplayVersion" "${version}"`,

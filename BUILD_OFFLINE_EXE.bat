@@ -53,7 +53,7 @@ echo   SUCCESS! Real Windows x64 NSIS Setup Installer is ready!
 echo ============================================================
 echo.
 echo Check the "release" folder for:
-echo   release\MY-SMART-SCHOOL-Setup-1.0.0.exe
+echo   release\MY-SMART-SCHOOL-Setup-[version].exe
 echo.
 echo Run this Setup EXE on any Windows x64 computer to install
 echo MY SMART SCHOOL (100%% Offline, all student data preserved).
