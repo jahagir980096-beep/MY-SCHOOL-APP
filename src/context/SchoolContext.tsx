@@ -63,15 +63,21 @@ import type { User as FirebaseUser } from 'firebase/auth';
 import {
   auth as firebaseAuth,
   consumeGmailRedirectResult,
+  createAccountWithUserId,
   deleteCloudChild,
+  formatAccountIdentifier,
   getFirebaseIdToken,
+  isUserIdAuthEmail,
+  isValidUserIdFormat,
   loadCloudChildren,
   loadCloudReadingProgress,
   loadCloudStudySessions,
+  normalizeUserId,
   resolveFirebaseUserEmail,
   sanitizeChildLoginId,
   saveCloudChild,
   signInWithGmailPopup,
+  signInWithUserId,
   signOutFirebase,
   subscribeFirebaseAuth,
   syncCloudReadingProgress,
@@ -263,7 +269,7 @@ export interface LocalUser {
   role: UserRole;
   email?: string;
   photoURL?: string;
-  authProvider?: 'google' | 'local';
+  authProvider?: 'google' | 'user_id' | 'local';
 }
 
 export interface GmailAccountInfo {
@@ -374,6 +380,16 @@ interface SchoolContextValue {
     password?: string;
   }) => Promise<{ ok: boolean; student?: StudentProfile; error?: string }>;
   loginWithGmail: () => Promise<{ ok: boolean; redirecting?: boolean; error?: string }>;
+  registerWithUserId: (params: {
+    fullName: string;
+    userId: string;
+    password: string;
+    accountType: 'parent' | 'student' | 'general';
+  }) => Promise<{ ok: boolean; error?: string }>;
+  loginWithUserId: (params: {
+    userId: string;
+    password: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   unlockParentWithGmail: () => Promise<{ ok: boolean; redirecting?: boolean; error?: string }>;
   activeStudentId: string | null;
   createChildAccount: (params: {
@@ -1453,11 +1469,13 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
       const safeEmail = resolvedEmail || `${fbUser.uid.slice(0, 10)}@google.local`;
+      const isUserIdAcc = isUserIdAuthEmail(safeEmail);
+      const displayLabel = formatAccountIdentifier(safeEmail);
       const gmailInfo: GmailAccountInfo = {
         uid: fbUser.uid,
         email: safeEmail,
         displayName:
-          fbUser.displayName || (resolvedEmail ? resolvedEmail.split('@')[0] : 'Google Parent'),
+          fbUser.displayName || (isUserIdAcc ? displayLabel : resolvedEmail ? resolvedEmail.split('@')[0] : 'Google Parent'),
         photoURL: fbUser.photoURL || undefined,
       };
       setFirebaseUser(gmailInfo);
@@ -1636,6 +1654,9 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             } catch {
               // ignore
             }
+            const resolvedProvider: 'google' | 'user_id' = isUserIdAuthEmail(gmailInfo.email)
+              ? 'user_id'
+              : 'google';
             setUser((prev) => {
               if (prev && prev.role === 'student') return prev;
               return prev
@@ -1645,7 +1666,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     displayName: gmailInfo.displayName,
                     email: gmailInfo.email,
                     photoURL: gmailInfo.photoURL,
-                    authProvider: 'google',
+                    authProvider: resolvedProvider,
                   }
                 : {
                     uid: fbUser.uid,
@@ -1653,7 +1674,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     role: 'parent',
                     email: gmailInfo.email,
                     photoURL: gmailInfo.photoURL,
-                    authProvider: 'google',
+                    authProvider: resolvedProvider,
                   };
             });
           }
@@ -2331,16 +2352,33 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     ]
   );
 
-  // STRICTLY PARENT-ONLY Gmail Sign-In — 100% Isolated Per-Account Workspace (Public Multi-User Ready)
+  // STRICTLY PARENT-OR-USER-ID Cloud Sign-In — 100% Isolated Per-Account Workspace (Public Multi-User Ready)
   const completeParentGoogleSignIn = useCallback(
-    async (fbUser: FirebaseUser, preferredEmail?: string | null): Promise<void> => {
+    async (
+      fbUser: FirebaseUser,
+      preferredEmail?: string | null,
+      options?: {
+        accountTypeOverride?: 'parent' | 'student' | 'general';
+        authProvider?: 'google' | 'user_id';
+        displayNameOverride?: string;
+        preferCloudProfileName?: boolean;
+      }
+    ): Promise<void> => {
+      const alreadyLocked = gmailLoginInProgressRef.current;
       gmailLoginInProgressRef.current = true;
       try {
         const now = Date.now();
         const resolvedEmail = resolveFirebaseUserEmail(fbUser, preferredEmail);
         const safeEmail = resolvedEmail || `${fbUser.uid.slice(0, 10)}@google.local`;
+        const isUserIdAcc = options?.authProvider === 'user_id' || isUserIdAuthEmail(safeEmail);
+        const displayLabel = formatAccountIdentifier(safeEmail);
         const displayName =
-          fbUser.displayName || (resolvedEmail ? resolvedEmail.split('@')[0] : 'Google Parent');
+          options?.displayNameOverride?.trim() ||
+          fbUser.displayName ||
+          (isUserIdAcc ? displayLabel : resolvedEmail ? resolvedEmail.split('@')[0] : 'Google Parent');
+        const resolvedProvider: 'google' | 'user_id' = isUserIdAcc ? 'user_id' : 'google';
+        const resolvedAccountType: 'parent' | 'student' | 'general' =
+          options?.accountTypeOverride || 'parent';
 
         // 1. Switch IndexedDB & scoped localStorage IMMEDIATELY to THIS Gmail user's private database!
         const targetScope = `u_${fbUser.uid}`;
@@ -2518,6 +2556,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         // Atomically sync or create Firestore parent profile strictly at /users/{fbUser.uid} (non-fatal if offline/restricted)
         const firstChild = Array.from(mergedById.values())[0];
         const cloud = await syncOrCreateCloudUserProfile(fbUser, {
+          displayName,
           studentName: firstChild?.name || displayName,
           activeGrade: firstChild ? extractGradeFromStudent(firstChild) : 1,
           preferredLanguage,
@@ -2525,7 +2564,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           dailyGoalMinutes: firstChild?.dailyGoalMinutes || 45,
           stars: switchedAccount ? 0 : cdcState.stars || 0,
           streakDays: 1,
-          accountType: 'parent',
+          accountType: resolvedAccountType,
         }).catch((syncErr) => {
           console.warn('Non-fatal Firestore parent profile sync error:', syncErr);
           return null;
@@ -2534,23 +2573,27 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setCloudProfile(cloud);
         }
 
+        const effectiveDisplayName =
+          options?.preferCloudProfileName && cloud?.displayName ? cloud.displayName : displayName;
+
         const gmailInfo: GmailAccountInfo = {
           uid: fbUser.uid,
           email: safeEmail,
-          displayName,
+          displayName: effectiveDisplayName,
           photoURL: fbUser.photoURL || undefined,
         };
         setFirebaseUser(gmailInfo);
         setUser({
           uid: fbUser.uid,
-          displayName,
+          displayName: effectiveDisplayName,
           role: 'parent',
           email: safeEmail,
           photoURL: fbUser.photoURL || undefined,
-          authProvider: 'google',
+          authProvider: resolvedProvider,
         });
         setStudentViewMode(false);
-        setActiveView('parent');
+        const effectiveAccountType = options?.accountTypeOverride || cloud?.accountType || 'parent';
+        setActiveView(effectiveAccountType === 'parent' ? 'parent' : 'dashboard');
 
         try {
           localStorage.removeItem(DEV_LOGGED_OUT_KEY);
@@ -2563,18 +2606,26 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           type: 'parent_login_success',
           actorRole: 'parent',
           success: true,
-          message: `Parent signed in via Google (${safeEmail}).`,
+          message: isUserIdAcc
+            ? `Account signed in via User ID (${displayLabel}).`
+            : `Parent signed in via Google (${safeEmail}).`,
         });
         await refreshSecurityAuditLogs();
         await refreshAllData();
-        const toastLabel = resolvedEmail || displayName;
+        const toastLabel = isUserIdAcc ? displayLabel : resolvedEmail || effectiveDisplayName;
         showToast(
-          preferredLanguage === 'en'
-            ? `Signed in with Google (${toastLabel})`
-            : `Gmail बाट अलग खाता लगइन भयो (${toastLabel})`
+          isUserIdAcc
+            ? preferredLanguage === 'en'
+              ? `Signed in as ${toastLabel}`
+              : `${toastLabel} खातामा लगइन भयो`
+            : preferredLanguage === 'en'
+              ? `Signed in with Google (${toastLabel})`
+              : `Gmail बाट अलग खाता लगइन भयो (${toastLabel})`
         );
       } finally {
-        gmailLoginInProgressRef.current = false;
+        if (!alreadyLocked) {
+          gmailLoginInProgressRef.current = false;
+        }
       }
     },
     [
@@ -2652,6 +2703,120 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
     }
   }, [completeParentGoogleSignIn]);
+
+  const mapUserIdAuthError = (err: unknown): string => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+
+    if (msg === 'INVALID_USER_ID' || code === 'auth/invalid-email') {
+      return 'User ID में केवल छोटे अंग्रेज़ी अक्षर (a-z), अंक (0-9), डॉट (.), अंडरस्कोर (_) या डैश (-) रखें (3 से 40 अक्षर)।';
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return 'Firebase में Email/Password लॉगिन अभी चालू नहीं है। Firebase Console → Authentication → Sign-in method → Email/Password → Enable → Save करें।';
+    }
+    if (code === 'auth/email-already-in-use') {
+      return 'यह User ID पहले से बना हुआ है। कृपया दूसरा User ID चुनें या "Login" टैब से साइन इन करें।';
+    }
+    if (code === 'auth/weak-password') {
+      return 'पासवर्ड कम से कम 6 अक्षर या अंकों का रखें।';
+    }
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    ) {
+      return 'User ID या पासवर्ड गलत है। कृपया दोबारा जांचें।';
+    }
+    if (code === 'auth/user-disabled') {
+      return 'यह खाता एडमिन द्वारा बंद किया गया है।';
+    }
+    if (code === 'auth/too-many-requests') {
+      return 'बहुत बार गलत प्रयास हुए हैं। कृपया कुछ मिनट बाद दोबारा कोशिश करें।';
+    }
+    if (code === 'auth/network-request-failed' || msg.toLowerCase().includes('network')) {
+      return 'इंटरनेट कनेक्शन नहीं है। कृपया इंटरनेट चालू करें और दोबारा कोशिश करें।';
+    }
+    return `लॉगिन / अकाउंट प्रक्रिया पूरी नहीं हो सकी (${code || msg.slice(0, 80)})।`;
+  };
+
+  const registerWithUserId = useCallback(
+    async (params: {
+      fullName: string;
+      userId: string;
+      password: string;
+      accountType: 'parent' | 'student' | 'general';
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const cleanName = params.fullName.trim();
+      const cleanUserId = normalizeUserId(params.userId);
+      if (cleanName.length < 2) {
+        return { ok: false, error: 'कृपया पूरा नाम लिखें (कम से कम 2 अक्षर)।' };
+      }
+      if (!isValidUserIdFormat(cleanUserId)) {
+        return {
+          ok: false,
+          error: 'User ID में केवल अंग्रेज़ी अक्षर (a-z), अंक (0-9), ., _, - रखें (3–40 अक्षर)।',
+        };
+      }
+      if (!params.password || params.password.length < 6) {
+        return { ok: false, error: 'पासवर्ड कम से कम 6 अक्षर या अंकों का होना चाहिए।' };
+      }
+      gmailLoginInProgressRef.current = true;
+      try {
+        const outcome = await createAccountWithUserId({
+          fullName: cleanName,
+          userId: cleanUserId,
+          password: params.password,
+        });
+        await completeParentGoogleSignIn(outcome.user, outcome.email, {
+          accountTypeOverride: params.accountType,
+          authProvider: 'user_id',
+          displayNameOverride: outcome.displayName,
+        });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: mapUserIdAuthError(err) };
+      } finally {
+        gmailLoginInProgressRef.current = false;
+      }
+    },
+    [completeParentGoogleSignIn]
+  );
+
+  const loginWithUserId = useCallback(
+    async (params: {
+      userId: string;
+      password: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const cleanUserId = normalizeUserId(params.userId);
+      if (!isValidUserIdFormat(cleanUserId)) {
+        return { ok: false, error: 'कृपया सही User ID दर्ज करें।' };
+      }
+      if (!params.password) {
+        return { ok: false, error: 'कृपया पासवर्ड दर्ज करें।' };
+      }
+      gmailLoginInProgressRef.current = true;
+      try {
+        const outcome = await signInWithUserId({
+          userId: cleanUserId,
+          password: params.password,
+        });
+        await completeParentGoogleSignIn(outcome.user, outcome.email, {
+          authProvider: 'user_id',
+          displayNameOverride: outcome.displayName,
+          preferCloudProfileName: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: mapUserIdAuthError(err) };
+      } finally {
+        gmailLoginInProgressRef.current = false;
+      }
+    },
+    [completeParentGoogleSignIn]
+  );
 
   const unlockParentWithGmail = useCallback(async (): Promise<{
     ok: boolean;
@@ -3090,8 +3255,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     await refreshAllData();
     showToast(
       preferredLanguage === 'en'
-        ? 'Switched to a fresh login screen. Sign in with any Gmail account.'
-        : 'नयाँ खाताका लागि लगइन स्क्रिन खाली गरियो। अब अर्को Gmail बाट लगइन गर्नुहोस्।'
+        ? 'Switched to a fresh login screen. Sign in with any User ID or Gmail account.'
+        : 'नयाँ खाताका लागि लगइन स्क्रिन खाली गरियो। अब अर्को User ID वा Gmail बाट लगइन गर्नुहोस्।'
     );
   }, [logout, preferredLanguage, refreshAllData, setActiveStudentId, showToast]);
 
@@ -5337,6 +5502,8 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     loginAsParent,
     loginAsStudent,
     loginWithGmail,
+    registerWithUserId,
+    loginWithUserId,
     unlockParentWithGmail,
     activeStudentId,
     createChildAccount,

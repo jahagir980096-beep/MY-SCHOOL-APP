@@ -21,6 +21,18 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    // Standard User ID + Password accounts created without Gmail (synthetic domain).
+    // Intentionally NOT treated as isVerifiedUser() so they can NEVER become Admin or Super Admin.
+    function isUserIdAccount() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.matches('^[a-z0-9][a-z0-9._\\-]{2,39}@accounts\\.mysmartschool\\.app$');
+    }
+
+    function isAuthenticatedAccount() {
+      return isVerifiedUser() || isUserIdAccount();
+    }
+
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -34,7 +46,7 @@ service cloud.firestore {
     }
 
     function isOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
+      return isAuthenticatedAccount() && request.auth.uid == userId;
     }
 
     // Single primary App Owner / Super Admin verified strictly via Google email_verified token
@@ -95,7 +107,7 @@ service cloud.firestore {
         data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 5 && data.dailyGoalMinutes <= 300 &&
         data.stars is int && data.stars >= 0 && data.stars <= 1000000 &&
         data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 3650 &&
-        data.accountType is string && data.accountType in ['student', 'parent'] &&
+        data.accountType is string && data.accountType in ['student', 'parent', 'general'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -362,7 +374,7 @@ service cloud.firestore {
       allow get: if isValidId(logId) && hasAdminPermission('viewAuditLogs');
       allow list: if hasAdminPermission('viewAuditLogs');
 
-      allow create: if isVerifiedUser() &&
+      allow create: if isAuthenticatedAccount() &&
         isValidId(logId) &&
         isValidSecurityAuditLog(incoming()) &&
         incoming().createdAt == request.time &&
@@ -385,7 +397,7 @@ service cloud.firestore {
       allow get: if isValidId(activityId) && (hasAdminPermission('viewAuditLogs') || hasAdminPermission('manageSecurity'));
       allow list: if hasAdminPermission('viewAuditLogs') || hasAdminPermission('manageSecurity');
 
-      allow create: if isVerifiedUser() &&
+      allow create: if isAuthenticatedAccount() &&
         isValidId(activityId) &&
         isValidLoginActivity(incoming()) &&
         incoming().createdAt == request.time &&
@@ -405,7 +417,7 @@ service cloud.firestore {
     // BLOCKED ACCOUNTS (Managed by Super Admin or Security Admin)
     // =========================================================================
     match /blockedAccounts/{accountId} {
-      allow get: if isVerifiedUser() && isValidId(accountId) && (hasAdminPermission('manageSecurity') || request.auth.uid == accountId);
+      allow get: if isAuthenticatedAccount() && isValidId(accountId) && (hasAdminPermission('manageSecurity') || request.auth.uid == accountId);
       allow list: if hasAdminPermission('manageSecurity');
 
       allow create: if hasAdminPermission('manageSecurity') &&
@@ -443,13 +455,13 @@ service cloud.firestore {
 
     // =========================================================================
     // USERS COLLECTION (Strict Multi-Tenant Owner Isolation + Admin Read-Only Oversight)
-    // Every Google-authenticated family/person sees ONLY their own data.
+    // Every Google or User-ID authenticated family/person sees ONLY their own data.
     // =========================================================================
     match /users/{userId} {
-      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || hasAdminPermission('manageUsers'));
+      allow get: if isAuthenticatedAccount() && isValidId(userId) && (isOwner(userId) || hasAdminPermission('manageUsers'));
       allow list: if hasAdminPermission('manageUsers');
 
-      allow create: if isVerifiedUser() &&
+      allow create: if isAuthenticatedAccount() &&
         isNotBlocked() &&
         isValidId(userId) &&
         isOwner(userId) &&
@@ -457,7 +469,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedUser() &&
+      allow update: if isAuthenticatedAccount() &&
         isNotBlocked() &&
         isValidId(userId) &&
         isOwner(userId) &&
@@ -472,19 +484,19 @@ service cloud.firestore {
           'stars', 'streakDays', 'accountType', 'updatedAt'
         ]);
 
-      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+      allow delete: if isAuthenticatedAccount() && isValidId(userId) && (isOwner(userId) || isSuperAdmin());
 
       // -----------------------------------------------------------------------
       // SUBCOLLECTION: readingProgress
       // -----------------------------------------------------------------------
       match /readingProgress/{progressId} {
-        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(progressId) && (isOwner(userId) || hasAdminPermission('manageUsers'));
-        allow list: if isVerifiedUser() && isValidId(userId) && (
+        allow get: if isAuthenticatedAccount() && isValidId(userId) && isValidId(progressId) && (isOwner(userId) || hasAdminPermission('manageUsers'));
+        allow list: if isAuthenticatedAccount() && isValidId(userId) && (
           (isOwner(userId) && existing().ownerId == request.auth.uid) ||
           hasAdminPermission('manageUsers')
         );
 
-        allow create: if isVerifiedUser() &&
+        allow create: if isAuthenticatedAccount() &&
           isNotBlocked() &&
           isValidId(userId) &&
           isValidId(progressId) &&
@@ -494,7 +506,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           hasParentUser(userId);
 
-        allow update: if isVerifiedUser() &&
+        allow update: if isAuthenticatedAccount() &&
           isNotBlocked() &&
           isValidId(userId) &&
           isValidId(progressId) &&
@@ -510,7 +522,7 @@ service cloud.firestore {
             'totalReadingMinutes', 'bookmarksCount', 'updatedAt'
           ]);
 
-        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(progressId) &&
+        allow delete: if isAuthenticatedAccount() && isValidId(userId) && isValidId(progressId) &&
           ((isOwner(userId) && hasParentUser(userId)) || isSuperAdmin());
       }
 
@@ -518,13 +530,13 @@ service cloud.firestore {
       // SUBCOLLECTION: studySessions (Append-Only Study Log)
       // -----------------------------------------------------------------------
       match /studySessions/{sessionId} {
-        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(sessionId) && (isOwner(userId) || hasAdminPermission('manageUsers'));
-        allow list: if isVerifiedUser() && isValidId(userId) && (
+        allow get: if isAuthenticatedAccount() && isValidId(userId) && isValidId(sessionId) && (isOwner(userId) || hasAdminPermission('manageUsers'));
+        allow list: if isAuthenticatedAccount() && isValidId(userId) && (
           (isOwner(userId) && existing().ownerId == request.auth.uid) ||
           hasAdminPermission('manageUsers')
         );
 
-        allow create: if isVerifiedUser() &&
+        allow create: if isAuthenticatedAccount() &&
           isNotBlocked() &&
           isValidId(userId) &&
           isValidId(sessionId) &&
@@ -535,7 +547,7 @@ service cloud.firestore {
 
         allow update: if false;
 
-        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(sessionId) &&
+        allow delete: if isAuthenticatedAccount() && isValidId(userId) && isValidId(sessionId) &&
           ((isOwner(userId) && hasParentUser(userId)) || isSuperAdmin());
       }
 
@@ -543,13 +555,13 @@ service cloud.firestore {
       // SUBCOLLECTION: scienceProgress
       // -----------------------------------------------------------------------
       match /scienceProgress/{topicId} {
-        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(topicId) && (isOwner(userId) || hasAdminPermission('manageUsers'));
-        allow list: if isVerifiedUser() && isValidId(userId) && (
+        allow get: if isAuthenticatedAccount() && isValidId(userId) && isValidId(topicId) && (isOwner(userId) || hasAdminPermission('manageUsers'));
+        allow list: if isAuthenticatedAccount() && isValidId(userId) && (
           (isOwner(userId) && existing().ownerId == request.auth.uid) ||
           hasAdminPermission('manageUsers')
         );
 
-        allow create: if isVerifiedUser() &&
+        allow create: if isAuthenticatedAccount() &&
           isNotBlocked() &&
           isValidId(userId) &&
           isValidId(topicId) &&
@@ -559,7 +571,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           hasParentUser(userId);
 
-        allow update: if isVerifiedUser() &&
+        allow update: if isAuthenticatedAccount() &&
           isNotBlocked() &&
           isValidId(userId) &&
           isValidId(topicId) &&
@@ -575,7 +587,7 @@ service cloud.firestore {
             'topicTitle', 'experimentDone', 'quizScore', 'quizTotal', 'updatedAt'
           ]);
 
-        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(topicId) &&
+        allow delete: if isAuthenticatedAccount() && isValidId(userId) && isValidId(topicId) &&
           ((isOwner(userId) && hasParentUser(userId)) || isSuperAdmin());
       }
 
@@ -583,13 +595,13 @@ service cloud.firestore {
       // SUBCOLLECTION: assignments (Terminal State Locked once reviewed)
       // -----------------------------------------------------------------------
       match /assignments/{assignmentId} {
-        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(assignmentId) && (isOwner(userId) || hasAdminPermission('manageUsers'));
-        allow list: if isVerifiedUser() && isValidId(userId) && (
+        allow get: if isAuthenticatedAccount() && isValidId(userId) && isValidId(assignmentId) && (isOwner(userId) || hasAdminPermission('manageUsers'));
+        allow list: if isAuthenticatedAccount() && isValidId(userId) && (
           (isOwner(userId) && existing().ownerId == request.auth.uid) ||
           hasAdminPermission('manageUsers')
         );
 
-        allow create: if isVerifiedUser() &&
+        allow create: if isAuthenticatedAccount() &&
           isNotBlocked() &&
           isValidId(userId) &&
           isValidId(assignmentId) &&
@@ -600,7 +612,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           hasParentUser(userId);
 
-        allow update: if isVerifiedUser() &&
+        allow update: if isAuthenticatedAccount() &&
           isNotBlocked() &&
           isValidId(userId) &&
           isValidId(assignmentId) &&
@@ -630,7 +642,7 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(assignmentId) &&
+        allow delete: if isAuthenticatedAccount() && isValidId(userId) && isValidId(assignmentId) &&
           ((isOwner(userId) && hasParentUser(userId)) || isSuperAdmin());
       }
 
@@ -638,13 +650,13 @@ service cloud.firestore {
       // SUBCOLLECTION: children (Parent-Created Multi-Child IDs & Class Mapping)
       // -----------------------------------------------------------------------
       match /children/{childId} {
-        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(childId) && (isOwner(userId) || hasAdminPermission('manageUsers'));
-        allow list: if isVerifiedUser() && isValidId(userId) && (
+        allow get: if isAuthenticatedAccount() && isValidId(userId) && isValidId(childId) && (isOwner(userId) || hasAdminPermission('manageUsers'));
+        allow list: if isAuthenticatedAccount() && isValidId(userId) && (
           (isOwner(userId) && existing().ownerId == request.auth.uid) ||
           hasAdminPermission('manageUsers')
         );
 
-        allow create: if isVerifiedUser() &&
+        allow create: if isAuthenticatedAccount() &&
           isNotBlocked() &&
           isValidId(userId) &&
           isValidId(childId) &&
@@ -654,7 +666,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           hasParentUser(userId);
 
-        allow update: if isVerifiedUser() &&
+        allow update: if isAuthenticatedAccount() &&
           isNotBlocked() &&
           isValidId(userId) &&
           isValidId(childId) &&
@@ -669,7 +681,7 @@ service cloud.firestore {
             'dailyGoalMinutes', 'passcodeHash', 'avatarColor', 'updatedAt'
           ]);
 
-        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(childId) &&
+        allow delete: if isAuthenticatedAccount() && isValidId(userId) && isValidId(childId) &&
           ((isOwner(userId) && hasParentUser(userId)) || isSuperAdmin());
       }
     }

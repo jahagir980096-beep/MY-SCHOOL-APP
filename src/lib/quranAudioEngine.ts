@@ -491,6 +491,7 @@ export async function streamQuranAyah(params: {
 }
 
 export function pauseQuranAudio(): void {
+  playSeq++;
   if (!audioEl) return;
   try {
     audioEl.pause();

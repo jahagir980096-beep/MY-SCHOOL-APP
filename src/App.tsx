@@ -46,6 +46,7 @@ import { BrandLogo } from './components/BrandLogo';
 import { ParentAuthLockModal } from './components/ParentAuthLockModal';
 import { SmartCalculatorPanel, type CalculatorMode } from './components/SmartCalculatorPanel';
 import { VoiceControlBar } from './components/VoiceControlBar';
+import { GlobalQuranHeaderPlayer } from './components/GlobalQuranHeaderPlayer';
 import { FastVoiceAssistant } from './components/FastVoiceAssistant';
 import type { DetectedLang, VoiceCommandId } from './lib/voiceAssistantEngine';
 import type { ComputerWorkspaceTab } from './components/ComputerSubjectView';
@@ -1152,6 +1153,13 @@ function WorkspaceShell() {
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                {/* Global Working Quran Audio Play / Pause / Stop Control (Desktop Header) */}
+                <GlobalQuranHeaderPlayer
+                  variant="header"
+                  isNe={isNe}
+                  onOpenQuran={() => handleSelectNav('quran-nepali')}
+                />
+
                 {/* Normal & Scientific Calculator Toggle (Auto-Adjusting Split Display) */}
                 <button
                   type="button"
@@ -1346,6 +1354,13 @@ function WorkspaceShell() {
                 </button>
               </div>
             </div>
+
+            {/* Global Working Quran Audio Strip (Mobile < sm) */}
+            <GlobalQuranHeaderPlayer
+              variant="mobile-strip"
+              isNe={isNe}
+              onOpenQuran={() => handleSelectNav('quran-nepali')}
+            />
 
             {/* Mobile Utility Row (< md): Language + Kids Eye Care + Parent/Child switcher aligned cleanly without overflow */}
             <div className="flex md:hidden items-center justify-between gap-1.5 border-t border-[#BDC9C6]/50 bg-[#F0F4F2]/85 px-2.5 py-1.5 dark:border-[#3E4947]/70 dark:bg-[#161B1A]/90">

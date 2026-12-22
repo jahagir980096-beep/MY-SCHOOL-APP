@@ -21,6 +21,13 @@ import {
   X,
 } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
+import {
+  applyPendingAppUpdate,
+  checkForAppUpdateNow,
+  getAppUpdateCheckState,
+  subscribeAppUpdateState,
+  type AppUpdateCheckState,
+} from '../lib/autoVersionUpdater';
 import { exportOfflineBackup } from '../lib/localDb';
 import type { OfflineBackupPayload } from '../types';
 
@@ -141,6 +148,13 @@ export const UpdateCenterView: React.FC = () => {
   const [status, setStatus] = useState<UpdateStatusDto | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [onlineUpdate, setOnlineUpdate] = useState<AppUpdateCheckState>(() =>
+    getAppUpdateCheckState()
+  );
+
+  useEffect(() => {
+    return subscribeAppUpdateState(setOnlineUpdate);
+  }, []);
 
   // ZIP Update State
   const [zipFileName, setZipFileName] = useState('');
@@ -677,6 +691,20 @@ export const UpdateCenterView: React.FC = () => {
 
           <button
             type="button"
+            disabled={onlineUpdate.status === 'checking'}
+            onClick={() => void checkForAppUpdateNow({ autoApply: false })}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${onlineUpdate.status === 'checking' ? 'animate-spin' : ''}`}
+            />
+            <span>
+              {onlineUpdate.status === 'checking' ? 'Checking...' : 'Check Online Update'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void fetchUpdateStatus()}
             className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
           >
@@ -697,12 +725,43 @@ export const UpdateCenterView: React.FC = () => {
         </div>
       </div>
 
+      {onlineUpdate.status !== 'idle' && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium ${
+            onlineUpdate.status === 'update-available'
+              ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+              : onlineUpdate.status === 'up-to-date'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200'
+                : onlineUpdate.status === 'checking'
+                  ? 'border-sky-200 bg-sky-50 text-sky-900 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200'
+                  : 'border-slate-200 bg-slate-50 text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <RefreshCw
+              className={`h-4 w-4 ${onlineUpdate.status === 'checking' ? 'animate-spin' : ''}`}
+            />
+            {onlineUpdate.message ||
+              (onlineUpdate.status === 'checking' ? 'Checking for updates...' : '')}
+          </span>
+          {onlineUpdate.status === 'update-available' && (
+            <button
+              type="button"
+              onClick={() => void applyPendingAppUpdate()}
+              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+            >
+              Update Now
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Status KPI Strip */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div className="rounded-2xl border border-sky-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <p className="text-xs font-semibold text-slate-500">Current Version (हालको संस्करण)</p>
           <p className="mt-2 font-mono-num text-2xl font-extrabold text-blue-700 dark:text-blue-400">
-            v{status?.currentVersion || '1.1.2'}
+            v{status?.currentVersion || '1.1.3'}
           </p>
           <p className="mt-1 text-xs text-slate-500">
             DB Schema v{status?.schemaVersion || 1}

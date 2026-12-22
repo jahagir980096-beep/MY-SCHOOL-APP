@@ -18,7 +18,9 @@ import {
   ShieldCheck,
   Sparkles,
   Upload,
+  User,
   UserCheck,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import { extractGradeFromStudent, useSchool } from '../context/SchoolContext';
@@ -83,6 +85,8 @@ export const AuthScreen: React.FC = () => {
     loginAsParent,
     loginAsStudent,
     loginWithGmail,
+    registerWithUserId,
+    loginWithUserId,
     switchFamilyOnDevice,
     recoverParentAccount,
     restoreBackup,
@@ -152,6 +156,20 @@ export const AuthScreen: React.FC = () => {
   const [gmailLoading, setGmailLoading] = useState(false);
   const [gmailError, setGmailError] = useState<string | null>(null);
 
+  // User ID + Password Account Login / Create Account (NO Gmail required)
+  const [accountMode, setAccountMode] = useState<'login' | 'signup'>('login');
+  const [loginUserId, setLoginUserId] = useState('');
+  const [loginUserPassword, setLoginUserPassword] = useState('');
+  const [showLoginUserPass, setShowLoginUserPass] = useState(false);
+  const [signupFullName, setSignupFullName] = useState('');
+  const [signupUserId, setSignupUserId] = useState('');
+  const [signupAccountType, setSignupAccountType] = useState<'parent' | 'student' | 'general'>('general');
+  const [signupPassword, setSignupPassword] = useState('');
+  const [signupConfirmPassword, setSignupConfirmPassword] = useState('');
+  const [showSignupPass, setShowSignupPass] = useState(false);
+  const [accountSubmitting, setAccountSubmitting] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+
   // Offline Parent Password state
   const [showOfflinePasswordBox, setShowOfflinePasswordBox] = useState(false);
   const [parentPassword, setParentPassword] = useState('');
@@ -219,6 +237,100 @@ export const AuthScreen: React.FC = () => {
       if (!redirecting) {
         setGmailLoading(false);
       }
+    }
+  };
+
+  const handleUserIdLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (accountSubmitting) return;
+    setAccountError(null);
+    setGmailError(null);
+
+    const cleanedId = loginUserId.trim().toLowerCase().replace(/^@+/, '').replace(/\s+/g, '');
+    if (!cleanedId) {
+      setAccountError(tr('कृपया आफ्नो User ID लेख्नुहोस्।', 'Please enter your User ID.', 'براہ کرم اپنا یوزر آئی ڈی لکھیں۔'));
+      return;
+    }
+    if (!loginUserPassword) {
+      setAccountError(tr('कृपया पासवर्ड लेख्नुहोस्।', 'Please enter your password.', 'براہ کرم اپنا پاس ورڈ لکھیں۔'));
+      return;
+    }
+
+    setAccountSubmitting(true);
+    try {
+      const res = await loginWithUserId({
+        userId: cleanedId,
+        password: loginUserPassword,
+      });
+      if (res.ok) {
+        setLoginUserPassword('');
+      } else {
+        setAccountError(res.error || tr('लगइन असफल भयो।', 'Sign-in failed.', 'لاگ ان ناکام رہا۔'));
+      }
+    } finally {
+      setAccountSubmitting(false);
+    }
+  };
+
+  const handleUserIdSignupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (accountSubmitting) return;
+    setAccountError(null);
+    setGmailError(null);
+
+    const cleanedName = signupFullName.trim();
+    const cleanedId = signupUserId.trim().toLowerCase().replace(/^@+/, '').replace(/\s+/g, '');
+    if (cleanedName.length < 2) {
+      setAccountError(tr('कृपया पूरा नाम लेख्नुहोस्।', 'Please enter your full name.', 'براہ کرم اپنا پورا نام لکھیں۔'));
+      return;
+    }
+    if (!/^[a-z0-9][a-z0-9._-]{2,39}$/.test(cleanedId)) {
+      setAccountError(
+        tr(
+          'User ID मा सानो अङ्ग्रेजी अक्षर (a-z), अंक (0-9), ., _, - मात्र राख्नुहोस् (३–४० अक्षर)।',
+          'User ID must be 3–40 characters using lowercase letters (a-z), numbers (0-9), ., _, or -.',
+          'یوزر آئی ڈی 3 سے 40 حروف (a-z، 0-9، .، _، -) کا ہونا چاہیے۔'
+        )
+      );
+      return;
+    }
+    if (signupPassword.length < 6) {
+      setAccountError(
+        tr(
+          'पासवर्ड कम्तीमा ६ अक्षर वा अंकको हुनुपर्छ।',
+          'Password must be at least 6 characters.',
+          'پاس ورڈ کم از کم 6 حروف یا ہندسوں کا ہونا چاہیے۔'
+        )
+      );
+      return;
+    }
+    if (signupPassword !== signupConfirmPassword) {
+      setAccountError(
+        tr(
+          'दुवै पासवर्ड मिल्दैनन्। कृपया पुनः जाँच गर्नुहोस्।',
+          'Passwords do not match.',
+          'دونوں پاس ورڈ ایک جیسے نہیں ہیں۔'
+        )
+      );
+      return;
+    }
+
+    setAccountSubmitting(true);
+    try {
+      const res = await registerWithUserId({
+        fullName: cleanedName,
+        userId: cleanedId,
+        password: signupPassword,
+        accountType: signupAccountType,
+      });
+      if (res.ok) {
+        setSignupPassword('');
+        setSignupConfirmPassword('');
+      } else {
+        setAccountError(res.error || tr('खाता बन्न सकेन।', 'Could not create account.', 'اکاؤنٹ نہیں بن سکا۔'));
+      }
+    } finally {
+      setAccountSubmitting(false);
     }
   };
 
@@ -857,19 +969,19 @@ export const AuthScreen: React.FC = () => {
               <p className="mt-1 text-sm text-[#3E4947] dark:text-[#BDC9C6]">
                 {portalTab === 'parent'
                   ? tr(
-                      'अभिभावकले Gmail बाट लगइन गरी बच्चाहरूको अलग-अलग ID र कक्षा बनाउनुहोस्',
-                      'Parents sign in with Gmail to create individual Child IDs, passwords & classes',
-                      'والدین جی میل سے لاگ ان کر کے بچوں کی الگ الگ آئی ڈی اور کلاس بنائیں'
+                      'अभिभावक, विद्यार्थी वा अन्य जो कोही व्यक्ति आफ्नो User ID वा Gmail बाट खाता बनाई एप चलाउन सक्नुहुन्छ',
+                      'Parents, students, or any individual user can sign in or create an account with User ID or Gmail',
+                      'والدین، طلباء یا کوئی بھی شخص یوزر آئی ڈی یا جی میل سے اکاؤنٹ بنا کر ایپ استعمال کر سکتا ہے'
                     )
                   : tr(
-                      'आफ्नो बच्चा ID छान्नुहोस् र आफ्नो अलग पासवर्ड लेख्नुहोस्',
-                      'Select your Child ID and enter your own password to start studying',
-                      'اپنی آئی ڈی منتخب کریں اور اپنا پاس ورڈ درج کریں'
+                      'अभिभावकले बनाएको बच्चा ID छान्नुहोस् र आफ्नो अलग पासवर्ड लेख्नुहोस्',
+                      'Select your parent-created Child ID and enter your password to start studying',
+                      'والدین کی بنائی ہوئی آئی ڈی منتخب کریں اور اپنا پاس ورڈ درج کریں'
                     )}
               </p>
             </div>
 
-            {/* Role Selector: Student vs Parent */}
+            {/* Role Selector: Child/Student vs Account / Parent (also for General Users) */}
             <div className="mt-6 grid grid-cols-2 gap-1.5 rounded-2xl bg-[#EBEFED] p-1.5 dark:bg-[#262B2A]">
               <button
                 type="button"
@@ -886,7 +998,7 @@ export const AuthScreen: React.FC = () => {
                 }`}
               >
                 <GraduationCap className="h-4 w-4 shrink-0" />
-                <span>{tr('विद्यार्थी (Student)', 'Student', 'طالب علم')}</span>
+                <span>{tr('विद्यार्थी (Child ID)', 'Child ID', 'طالب علم')}</span>
               </button>
               <button
                 type="button"
@@ -902,8 +1014,8 @@ export const AuthScreen: React.FC = () => {
                     : 'text-[#3E4947] hover:text-[#181C1B] dark:text-[#BDC9C6]'
                 }`}
               >
-                <Lock className="h-4 w-4 shrink-0" />
-                <span>{tr('अभिभावक (Parent)', 'Parent', 'والدین')}</span>
+                <User className="h-4 w-4 shrink-0" />
+                <span>{tr('अभिभावक / अन्य', 'Parent / User', 'والدین / صارف')}</span>
               </button>
             </div>
 
@@ -1117,14 +1229,248 @@ export const AuthScreen: React.FC = () => {
               </div>
             ) : (
               /* ============================================================== */
-              /* PARENT PORTAL TAB — GMAIL SIGN-IN (PRIMARY) + OFFLINE PASSWORD */
+              /* PARENT / ACCOUNT PORTAL — USER ID LOGIN, CREATE ACCOUNT, GMAIL */
               /* ============================================================== */
               <div className="mt-6 space-y-4">
+                {/* 2-Tab Switch: User ID Login / Create Account (No Gmail Required) */}
+                <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#BDC9C6]/80 bg-[#F1F4F2] p-1 dark:border-[#3E4947] dark:bg-[#1C201F]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMode('login');
+                      setAccountError(null);
+                    }}
+                    className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                      accountMode === 'login'
+                        ? 'bg-white text-[#005F56] shadow-sm dark:bg-[#2B3331] dark:text-[#7DD6C9]'
+                        : 'text-[#45645F] hover:text-[#181C1B] dark:text-[#889390] dark:hover:text-white'
+                    }`}
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>{tr('User ID लगइन', 'User ID Login', 'یوزر آئی ڈی لاگ ان')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMode('signup');
+                      setAccountError(null);
+                    }}
+                    className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                      accountMode === 'signup'
+                        ? 'bg-white text-[#005F56] shadow-sm dark:bg-[#2B3331] dark:text-[#7DD6C9]'
+                        : 'text-[#45645F] hover:text-[#181C1B] dark:text-[#889390] dark:hover:text-white'
+                    }`}
+                  >
+                    <UserPlus className="h-3.5 w-3.5" />
+                    <span>{tr('नयाँ खाता बनाउनुहोस्', 'Create Account', 'نیا اکاؤنٹ بنائیں')}</span>
+                  </button>
+                </div>
+
+                {accountMode === 'login' ? (
+                  <form onSubmit={(e) => void handleUserIdLoginSubmit(e)} autoComplete="on" className="space-y-3">
+                    <div className="relative">
+                      <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E7977]" />
+                      <input
+                        type="text"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        autoComplete="username"
+                        disabled={accountSubmitting}
+                        value={loginUserId}
+                        onChange={(e) => {
+                          setLoginUserId(e.target.value);
+                          setAccountError(null);
+                        }}
+                        placeholder={tr('User ID लेख्नुहोस् (जस्तै: rahul01)', 'Enter User ID (e.g. rahul01)', 'یوزر آئی ڈی لکھیں (مثلاً: rahul01)')}
+                        className="w-full min-h-[46px] rounded-xl border border-[#BDC9C6] bg-white py-2.5 pl-10 pr-3.5 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                      />
+                    </div>
+                    <div className="relative">
+                      <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E7977]" />
+                      <input
+                        type={showLoginUserPass ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        disabled={accountSubmitting}
+                        value={loginUserPassword}
+                        onChange={(e) => {
+                          setLoginUserPassword(e.target.value);
+                          setAccountError(null);
+                        }}
+                        placeholder={tr('पासवर्ड लेख्नुहोस्', 'Enter password', 'پاس ورڈ لکھیں')}
+                        className="w-full min-h-[46px] rounded-xl border border-[#BDC9C6] bg-white py-2.5 pl-10 pr-10 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                      />
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => setShowLoginUserPass((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6E7977]"
+                      >
+                        {showLoginUserPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    {accountError && (
+                      <div className="animate-error-shake flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{accountError}</span>
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={accountSubmitting}
+                      className="flex w-full min-h-[50px] items-center justify-center gap-2 rounded-2xl bg-[#005F56] px-5 py-3 text-sm sm:text-base font-bold text-white shadow-sm transition hover:bg-[#004E47] active:scale-[0.99] disabled:opacity-60 dark:bg-[#7DD6C9] dark:text-[#003732]"
+                    >
+                      {accountSubmitting ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <ArrowRight className="h-4 w-4" />
+                      )}
+                      <span>{tr('User ID बाट लगइन गर्नुहोस्', 'Sign in with User ID', 'یوزر آئی ڈی سے لاگ ان کریں')}</span>
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={(e) => void handleUserIdSignupSubmit(e)} autoComplete="off" className="space-y-3">
+                    <div className="relative">
+                      <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E7977]" />
+                      <input
+                        type="text"
+                        disabled={accountSubmitting}
+                        value={signupFullName}
+                        onChange={(e) => {
+                          setSignupFullName(e.target.value);
+                          setAccountError(null);
+                        }}
+                        placeholder={tr('पूरा नाम (Full Name)', 'Full Name', 'پورا نام')}
+                        className="w-full min-h-[44px] rounded-xl border border-[#BDC9C6] bg-white py-2.5 pl-10 pr-3.5 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                      />
+                    </div>
+                    <div>
+                      <div className="relative">
+                        <UserCheck className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E7977]" />
+                        <input
+                          type="text"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          disabled={accountSubmitting}
+                          value={signupUserId}
+                          onChange={(e) => {
+                            setSignupUserId(e.target.value.toLowerCase().replace(/\s+/g, ''));
+                            setAccountError(null);
+                          }}
+                          placeholder={tr('आफ्नो User ID बनाउनुहोस् (जस्तै: rahul01)', 'Choose a User ID (e.g. rahul01)', 'اپنا یوزر آئی ڈی بنائیں (مثلاً: rahul01)')}
+                          className="w-full min-h-[44px] rounded-xl border border-[#BDC9C6] bg-white py-2.5 pl-10 pr-3.5 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                        />
+                      </div>
+                      <p className="mt-1 px-1 text-[11px] text-[#6E7977] dark:text-[#889390]">
+                        {tr('सानो अक्षर (a-z), अंक (0-9), . _ - मात्र · Gmail बिना नै चल्छ।', 'Use lowercase a-z, 0-9, . _ - · No Gmail required.', 'چھوٹے حروف a-z، 0-9، . _ - · جی میل کی ضرورت نہیں۔')}
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <p className="px-1 text-[11px] font-semibold text-[#45645F] dark:text-[#BDC9C6]">
+                        {tr('खाताको प्रकार छान्नुहोस्:', 'Select Account Type:', 'اکاؤنٹ کی قسم منتخب کریں:')}
+                      </p>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {([
+                          { key: 'parent' as const, icon: Users, ne: 'अभिभावक', en: 'Parent', ur: 'والدین' },
+                          { key: 'student' as const, icon: GraduationCap, ne: 'विद्यार्थी', en: 'Student', ur: 'طالب علم' },
+                          { key: 'general' as const, icon: User, ne: 'व्यक्तिगत / अन्य', en: 'Personal / Other', ur: 'ذاتی / دیگر' },
+                        ]).map((opt) => {
+                          const Icon = opt.icon;
+                          const selected = signupAccountType === opt.key;
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              onClick={() => setSignupAccountType(opt.key)}
+                              className={`flex min-h-[40px] flex-col items-center justify-center gap-0.5 rounded-xl border px-1.5 py-1.5 text-[11px] font-bold leading-tight transition ${
+                                selected
+                                  ? 'border-[#005F56] bg-[#005F56]/10 text-[#005F56] dark:border-[#7DD6C9] dark:bg-[#005F56]/25 dark:text-[#7DD6C9]'
+                                  : 'border-[#BDC9C6] bg-white text-[#45645F] dark:border-[#3E4947] dark:bg-[#1C201F] dark:text-[#889390]'
+                              }`}
+                            >
+                              <Icon className="h-3.5 w-3.5 shrink-0" />
+                              <span className="text-center">{tr(opt.ne, opt.en, opt.ur)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="px-1 text-[10px] leading-snug text-[#6E7977] dark:text-[#889390]">
+                        {signupAccountType === 'parent'
+                          ? tr('अभिभावकले बच्चाहरूको अलग ID, कक्षा र पढाइ व्यवस्थापन गर्न सक्नुहुन्छ।', 'Manage Child IDs, classes, and study progress.', 'بچوں کی آئی ڈی، کلاس اور پڑھائی کا انتظام کریں۔')
+                          : signupAccountType === 'student'
+                            ? tr('विद्यार्थीको लागि सिधै किताब, अभ्यास, विज्ञान र कम्प्युटर सिकाइ।', 'Direct access to books, labs, quizzes, and study tools.', 'کتابوں، مشقوں اور سیکھنے تک براہِ راست رسائی۔')
+                            : tr('अभिभावक वा विद्यार्थी बाहेक शिक्षक, युवा वा अन्य जो कोहीको लागि व्यक्तिगत खाता।', 'For anyone else — teachers, adults, or self-learners using the full app.', 'اساتذہ یا کسی بھی عام صارف کے لیے ذاتی اکاؤنٹ۔')}
+                      </p>
+                    </div>
+                    <div className="relative">
+                      <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E7977]" />
+                      <input
+                        type={showSignupPass ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        disabled={accountSubmitting}
+                        value={signupPassword}
+                        onChange={(e) => {
+                          setSignupPassword(e.target.value);
+                          setAccountError(null);
+                        }}
+                        placeholder={tr('पासवर्ड (कम्तीमा ६ अक्षर)', 'Password (min 6 characters)', 'پاس ورڈ (کم از کم 6 حروف)')}
+                        className="w-full min-h-[44px] rounded-xl border border-[#BDC9C6] bg-white py-2.5 pl-10 pr-10 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                      />
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => setShowSignupPass((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6E7977]"
+                      >
+                        {showSignupPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E7977]" />
+                      <input
+                        type={showSignupPass ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        disabled={accountSubmitting}
+                        value={signupConfirmPassword}
+                        onChange={(e) => {
+                          setSignupConfirmPassword(e.target.value);
+                          setAccountError(null);
+                        }}
+                        placeholder={tr('पासवर्ड दोहोर्याउनुहोस्', 'Confirm Password', 'پاس ورڈ دوبارہ لکھیں')}
+                        className="w-full min-h-[44px] rounded-xl border border-[#BDC9C6] bg-white py-2.5 pl-10 pr-3.5 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                      />
+                    </div>
+                    {accountError && (
+                      <div className="animate-error-shake flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>{accountError}</span>
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={accountSubmitting}
+                      className="flex w-full min-h-[50px] items-center justify-center gap-2 rounded-2xl bg-[#005F56] px-5 py-3 text-sm sm:text-base font-bold text-white shadow-sm transition hover:bg-[#004E47] active:scale-[0.99] disabled:opacity-60 dark:bg-[#7DD6C9] dark:text-[#003732]"
+                    >
+                      {accountSubmitting ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <UserPlus className="h-4 w-4" />
+                      )}
+                      <span>{tr('खाता बनाउनुहोस् र लगइन गर्नुहोस्', 'Create Account & Sign In', 'اکاؤنٹ بنائیں اور لاگ ان کریں')}</span>
+                    </button>
+                  </form>
+                )}
+
+                <div className="flex items-center gap-3 text-[11px] font-medium text-[#6E7977] dark:text-[#889390]">
+                  <span className="h-px flex-1 bg-[#BDC9C6]/70 dark:bg-[#3E4947]" />
+                  <span>{tr('वा Gmail बाट लगइन', 'or continue with Google', 'یا جی میل سے لاگ ان')}</span>
+                  <span className="h-px flex-1 bg-[#BDC9C6]/70 dark:bg-[#3E4947]" />
+                </div>
+
                 <button
                   type="button"
                   disabled={gmailLoading}
                   onClick={() => void handleParentGmailSignIn()}
-                  className="flex w-full min-h-[52px] items-center justify-center gap-3 rounded-2xl border border-[#BDC9C6] bg-white px-5 py-3 text-sm sm:text-base font-bold text-[#181C1B] shadow-sm transition hover:border-[#844229] hover:bg-[#F1F4F2] active:scale-[0.99] disabled:opacity-60 dark:border-[#3E4947] dark:bg-[#262B2A] dark:text-white dark:hover:border-[#FFB59C]"
+                  className="flex w-full min-h-[48px] items-center justify-center gap-3 rounded-2xl border border-[#BDC9C6] bg-white px-5 py-2.5 text-sm font-bold text-[#181C1B] shadow-sm transition hover:border-[#844229] hover:bg-[#F1F4F2] active:scale-[0.99] disabled:opacity-60 dark:border-[#3E4947] dark:bg-[#262B2A] dark:text-white dark:hover:border-[#FFB59C]"
                 >
                   {gmailLoading ? (
                     <Loader2 className="h-5 w-5 animate-spin text-[#844229] dark:text-[#FFB59C]" />
@@ -1133,20 +1479,12 @@ export const AuthScreen: React.FC = () => {
                   )}
                   <span>
                     {tr(
-                      'Gmail बाट अभिभावक लगइन (Google)',
-                      'Sign in as Parent with Google',
-                      'گوگل (جی میل) سے والدین لاگ ان'
+                      'Gmail बाट लगइन (Google)',
+                      'Continue with Google (Gmail)',
+                      'گوگل (جی میل) سے لاگ ان'
                     )}
                   </span>
                 </button>
-
-                <p className="rounded-xl border border-[#005F56]/20 bg-[#005F56]/5 px-3 py-2 text-[11px] leading-relaxed text-[#3E4947] dark:border-[#7DD6C9]/20 dark:bg-[#005F56]/15 dark:text-[#BDC9C6]">
-                  {tr(
-                    'प्रत्येक अभिभावकले आफ्नो अलग Gmail बाट लगइन गर्न सक्छन् — हरेक व्यक्तिको बच्चा ID, कक्षा र पढाइ डाटा १००% अलग र सुरक्षित रहन्छ।',
-                    'Every parent signs in with their own Gmail account — each user’s Child IDs, classes, and study data stay 100% private and separate.',
-                    'ہر والدین اپنے الگ جی میل اکاؤنٹ سے لاگ ان کر سکتے ہیں — ہر صارف کا ڈیٹا ۱۰۰٪ الگ اور محفوظ رہتا ہے۔'
-                  )}
-                </p>
 
                 {gmailError && (
                   <div className="animate-error-shake flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
@@ -1154,6 +1492,14 @@ export const AuthScreen: React.FC = () => {
                     <span>{gmailError}</span>
                   </div>
                 )}
+
+                <p className="rounded-xl border border-[#005F56]/20 bg-[#005F56]/5 px-3 py-2 text-[11px] leading-relaxed text-[#3E4947] dark:border-[#7DD6C9]/20 dark:bg-[#005F56]/15 dark:text-[#BDC9C6]">
+                  {tr(
+                    'हरेक प्रयोगकर्ताले आफ्नो अलग User ID वा Gmail बाट खाता बनाउन सक्छन् — सबैको बच्चा ID, कक्षा र पढाइ डाटा १००% अलग र सुरक्षित रहन्छ।',
+                    'Every user can sign in with their own User ID or Gmail — each account’s Child IDs, classes, and study data stay 100% private and separate.',
+                    'ہر صارف اپنے الگ یوزر آئی ڈی یا جی میل سے اکاؤنٹ بنا سکتا ہے — ہر صارف کا ڈیٹا ۱۰۰٪ الگ اور محفوظ رہتا ہے۔'
+                  )}
+                </p>
 
                 <div className="flex items-center gap-3 text-[11px] font-medium text-[#6E7977] dark:text-[#889390]">
                   <span className="h-px flex-1 bg-[#BDC9C6]/70 dark:bg-[#3E4947]" />

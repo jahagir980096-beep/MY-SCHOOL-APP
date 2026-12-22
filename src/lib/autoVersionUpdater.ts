@@ -13,12 +13,32 @@ interface RemoteVersionManifest {
   builtAt?: string;
 }
 
+export type AppUpdateCheckStatus =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'update-available'
+  | 'offline'
+  | 'error';
+
+export interface AppUpdateCheckState {
+  status: AppUpdateCheckStatus;
+  currentVersion: string;
+  currentBuild: string;
+  remoteVersion?: string;
+  remoteBuild?: string;
+  lastCheckedAt?: number;
+  message?: string;
+}
+
 const CHECK_INTERVAL_MS = 3 * 60 * 1000;
 const INITIAL_DELAY_MS = 3000;
 const RELOAD_GUARD_KEY = 'mss_auto_reloaded_build_v1';
 
 let started = false;
 let updating = false;
+let lastManifest: RemoteVersionManifest | null = null;
+const listeners = new Set<(state: AppUpdateCheckState) => void>();
 
 function getCurrentVersion(): string {
   return typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '';
@@ -28,6 +48,47 @@ function getCurrentBuild(): string {
   return typeof __APP_BUILD_NUMBER__ !== 'undefined' && __APP_BUILD_NUMBER__
     ? __APP_BUILD_NUMBER__
     : '';
+}
+
+let currentState: AppUpdateCheckState = {
+  status: 'idle',
+  currentVersion: getCurrentVersion(),
+  currentBuild: getCurrentBuild(),
+};
+
+function emitState(patch: Partial<AppUpdateCheckState>): AppUpdateCheckState {
+  currentState = {
+    ...currentState,
+    ...patch,
+    currentVersion: getCurrentVersion() || currentState.currentVersion,
+    currentBuild: getCurrentBuild() || currentState.currentBuild,
+  };
+  listeners.forEach((fn) => {
+    try {
+      fn(currentState);
+    } catch {
+      // ignore subscriber errors
+    }
+  });
+  return currentState;
+}
+
+export function getAppUpdateCheckState(): AppUpdateCheckState {
+  return {
+    ...currentState,
+    currentVersion: getCurrentVersion() || currentState.currentVersion,
+    currentBuild: getCurrentBuild() || currentState.currentBuild,
+  };
+}
+
+export function subscribeAppUpdateState(
+  listener: (state: AppUpdateCheckState) => void
+): () => void {
+  listeners.add(listener);
+  listener(getAppUpdateCheckState());
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 function showUpdatingBanner(newVersion: string): void {
@@ -93,14 +154,42 @@ async function applyAutoUpdate(manifest: RemoteVersionManifest): Promise<void> {
   }, 1100);
 }
 
-async function checkForNewVersion(): Promise<void> {
-  if (updating || typeof window === 'undefined') return;
-  if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+export async function applyPendingAppUpdate(): Promise<void> {
+  if (!lastManifest) return;
+  await applyAutoUpdate(lastManifest);
+}
+
+export async function checkForAppUpdateNow(options?: {
+  autoApply?: boolean;
+  respectReloadGuard?: boolean;
+}): Promise<AppUpdateCheckState> {
+  const autoApply = options?.autoApply ?? false;
+  const respectReloadGuard = options?.respectReloadGuard ?? false;
+
+  if (updating || typeof window === 'undefined') {
+    return getAppUpdateCheckState();
+  }
+  if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
+    return emitState({
+      status: 'error',
+      lastCheckedAt: Date.now(),
+      message: 'Online update check is unavailable in this mode.',
+    });
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return emitState({
+      status: 'offline',
+      lastCheckedAt: Date.now(),
+      message: 'Offline — connect to the internet to check for updates.',
+    });
+  }
 
   const curVer = getCurrentVersion();
   const curBuild = getCurrentBuild();
-  if (!curVer && !curBuild) return;
+  emitState({
+    status: 'checking',
+    message: 'Checking for updates...',
+  });
 
   try {
     const res = await fetch(`./version.json?_ts=${Date.now()}`, {
@@ -108,36 +197,84 @@ async function checkForNewVersion(): Promise<void> {
       cache: 'no-store',
       headers: { 'Cache-Control': 'no-cache' },
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      return emitState({
+        status: 'error',
+        lastCheckedAt: Date.now(),
+        message: 'Could not reach update server right now.',
+      });
+    }
     const ctype = (res.headers.get('content-type') || '').toLowerCase();
-    if (!ctype.includes('json')) return;
+    if (!ctype.includes('json')) {
+      return emitState({
+        status: 'up-to-date',
+        lastCheckedAt: Date.now(),
+        remoteVersion: curVer,
+        remoteBuild: curBuild,
+        message: `You are on the latest version (v${curVer || '1.1.3'}).`,
+      });
+    }
 
     const data = (await res.json()) as RemoteVersionManifest;
     const remoteVer = (data.version || '').trim();
     const remoteBuild = (data.buildNumber || '').trim();
-    if (!remoteVer && !remoteBuild) return;
+    if (!remoteVer && !remoteBuild) {
+      return emitState({
+        status: 'error',
+        lastCheckedAt: Date.now(),
+        message: 'Invalid version manifest received.',
+      });
+    }
 
     const versionChanged = Boolean(remoteVer && curVer && remoteVer !== curVer);
     const buildChanged = Boolean(remoteBuild && curBuild && remoteBuild !== curBuild);
+
     if (!versionChanged && !buildChanged) {
+      lastManifest = null;
       try {
         sessionStorage.removeItem(RELOAD_GUARD_KEY);
       } catch {
         // ignore
       }
-      return;
+      return emitState({
+        status: 'up-to-date',
+        remoteVersion: remoteVer || curVer,
+        remoteBuild: remoteBuild || curBuild,
+        lastCheckedAt: Date.now(),
+        message: `App is up to date (v${curVer || remoteVer}).`,
+      });
     }
 
-    const targetId = remoteBuild || remoteVer;
-    try {
-      if (sessionStorage.getItem(RELOAD_GUARD_KEY) === targetId) return;
-    } catch {
-      // ignore
+    lastManifest = data;
+    const state = emitState({
+      status: 'update-available',
+      remoteVersion: remoteVer || curVer,
+      remoteBuild: remoteBuild || curBuild,
+      lastCheckedAt: Date.now(),
+      message: `New version v${remoteVer || 'latest'} is available!`,
+    });
+
+    if (autoApply) {
+      const targetId = remoteBuild || remoteVer;
+      if (respectReloadGuard) {
+        try {
+          if (sessionStorage.getItem(RELOAD_GUARD_KEY) === targetId) {
+            return state;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      await applyAutoUpdate(data);
     }
 
-    await applyAutoUpdate(data);
+    return state;
   } catch {
-    // Silent fail when offline or version.json unavailable
+    return emitState({
+      status: 'error',
+      lastCheckedAt: Date.now(),
+      message: 'Could not check for updates right now. Please try again when online.',
+    });
   }
 }
 
@@ -147,12 +284,15 @@ export function initAutoVersionUpdater(): void {
   if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
 
   started = true;
-  window.setTimeout(() => void checkForNewVersion(), INITIAL_DELAY_MS);
-  window.setInterval(() => void checkForNewVersion(), CHECK_INTERVAL_MS);
-  window.addEventListener('online', () => void checkForNewVersion());
+  const runBgCheck = () =>
+    void checkForAppUpdateNow({ autoApply: true, respectReloadGuard: true });
+
+  window.setTimeout(runBgCheck, INITIAL_DELAY_MS);
+  window.setInterval(runBgCheck, CHECK_INTERVAL_MS);
+  window.addEventListener('online', runBgCheck);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      void checkForNewVersion();
+      runBgCheck();
     }
   });
 }

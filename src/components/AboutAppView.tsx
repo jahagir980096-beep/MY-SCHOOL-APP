@@ -28,6 +28,13 @@ import {
 } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import { APP_INFO, APP_MAIN_FEATURES } from '../lib/appInfo';
+import {
+  applyPendingAppUpdate,
+  checkForAppUpdateNow,
+  getAppUpdateCheckState,
+  subscribeAppUpdateState,
+  type AppUpdateCheckState,
+} from '../lib/autoVersionUpdater';
 import { PARENT_LOCK_MESSAGE_NE } from '../lib/securityEngine';
 import { BrandLogo } from './BrandLogo';
 
@@ -84,7 +91,14 @@ export const AboutAppView: React.FC = () => {
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+  const [onlineUpdate, setOnlineUpdate] = useState<AppUpdateCheckState>(() =>
+    getAppUpdateCheckState()
+  );
   const [copiedPhone, setCopiedPhone] = useState(false);
+
+  useEffect(() => {
+    return subscribeAppUpdateState(setOnlineUpdate);
+  }, []);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -168,6 +182,19 @@ export const AboutAppView: React.FC = () => {
     }
   };
 
+  const handleManualUpdateCheck = async () => {
+    const res = await checkForAppUpdateNow({ autoApply: false });
+    if (res.status === 'update-available') {
+      showToast(`नयाँ अपडेट v${res.remoteVersion || ''} उपलब्ध छ! (New update available)`);
+    } else if (res.status === 'up-to-date') {
+      showToast(`एप पहिले नै अपडेटेड छ (v${res.currentVersion || liveVersion})`);
+    } else if (res.status === 'offline') {
+      showToast('अपडेट जाँच गर्न इन्टरनेट जडान गर्नुहोस्।');
+    } else if (res.status === 'error') {
+      showToast('अहिले अपडेट जाँच गर्न सकिएन।');
+    }
+  };
+
   const handleOpenParentView = (target: 'parent' | 'update-center') => {
     if (effectiveRole === 'parent') {
       setActiveView(target);
@@ -204,6 +231,17 @@ export const AboutAppView: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              disabled={onlineUpdate.status === 'checking'}
+              onClick={() => void handleManualUpdateCheck()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${onlineUpdate.status === 'checking' ? 'animate-spin' : ''}`}
+              />
+              {onlineUpdate.status === 'checking' ? 'Checking...' : 'Check for Updates'}
+            </button>
+            <button
+              type="button"
               onClick={() => handleOpenParentView('parent')}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
@@ -220,7 +258,7 @@ export const AboutAppView: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              Offline Updates
+              Update Center
             </button>
           </div>
         </div>
@@ -338,8 +376,77 @@ export const AboutAppView: React.FC = () => {
           </div>
         </div>
 
+        {/* Live Online Auto-Update Check Bar */}
+        <div
+          className={`mt-4 flex flex-col gap-3 rounded-xl border px-4 py-3 sm:flex-row sm:items-center sm:justify-between ${
+            onlineUpdate.status === 'update-available'
+              ? 'border-amber-300 bg-amber-50/80 dark:border-amber-800 dark:bg-amber-950/40'
+              : onlineUpdate.status === 'up-to-date'
+                ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/50 dark:bg-emerald-950/30'
+                : 'border-sky-200 bg-sky-50/70 dark:border-slate-700 dark:bg-slate-900/70'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <RefreshCw
+              className={`mt-0.5 h-4 w-4 shrink-0 ${
+                onlineUpdate.status === 'checking'
+                  ? 'animate-spin text-blue-700 dark:text-blue-400'
+                  : onlineUpdate.status === 'update-available'
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : onlineUpdate.status === 'up-to-date'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-slate-600 dark:text-slate-300'
+              }`}
+            />
+            <div>
+              <p className="text-xs font-bold text-slate-900 dark:text-white">
+                {onlineUpdate.status === 'checking'
+                  ? 'Checking for Updates...'
+                  : onlineUpdate.status === 'update-available'
+                    ? `New Update Available (v${onlineUpdate.remoteVersion || 'latest'})`
+                    : onlineUpdate.status === 'up-to-date'
+                      ? `App is Up to Date (v${onlineUpdate.currentVersion || liveVersion})`
+                      : onlineUpdate.status === 'offline'
+                        ? 'Offline — Internet Required to Check Updates'
+                        : onlineUpdate.status === 'error'
+                          ? 'Unable to Check Updates Right Now'
+                          : 'Online Auto-Update Ready'}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {onlineUpdate.lastCheckedAt
+                  ? `Last checked: ${new Date(onlineUpdate.lastCheckedAt).toLocaleTimeString()}`
+                  : 'Automatically checks online when opened & every 3 minutes.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onlineUpdate.status === 'update-available' ? (
+              <button
+                type="button"
+                onClick={() => void applyPendingAppUpdate()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Update Now
+              </button>
+            ) : null}
+            <button
+              type="button"
+              disabled={onlineUpdate.status === 'checking'}
+              onClick={() => void handleManualUpdateCheck()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${onlineUpdate.status === 'checking' ? 'animate-spin' : ''}`}
+              />
+              {onlineUpdate.status === 'checking' ? 'Checking...' : 'Check Now'}
+            </button>
+          </div>
+        </div>
+
         {/* Offline Support Status Bar */}
-        <div className="mt-4 flex flex-col gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between dark:border-emerald-900/50 dark:bg-emerald-950/30">
+        <div className="mt-3 flex flex-col gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between dark:border-emerald-900/50 dark:bg-emerald-950/30">
           <div className="flex items-center gap-2.5">
             {isOnline ? (
               <Wifi className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />

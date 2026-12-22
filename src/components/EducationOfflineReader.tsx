@@ -10,7 +10,9 @@ import {
   FileText,
   HelpCircle,
   Loader2,
+  MoveHorizontal,
   Plus,
+  Scan,
   StickyNote,
   Trash2,
   WifiOff,
@@ -194,13 +196,18 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
 
   // PDF reader state
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pdfContainerRef = useRef<HTMLDivElement | null>(null);
   const activeRenderTaskRef = useRef<{ cancel: () => void; promise: Promise<void> } | null>(null);
+  const actualRenderedScaleRef = useRef<number>(1);
   const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
   const [resolvedFormat, setResolvedFormat] = useState<EducationCatalogBook['format']>(book.format);
   const [totalPages, setTotalPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(initialPage && initialPage > 0 ? initialPage : 1);
   const [pageJumpInput, setPageJumpInput] = useState<string>(String(initialPage && initialPage > 0 ? initialPage : 1));
-  const [zoom, setZoom] = useState(1.2);
+  const [fitMode, setFitMode] = useState<'page' | 'width' | 'custom'>('page');
+  const [zoom, setZoom] = useState(1);
+  const [displayedZoomPct, setDisplayedZoomPct] = useState(100);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [renderingPage, setRenderingPage] = useState(false);
 
   useEffect(() => {
@@ -432,7 +439,33 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
     };
   }, [book.id, book.format]);
 
-  // Render active PDF page onto canvas safely with PDF.js v6 transform + white background
+  // Observe PDF container dimensions so books auto-fit cleanly on phone, tablet, and desktop resize
+  useEffect(() => {
+    const el = pdfContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let timer: number | null = null;
+    const measure = () => {
+      const nextW = Math.round(el.clientWidth);
+      const nextH = Math.round(el.clientHeight);
+      setStageSize((prev) =>
+        Math.abs(prev.w - nextW) > 6 || Math.abs(prev.h - nextH) > 6
+          ? { w: nextW, h: nextH }
+          : prev
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(() => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(measure, 60);
+    });
+    ro.observe(el);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      ro.disconnect();
+    };
+  }, [resolvedFormat, loading]);
+
+  // Render active PDF page onto canvas safely with auto-fit sizing & PDF.js v6 high-DPI white background
   useEffect(() => {
     if (resolvedFormat !== 'pdf' || loading || !pdfDocRef.current || !canvasRef.current) return;
     let cancelled = false;
@@ -457,7 +490,30 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
         if (!doc) return;
         const page = await doc.getPage(currentPage);
         if (cancelled) return;
-        const viewport = page.getViewport({ scale: zoom });
+
+        const baseViewport = page.getViewport({ scale: 1 });
+        let effectiveScale = zoom;
+        if (fitMode !== 'custom' && pdfContainerRef.current) {
+          const isNarrow = pdfContainerRef.current.clientWidth < 640;
+          const padX = isNarrow ? 12 : 24;
+          const padY = isNarrow ? 12 : 20;
+          const availW = Math.max(240, pdfContainerRef.current.clientWidth - padX);
+          const availH = Math.max(280, pdfContainerRef.current.clientHeight - padY);
+          if (fitMode === 'width') {
+            const targetW = isNarrow ? availW : Math.min(availW, 920);
+            effectiveScale = Math.max(0.4, Math.min(2.2, targetW / baseViewport.width));
+          } else {
+            effectiveScale = Math.max(
+              0.35,
+              Math.min(2.2, Math.min(availW / baseViewport.width, availH / baseViewport.height))
+            );
+          }
+        }
+
+        actualRenderedScaleRef.current = effectiveScale;
+        setDisplayedZoomPct(Math.round(effectiveScale * 100));
+
+        const viewport = page.getViewport({ scale: effectiveScale });
         const canvas = canvasRef.current;
         if (!canvas || cancelled) return;
 
@@ -484,7 +540,7 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
       cancelled = true;
       localRenderTask?.cancel();
     };
-  }, [resolvedFormat, currentPage, zoom, loading]);
+  }, [resolvedFormat, currentPage, zoom, fitMode, stageSize.w, stageSize.h, loading]);
 
   // Persist last page / chapter progress for Islamic books
   useEffect(() => {
@@ -726,21 +782,55 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setZoom((z) => Math.max(0.7, Number((z - 0.15).toFixed(2))))}
+                    onClick={() => setFitMode('page')}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                      fitMode === 'page'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200'
+                    }`}
+                    title="Auto Fit Whole Page"
+                  >
+                    <Scan className="w-3.5 h-3.5" />
+                    <span>Auto Fit</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFitMode('width')}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                      fitMode === 'width'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200'
+                    }`}
+                    title="Fit Width"
+                  >
+                    <MoveHorizontal className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Width</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const base = fitMode === 'custom' ? zoom : actualRenderedScaleRef.current;
+                      setFitMode('custom');
+                      setZoom(Math.max(0.4, Number((base - 0.15).toFixed(2))));
+                    }}
                     className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800"
                     title="Zoom Out"
                   >
                     <ZoomOut className="w-4 h-4" />
                   </button>
-                  <span className="text-xs font-mono font-bold w-12 text-center">
-                    {Math.round(zoom * 100)}%
+                  <span className="text-xs font-mono font-bold w-11 text-center">
+                    {displayedZoomPct}%
                   </span>
                   <button
                     type="button"
-                    onClick={() => setZoom((z) => Math.min(2.4, Number((z + 0.15).toFixed(2))))}
+                    onClick={() => {
+                      const base = fitMode === 'custom' ? zoom : actualRenderedScaleRef.current;
+                      setFitMode('custom');
+                      setZoom(Math.min(2.4, Number((base + 0.15).toFixed(2))));
+                    }}
                     className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800"
                     title="Zoom In"
                   >
@@ -750,14 +840,19 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
               </div>
 
               {/* PDF Canvas */}
-              <div className="relative flex-1 overflow-auto flex justify-center items-start bg-slate-200/70 dark:bg-slate-900 rounded-xl p-3 min-h-[460px]">
+              <div
+                ref={pdfContainerRef}
+                className={`relative flex-1 flex justify-center bg-slate-200/70 dark:bg-slate-900 rounded-xl p-1.5 sm:p-3 h-[calc(100vh-210px)] min-h-[420px] ${
+                  fitMode === 'page' ? 'items-center overflow-hidden' : 'items-start overflow-auto'
+                }`}
+              >
                 {renderingPage && (
                   <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-slate-900/80 text-white text-[11px] font-semibold flex items-center gap-1.5">
                     <Loader2 className="w-3 h-3 animate-spin" />
                     Rendering...
                   </div>
                 )}
-                <canvas ref={canvasRef} className="shadow-md bg-white rounded" />
+                <canvas ref={canvasRef} className="block shadow-md bg-white rounded-lg ring-1 ring-slate-900/5" />
               </div>
             </div>
           ) : (

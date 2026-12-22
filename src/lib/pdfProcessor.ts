@@ -94,7 +94,7 @@ export function getPdfJsDocumentParams(
  * Maximum physical canvas pixel area (width * height) to prevent iOS Safari / mobile GPU
  * canvas allocation failures that otherwise paint solid black or blank pages.
  */
-const MAX_SAFE_CANVAS_PIXELS = 4_500_000;
+const MAX_SAFE_CANVAS_PIXELS = 6_500_000;
 
 /**
  * Safely renders a PDF.js v6 page onto an HTMLCanvasElement with:

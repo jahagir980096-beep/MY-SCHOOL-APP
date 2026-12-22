@@ -148,8 +148,8 @@ export interface QuranSearchHit {
 }
 
 export const DEFAULT_QURAN_DISPLAY_SETTINGS: QuranDisplaySettings = {
-  arabicFontPx: 19,
-  nepaliFontPx: 12,
+  arabicFontPx: 25,
+  nepaliFontPx: 15,
   zoomPercent: 100,
   uiLang: 'ne',
   translationMode: 'both',
@@ -166,7 +166,7 @@ export const DEFAULT_QURAN_PROGRESS: QuranReadingProgress = {
   updatedAt: Date.now(),
 };
 
-const DISPLAY_SETTINGS_KEY = 'my_smart_school_quran_nepali_display_v3';
+const DISPLAY_SETTINGS_KEY = 'my_smart_school_quran_nepali_display_v4';
 const READING_PROGRESS_KEY = 'my_smart_school_quran_nepali_progress_v1';
 const ACTIVE_ACCOUNT_SCOPE_KEY = 'my_smart_school_active_account_scope_v1';
 
@@ -195,8 +195,8 @@ export function loadQuranDisplaySettings(): QuranDisplaySettings {
     if (!raw) return { ...DEFAULT_QURAN_DISPLAY_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<QuranDisplaySettings>;
     return {
-      arabicFontPx: clampNumber(Number(parsed.arabicFontPx), 14, 40, DEFAULT_QURAN_DISPLAY_SETTINGS.arabicFontPx),
-      nepaliFontPx: clampNumber(Number(parsed.nepaliFontPx), 10, 24, DEFAULT_QURAN_DISPLAY_SETTINGS.nepaliFontPx),
+      arabicFontPx: clampNumber(Number(parsed.arabicFontPx), 18, 40, DEFAULT_QURAN_DISPLAY_SETTINGS.arabicFontPx),
+      nepaliFontPx: clampNumber(Number(parsed.nepaliFontPx), 12, 24, DEFAULT_QURAN_DISPLAY_SETTINGS.nepaliFontPx),
       zoomPercent: clampNumber(Number(parsed.zoomPercent), 70, 140, DEFAULT_QURAN_DISPLAY_SETTINGS.zoomPercent),
       uiLang: parsed.uiLang === 'en' || parsed.uiLang === 'ur' ? parsed.uiLang : 'ne',
       translationMode:

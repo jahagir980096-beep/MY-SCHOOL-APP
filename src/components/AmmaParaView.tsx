@@ -128,16 +128,17 @@ function toArabicDigits(num: number): string {
 }
 
 function applyScaleVars(el: HTMLElement, scale: number): number {
-  // scale in [0.22, 1.0]: smoothly shrinks Arabic text, line-height, banner & Nepali translation
-  // so every single page fits cleanly inside ONE display without vertical scrolling.
-  const arPx = Math.max(10.5, Math.round((10 + 22 * scale) * 10) / 10);
-  const arLh = Math.max(1.26, Math.round((1.22 + 0.85 * scale) * 100) / 100);
-  const bisPx = Math.max(11, Math.round((10.5 + 21 * scale) * 10) / 10);
-  const bannerArPx = Math.max(12, Math.round((11 + 13 * scale) * 10) / 10);
-  const trPx = Math.max(8, Math.round((7.8 + 4.7 * scale) * 10) / 10);
-  const trLh = Math.max(1.12, Math.round((1.1 + 0.36 * scale) * 100) / 100);
-  const segGap = Math.max(3, Math.round(2 + 10 * scale));
-  const boxPadY = Math.max(4, Math.round(3 + 9 * scale));
+  // scale in [0.55, 1.0]: gently adjusts Arabic text, line-height, banner & translations
+  // while keeping a comfortable, readable floor (never shrinks to tiny glyphs on mobile).
+  const s = Math.max(0.55, Math.min(1.0, scale));
+  const arPx = Math.max(21, Math.round((13.4 + 14.6 * s) * 10) / 10);
+  const arLh = Math.max(1.62, Math.round((1.28 + 0.64 * s) * 100) / 100);
+  const bisPx = Math.max(22, Math.round((14.4 + 13.6 * s) * 10) / 10);
+  const bannerArPx = Math.max(19, Math.round((14.2 + 8.8 * s) * 10) / 10);
+  const trPx = Math.max(13, Math.round((10.6 + 4.4 * s) * 10) / 10);
+  const trLh = Math.max(1.38, Math.round((1.24 + 0.24 * s) * 100) / 100);
+  const segGap = Math.max(6, Math.round(3 + 8 * s));
+  const boxPadY = Math.max(6, Math.round(3 + 7 * s));
 
   el.style.setProperty('--mushaf-ar-px', `${arPx}px`);
   el.style.setProperty('--mushaf-ar-lh', String(arLh));
@@ -153,8 +154,9 @@ function applyScaleVars(el: HTMLElement, scale: number): number {
 export const AmmaParaView: React.FC = () => {
   const [activeSection, setActiveSection] = useState<'amma-para' | 'surah-fatiha'>('amma-para');
   const [progress, setProgress] = useState<AmmaParaProgressState>(() => loadAmmaParaProgress());
-  // Single-Display Auto-Fit is ON by default so every page fits in 1 screen cleanly
+  // Single-Display Auto-Fit is ON by default so every page fits cleanly with readable text
   const [autoFitEnabled, setAutoFitEnabled] = useState<boolean>(true);
+  const [needsOverflowScroll, setNeedsOverflowScroll] = useState<boolean>(false);
   const [fittedFontPx, setFittedFontPx] = useState<number>(26);
 
   const surahs = CANONICAL_SURAHS;
@@ -411,27 +413,29 @@ export const AmmaParaView: React.FC = () => {
 
     if (!autoFitEnabled) {
       content.style.setProperty('--mushaf-ar-px', `${progress.fontSizePx}px`);
-      content.style.setProperty('--mushaf-ar-lh', '2.1');
+      content.style.setProperty('--mushaf-ar-lh', '2.05');
       content.style.setProperty('--mushaf-bis-px', `${Math.min(36, progress.fontSizePx + 1)}px`);
-      content.style.setProperty('--mushaf-banner-ar-px', '22px');
-      content.style.setProperty('--mushaf-tr-px', '13px');
-      content.style.setProperty('--mushaf-tr-lh', '1.45');
+      content.style.setProperty('--mushaf-banner-ar-px', '23px');
+      content.style.setProperty('--mushaf-tr-px', '15px');
+      content.style.setProperty('--mushaf-tr-lh', '1.5');
       content.style.setProperty('--mushaf-seg-gap', '12px');
       content.style.setProperty('--mushaf-pad-y', '10px');
+      setNeedsOverflowScroll(true);
       return;
     }
 
     const availH = viewport.clientHeight;
     if (availH < 120) return;
 
+    const minReadableScale = viewport.clientWidth < 640 ? 0.62 : 0.55;
     // First test full-size scale (1.0)
-    let bestScale = 0.22;
+    let bestScale = minReadableScale;
     applyScaleVars(content, 1.0);
     if (content.scrollHeight <= availH - 2) {
       bestScale = 1.0;
     } else {
-      // Binary search for the largest scale in [0.22, 1.0] that fits cleanly in one display
-      let low = 0.22;
+      // Binary search down only to minReadableScale so text never becomes tiny/unreadable
+      let low = minReadableScale;
       let high = 1.0;
       for (let i = 0; i < 12; i++) {
         const mid = (low + high) / 2;
@@ -446,6 +450,8 @@ export const AmmaParaView: React.FC = () => {
     }
 
     const computedArPx = applyScaleVars(content, bestScale);
+    const stillTaller = content.scrollHeight > availH + 4;
+    setNeedsOverflowScroll(stillTaller);
     setFittedFontPx((prev) => (prev === computedArPx ? prev : computedArPx));
   }, [
     autoFitEnabled,
@@ -1043,8 +1049,8 @@ export const AmmaParaView: React.FC = () => {
         <section className="flex flex-1 min-h-0 flex-col rounded-2xl border-2 border-emerald-700/70 bg-[#FFFDF5] p-1.5 shadow-sm dark:border-emerald-800 dark:bg-slate-900">
           <div
             ref={mushafViewportRef}
-            className={`flex-1 min-h-0 rounded-xl border border-amber-400/70 bg-[#FFFDF7] px-4 py-2 sm:px-6 dark:border-emerald-900/70 dark:bg-slate-950/60 ${
-              autoFitEnabled ? 'overflow-hidden' : 'overflow-y-auto'
+            className={`flex-1 min-h-0 rounded-xl border border-amber-400/70 bg-[#FFFDF7] px-3.5 py-2 sm:px-6 dark:border-emerald-900/70 dark:bg-slate-950/60 ${
+              autoFitEnabled && !needsOverflowScroll ? 'overflow-hidden' : 'overflow-y-auto'
             }`}
           >
             <div
@@ -1154,8 +1160,8 @@ export const AmmaParaView: React.FC = () => {
         <section className="flex flex-1 min-h-0 flex-col rounded-2xl border-2 border-emerald-700/70 bg-[#FFFDF5] p-1.5 shadow-sm dark:border-emerald-800 dark:bg-slate-900">
           <div
             ref={mushafViewportRef}
-            className={`flex-1 min-h-0 rounded-xl border border-amber-400/70 bg-[#FFFDF7] px-3.5 py-2 sm:px-6 dark:border-emerald-900/70 dark:bg-slate-950/60 ${
-              autoFitEnabled ? 'overflow-hidden' : 'overflow-y-auto'
+            className={`flex-1 min-h-0 rounded-xl border border-amber-400/70 bg-[#FFFDF7] px-3 py-2 sm:px-6 dark:border-emerald-900/70 dark:bg-slate-950/60 ${
+              autoFitEnabled && !needsOverflowScroll ? 'overflow-hidden' : 'overflow-y-auto'
             }`}
           >
             <div
@@ -1463,7 +1469,7 @@ export const AmmaParaView: React.FC = () => {
                     </p>
 
                     {progress.showTranslation && (
-                      <div className="mt-2 rounded-lg bg-slate-50 px-3 py-1.5 space-y-1 text-xs sm:text-sm leading-relaxed text-slate-700 dark:bg-slate-800/70 dark:text-slate-200">
+                      <div className="mt-2 rounded-lg bg-slate-50 px-3 py-2 space-y-1 text-[13.5px] sm:text-[15px] leading-relaxed text-slate-700 dark:bg-slate-800/70 dark:text-slate-200">
                         {showNepaliTr && <p>{ayah.nepali}</p>}
                         {showEnglishTr && (
                           <p

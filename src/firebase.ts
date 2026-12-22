@@ -1,15 +1,18 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  createUserWithEmailAndPassword,
   getAdditionalUserInfo,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   setPersistence,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updateProfile,
   type Auth,
   type User as FirebaseUser,
 } from 'firebase/auth';
@@ -55,9 +58,46 @@ export function resolveFirebaseUserEmail(
   return null;
 }
 
+export const USER_ID_AUTH_DOMAIN = 'accounts.mysmartschool.app';
+const USER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{2,39}$/;
+
+export function normalizeUserId(raw: string): string {
+  return (raw || '').trim().toLowerCase().replace(/^@+/, '').replace(/\s+/g, '');
+}
+
+export function isValidUserIdFormat(raw: string): boolean {
+  const normalized = normalizeUserId(raw);
+  return USER_ID_PATTERN.test(normalized);
+}
+
+export function userIdToAuthEmail(rawUserId: string): string {
+  const normalized = normalizeUserId(rawUserId);
+  if (!USER_ID_PATTERN.test(normalized)) {
+    throw new Error('INVALID_USER_ID');
+  }
+  return `${normalized}@${USER_ID_AUTH_DOMAIN}`;
+}
+
+export function isUserIdAuthEmail(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const lower = email.trim().toLowerCase();
+  return lower.endsWith(`@${USER_ID_AUTH_DOMAIN}`);
+}
+
+export function formatAccountIdentifier(email: string | null | undefined): string {
+  if (!email) return '';
+  const trimmed = email.trim();
+  if (isUserIdAuthEmail(trimmed)) {
+    return trimmed.slice(0, -(USER_ID_AUTH_DOMAIN.length + 1));
+  }
+  return trimmed;
+}
+
 function canUseCloudSync(fbUser: FirebaseUser | null | undefined): fbUser is FirebaseUser {
-  if (!fbUser?.uid || !fbUser.emailVerified) return false;
-  return Boolean(resolveFirebaseUserEmail(fbUser));
+  if (!fbUser?.uid) return false;
+  const email = resolveFirebaseUserEmail(fbUser);
+  if (!email) return false;
+  return Boolean(fbUser.emailVerified || isUserIdAuthEmail(email));
 }
 
 export enum OperationType {
@@ -125,6 +165,8 @@ async function testConnection(): Promise<void> {
 }
 void testConnection();
 
+export type CloudAccountType = 'student' | 'parent' | 'general';
+
 export interface CloudUserProfile {
   ownerId: string;
   email: string;
@@ -137,7 +179,7 @@ export interface CloudUserProfile {
   dailyGoalMinutes: number;
   stars: number;
   streakDays: number;
-  accountType: 'student' | 'parent';
+  accountType: CloudAccountType;
 }
 
 export interface CloudScienceProgress {
@@ -213,8 +255,10 @@ function sanitizeTheme(val: string | undefined): 'system' | 'light' | 'dark' {
   return 'system';
 }
 
-function sanitizeAccountType(val: string | undefined): 'student' | 'parent' {
-  return val === 'parent' ? 'parent' : 'student';
+function sanitizeAccountType(val: string | undefined): CloudAccountType {
+  if (val === 'parent') return 'parent';
+  if (val === 'general') return 'general';
+  return 'student';
 }
 
 export interface GmailSignInOutcome {
@@ -307,6 +351,52 @@ export async function consumeGmailRedirectResult(): Promise<{
   }
 }
 
+export interface UserIdAuthOutcome {
+  user: FirebaseUser;
+  userId: string;
+  email: string;
+  displayName: string;
+}
+
+export async function createAccountWithUserId(params: {
+  fullName: string;
+  userId: string;
+  password: string;
+}): Promise<UserIdAuthOutcome> {
+  await persistenceReady;
+  const cleanName = params.fullName.trim().slice(0, 120);
+  const cleanUserId = normalizeUserId(params.userId);
+  const email = userIdToAuthEmail(cleanUserId);
+
+  const cred = await createUserWithEmailAndPassword(auth, email, params.password);
+  if (cleanName) {
+    await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+  }
+  return {
+    user: cred.user,
+    userId: cleanUserId,
+    email,
+    displayName: cleanName || cleanUserId,
+  };
+}
+
+export async function signInWithUserId(params: {
+  userId: string;
+  password: string;
+}): Promise<UserIdAuthOutcome> {
+  await persistenceReady;
+  const cleanUserId = normalizeUserId(params.userId);
+  const email = userIdToAuthEmail(cleanUserId);
+
+  const cred = await signInWithEmailAndPassword(auth, email, params.password);
+  return {
+    user: cred.user,
+    userId: cleanUserId,
+    email,
+    displayName: cred.user.displayName || cleanUserId,
+  };
+}
+
 export async function signOutFirebase(): Promise<void> {
   await signOut(auth);
 }
@@ -328,6 +418,7 @@ const inFlightProfileSyncs = new Map<string, Promise<CloudUserProfile | null>>()
 export async function syncOrCreateCloudUserProfile(
   fbUser: FirebaseUser,
   defaults: {
+    displayName?: string;
     studentName: string;
     activeGrade: number;
     preferredLanguage: 'ne' | 'en' | 'ur';
@@ -335,11 +426,12 @@ export async function syncOrCreateCloudUserProfile(
     dailyGoalMinutes: number;
     stars: number;
     streakDays: number;
-    accountType: 'student' | 'parent';
+    accountType: CloudAccountType;
   }
 ): Promise<CloudUserProfile | null> {
   const resolvedEmail = resolveFirebaseUserEmail(fbUser);
-  if (!fbUser.uid || !resolvedEmail || !fbUser.emailVerified) return null;
+  const allowedEmail = Boolean(fbUser.emailVerified || isUserIdAuthEmail(resolvedEmail));
+  if (!fbUser.uid || !resolvedEmail || !allowedEmail) return null;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
 
   const uid = fbUser.uid;
@@ -356,7 +448,7 @@ export async function syncOrCreateCloudUserProfile(
     const safeTheme = sanitizeTheme(defaults.themeMode);
     const safeAccountType = sanitizeAccountType(defaults.accountType);
     const safeDisplayName = clampString(
-      fbUser.displayName || resolvedEmail.split('@')[0],
+      defaults.displayName || fbUser.displayName || formatAccountIdentifier(resolvedEmail).split('@')[0],
       120,
       'User'
     );
@@ -839,7 +931,7 @@ export interface CloudUserDirectoryEntry {
   displayName: string;
   studentName: string;
   activeGrade: number;
-  accountType: 'student' | 'parent';
+  accountType: CloudAccountType;
   stars: number;
   streakDays: number;
   childrenCount: number;
@@ -894,11 +986,15 @@ export async function fetchAllCloudUsersForAdmin(): Promise<{
         // continue if subcollection empty or unavailable
       }
 
-      const accountType: 'student' | 'parent' = data.accountType === 'parent' ? 'parent' : 'student';
+      const accountType: CloudAccountType = sanitizeAccountType(data.accountType);
       if (accountType === 'parent' || children.length > 0) {
         totalParents += 1;
       }
-      totalStudents += children.length > 0 ? children.length : 1;
+      if (children.length > 0) {
+        totalStudents += children.length;
+      } else if (accountType === 'student') {
+        totalStudents += 1;
+      }
 
       entries.push({
         uid,

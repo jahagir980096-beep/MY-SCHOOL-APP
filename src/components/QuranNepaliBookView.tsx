@@ -213,13 +213,13 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
         ...patch,
         arabicFontPx: clampNumber(
           patch.arabicFontPx ?? prev.arabicFontPx,
-          14,
+          18,
           40,
           prev.arabicFontPx
         ),
         nepaliFontPx: clampNumber(
           patch.nepaliFontPx ?? prev.nepaliFontPx,
-          10,
+          12,
           24,
           prev.nepaliFontPx
         ),
@@ -318,10 +318,11 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
     const prevMinH = content.style.minHeight;
     content.style.minHeight = '0px';
 
+    const minReadableScale = stageSize.width < 640 ? 0.84 : 0.78;
     let bestScale = 1.0;
     applyFitVars(1.0);
     if (content.scrollHeight > availableH) {
-      let low = 0.38;
+      let low = minReadableScale;
       let high = 1.0;
       bestScale = low;
       for (let i = 0; i < 10; i++) {

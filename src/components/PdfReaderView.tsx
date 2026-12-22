@@ -164,9 +164,10 @@ export const PdfReaderView: React.FC = () => {
   const [renderRetryCount, setRenderRetryCount] = useState(0);
   const [pageNum, setPageNum] = useState<number>(activeBookPage || progress?.lastPage || 1);
   const [pageInput, setPageInput] = useState<string>(String(activeBookPage || progress?.lastPage || 1));
-  const [zoom, setZoom] = useState<number>(1.15);
+  const [zoom, setZoom] = useState<number>(1);
+  const [displayedZoomPct, setDisplayedZoomPct] = useState<number>(100);
   const [rotation, setRotation] = useState<number>(0);
-  const [fitMode, setFitMode] = useState<'custom' | 'width' | 'page'>('width');
+  const [fitMode, setFitMode] = useState<'custom' | 'width' | 'page'>('page');
   const [showToolsPanel, setShowToolsPanel] = useState(false);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [pdfSearchOpen, setPdfSearchOpen] = useState(false);
@@ -211,6 +212,7 @@ export const PdfReaderView: React.FC = () => {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeCanvasRenderRef = useRef<{ cancel: () => void; promise: Promise<void> } | null>(null);
+  const actualRenderedScaleRef = useRef<number>(1);
   const pdfContainerRef = useRef<HTMLDivElement | null>(null);
   const readerRootRef = useRef<HTMLDivElement | null>(null);
   const usingNativeFullscreenRef = useRef(false);
@@ -601,17 +603,24 @@ export const PdfReaderView: React.FC = () => {
           let effectiveScale = zoom;
 
           if (fitMode !== 'custom' && pdfContainerRef.current) {
-            const availW = Math.max(260, pdfContainerRef.current.clientWidth - 28);
-            const availH = Math.max(320, pdfContainerRef.current.clientHeight - 24);
+            const isNarrowScreen = pdfContainerRef.current.clientWidth < 640;
+            const padX = isNarrowScreen ? 12 : 28;
+            const padY = isNarrowScreen ? 12 : 24;
+            const availW = Math.max(260, pdfContainerRef.current.clientWidth - padX);
+            const availH = Math.max(300, pdfContainerRef.current.clientHeight - padY);
             if (fitMode === 'width') {
-              effectiveScale = Math.max(0.45, Math.min(2.4, availW / baseViewport.width));
+              const targetW = isNarrowScreen ? availW : Math.min(availW, 920);
+              effectiveScale = Math.max(0.45, Math.min(2.2, targetW / baseViewport.width));
             } else if (fitMode === 'page') {
               effectiveScale = Math.max(
                 0.35,
-                Math.min(2.5, Math.min(availW / baseViewport.width, availH / baseViewport.height))
+                Math.min(2.2, Math.min(availW / baseViewport.width, availH / baseViewport.height))
               );
             }
           }
+
+          actualRenderedScaleRef.current = effectiveScale;
+          setDisplayedZoomPct(Math.round(effectiveScale * 100));
 
           const viewport = page.getViewport({ scale: effectiveScale, rotation });
           const canvas = canvasRef.current;
@@ -1536,11 +1545,11 @@ export const PdfReaderView: React.FC = () => {
               <div
                 ref={pdfContainerRef}
                 className={`print-only-sheet relative flex w-full ${
-                  isFullscreen ? 'h-[calc(100vh-140px)]' : 'h-[calc(100vh-215px)]'
-                } min-h-[440px] ${
+                  isFullscreen ? 'h-[calc(100vh-140px)]' : 'h-[calc(100vh-205px)]'
+                } min-h-[420px] ${
                   fitMode === 'page'
-                    ? 'items-center justify-center overflow-hidden p-2 sm:p-3'
-                    : 'items-start justify-center overflow-auto p-3 sm:p-5'
+                    ? 'items-center justify-center overflow-hidden p-1.5 sm:p-3'
+                    : 'items-start justify-center overflow-auto p-1.5 sm:p-4'
                 }`}
               >
                 <canvas
@@ -2102,8 +2111,9 @@ export const PdfReaderView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
+                      const base = fitMode === 'custom' ? zoom : actualRenderedScaleRef.current;
                       setFitMode('custom');
-                      setZoom((z) => Math.max(0.5, Math.round((z - 0.15) * 100) / 100));
+                      setZoom(Math.max(0.4, Math.round((base - 0.15) * 100) / 100));
                     }}
                     className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
                     title="Zoom Out"
@@ -2111,11 +2121,15 @@ export const PdfReaderView: React.FC = () => {
                   >
                     <ZoomOut className="h-3.5 w-3.5" />
                   </button>
+                  <span className="min-w-[44px] text-center font-mono-num text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    {displayedZoomPct}%
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
+                      const base = fitMode === 'custom' ? zoom : actualRenderedScaleRef.current;
                       setFitMode('custom');
-                      setZoom((z) => Math.min(2.5, Math.round((z + 0.15) * 100) / 100));
+                      setZoom(Math.min(2.5, Math.round((base + 0.15) * 100) / 100));
                     }}
                     className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
                     title="Zoom In"

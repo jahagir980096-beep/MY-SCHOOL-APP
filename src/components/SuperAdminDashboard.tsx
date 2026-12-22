@@ -34,7 +34,9 @@ import {
   appendCloudSecurityAuditLog,
   deleteCloudAdminRecord,
   fetchAllCloudUsersForAdmin,
+  formatAccountIdentifier,
   getFirebaseIdToken,
+  isUserIdAuthEmail,
   saveCloudPlatformSettings,
   syncAdminRecordToFirestore,
   syncBlockedAccountToFirestore,
@@ -474,6 +476,7 @@ export const SuperAdminDashboard: React.FC = () => {
     return cloudUsers.filter(
       (u) =>
         u.email.toLowerCase().includes(q) ||
+        formatAccountIdentifier(u.email).toLowerCase().includes(q) ||
         u.displayName.toLowerCase().includes(q) ||
         u.studentName.toLowerCase().includes(q) ||
         u.children.some((c) => c.name.toLowerCase().includes(q) || c.loginId.toLowerCase().includes(q))
@@ -1108,7 +1111,7 @@ export const SuperAdminDashboard: React.FC = () => {
                       type="text"
                       value={userSearch}
                       onChange={(e) => setUserSearch(e.target.value)}
-                      placeholder="Search name, Gmail, Child ID..."
+                      placeholder="Search name, User ID, Gmail, Child ID..."
                       className="min-h-[40px] w-full rounded-xl border border-[#BDC9C6] bg-white py-2 pl-9 pr-3 text-xs outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
                     />
                   </div>
@@ -1116,16 +1119,16 @@ export const SuperAdminDashboard: React.FC = () => {
 
                 {filteredCloudUsers.length === 0 ? (
                   <p className="mt-5 text-xs text-[#6E7977] dark:text-[#889390]">
-                    No cloud-synced parent/student profiles matched yet. Real Google-signed-in families will appear here
-                    automatically.
+                    No cloud-synced parent/student profiles matched yet. Accounts created via User ID or Gmail will
+                    appear here automatically.
                   </p>
                 ) : (
                   <div className="mt-4 overflow-x-auto">
                     <table className="w-full min-w-[720px] text-left text-xs">
                       <thead>
                         <tr className="border-b border-[#BDC9C6]/60 text-[11px] uppercase tracking-wider text-[#45645F] dark:border-[#3E4947] dark:text-[#889390]">
-                          <th className="py-2.5 pr-3">Account / Gmail</th>
-                          <th className="py-2.5 pr-3">Type</th>
+                          <th className="py-2.5 pr-3">Account / ID</th>
+                          <th className="py-2.5 pr-3">Type · Method</th>
                           <th className="py-2.5 pr-3">Children / Students</th>
                           <th className="py-2.5 pr-3">Grade · Stars</th>
                           {can('manageSecurity') && <th className="py-2.5 text-right">Security</th>}
@@ -1133,6 +1136,8 @@ export const SuperAdminDashboard: React.FC = () => {
                       </thead>
                       <tbody className="divide-y divide-[#BDC9C6]/45 dark:divide-[#3E4947]">
                         {filteredCloudUsers.map((u) => {
+                          const isUserIdAcc = isUserIdAuthEmail(u.email);
+                          const displayIdentifier = formatAccountIdentifier(u.email);
                           const isOwnerEmail = u.email.toLowerCase() === (overview?.ownerEmail || '').toLowerCase();
                           const isBlocked = overview?.blockedAccounts.some(
                             (b) => b.active && b.email.toLowerCase() === u.email.toLowerCase()
@@ -1142,11 +1147,24 @@ export const SuperAdminDashboard: React.FC = () => {
                               <td className="py-3 pr-3">
                                 <p className="font-bold text-[#171D1C] dark:text-white">{u.displayName}</p>
                                 <p className="font-mono-num text-[11px] text-[#45645F] dark:text-[#889390]">
-                                  {u.email}
+                                  {isUserIdAcc ? `@${displayIdentifier}` : displayIdentifier}
                                 </p>
                               </td>
-                              <td className="py-3 pr-3 font-semibold capitalize text-[#3E4947] dark:text-[#BDC9C6]">
-                                {u.accountType}
+                              <td className="py-3 pr-3">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-semibold capitalize text-[#3E4947] dark:text-[#BDC9C6]">
+                                    {u.accountType === 'general' ? 'General' : u.accountType}
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                      isUserIdAcc
+                                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                                        : 'bg-[#005F56]/10 text-[#005F56] dark:bg-[#005F56]/30 dark:text-[#7DD6C9]'
+                                    }`}
+                                  >
+                                    {isUserIdAcc ? 'User ID' : 'Gmail'}
+                                  </span>
+                                </div>
                               </td>
                               <td className="py-3 pr-3">
                                 {u.children.length > 0 ? (
