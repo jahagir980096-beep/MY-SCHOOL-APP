@@ -341,7 +341,7 @@ async function main() {
     spawnSync('which', ['wine'], { stdio: 'ignore' }).status === 0;
 
   if (hasWine) {
-    const ebArgs = ['electron-builder', '--win', 'nsis', '--x64', '--config', 'electron-builder.json'];
+    const ebArgs = ['electron-builder', '--win', 'nsis', '--x64', '--publish', 'never', '--config', 'electron-builder.json'];
     if (customOutDir) {
       ebArgs.push(`--config.directories.output=${customOutDir}`);
     }
@@ -354,7 +354,7 @@ async function main() {
   } else {
     // Native Linux cross-build without Wine:
     // 2a. Package authentic Windows x64 Electron binary + app.asar via electron-builder --win dir --x64
-    const ebDirArgs = ['electron-builder', '--win', 'dir', '--x64', '--config', 'electron-builder.json'];
+    const ebDirArgs = ['electron-builder', '--win', 'dir', '--x64', '--publish', 'never', '--config', 'electron-builder.json'];
     if (customOutDir) {
       ebDirArgs.push(`--config.directories.output=${customOutDir}`);
     }
