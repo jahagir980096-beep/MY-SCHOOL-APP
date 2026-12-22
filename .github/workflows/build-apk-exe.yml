@@ -70,8 +70,10 @@ jobs:
         id: apk_meta
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          cp android/app/build/outputs/apk/debug/app-debug.apk "android/app/build/outputs/apk/debug/MY-SMART-SCHOOL-${VERSION}.apk"
-          echo "apk_path=android/app/build/outputs/apk/debug/MY-SMART-SCHOOL-${VERSION}.apk" >> "$GITHUB_OUTPUT"
+          RUN_NO="${{ github.run_number }}"
+          OUT_NAME="MY-SMART-SCHOOL-${VERSION}-b${RUN_NO}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "android/app/build/outputs/apk/debug/${OUT_NAME}"
+          echo "apk_path=android/app/build/outputs/apk/debug/${OUT_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
@@ -115,11 +117,26 @@ jobs:
       - name: Build Windows x64 NSIS Installer (.exe)
         run: npm run build:exe
 
+      - name: Prepare versioned EXE filename
+        id: exe_meta
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          $runNo = "${{ github.run_number }}"
+          $src = "release/MY-SMART-SCHOOL-Setup-$version.exe"
+          $dst = "release/MY-SMART-SCHOOL-Setup-$version-b$runNo.exe"
+          if (Test-Path $src) {
+            Copy-Item -Path $src -Destination $dst -Force
+          } else {
+            throw "Expected EXE not found at $src"
+          }
+          "exe_path=$dst" >> $env:GITHUB_OUTPUT
+
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: MY-SMART-SCHOOL-Windows-EXE
-          path: release/MY-SMART-SCHOOL-Setup-*.exe
+          path: ${{ steps.exe_meta.outputs.exe_path }}
           if-no-files-found: error
           retention-days: 30
 
@@ -142,16 +159,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Resolve release tag
+      - name: Resolve unique release tag & title
         id: release_meta
         run: |
+          VERSION=$(node -p "require('./package.json').version")
+          RUN_NO="${{ github.run_number }}"
           if [ "${{ github.event_name }}" = "push" ]; then
             TAG="${{ github.ref_name }}"
+            TITLE="MY SMART SCHOOL ${TAG} (Build #${RUN_NO})"
           else
-            VERSION=$(node -p "require('./package.json').version")
-            TAG="v${VERSION}"
+            TAG="v${VERSION}-b${RUN_NO}"
+            TITLE="MY SMART SCHOOL v${VERSION} (Build #${RUN_NO})"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
 
       - name: Download built APK & EXE artifacts
         uses: actions/download-artifact@v4
@@ -162,11 +183,11 @@ jobs:
       - name: Verify release files
         run: ls -lh release-assets/
 
-      - name: Create or update GitHub Release
+      - name: Create latest GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_meta.outputs.tag }}
-          name: MY SMART SCHOOL ${{ steps.release_meta.outputs.tag }}
+          name: ${{ steps.release_meta.outputs.title }}
           files: release-assets/*
           generate_release_notes: true
           make_latest: 'true'

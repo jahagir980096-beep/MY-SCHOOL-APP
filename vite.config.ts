@@ -17,8 +17,13 @@ export default defineConfig(({ command }) => {
   } catch {
     // fallback
   }
-  const [maj = '1', min = '0', pat = '0'] = pkgVersion.split('.');
-  const buildNumber = `${maj}.${min}.${pat}-b${Number(maj) * 1000 + Number(min) * 100 + Number(pat) + 100}`;
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const utcStamp = `${String(now.getUTCFullYear()).slice(2)}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}`;
+  const buildId =
+    (process.env.APP_BUILD_NUMBER || '').trim() ||
+    (process.env.GITHUB_RUN_NUMBER ? `gh${process.env.GITHUB_RUN_NUMBER}` : utcStamp);
+  const buildNumber = `${pkgVersion}-b${buildId}`;
 
   return {
     base: command === 'build' ? './' : '/',
