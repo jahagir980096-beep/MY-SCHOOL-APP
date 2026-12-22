@@ -8,13 +8,15 @@
  *   and voice features work cleanly without bundling any API key into the app.
  */
 
+const DEFAULT_NATIVE_REMOTE_API_BASE = 'https://school.erpshop.workers.dev';
+
 function normalizeBaseUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   return raw.trim().replace(/\/+$/, '');
 }
 
 export function getConfiguredRemoteApiBase(): string {
-  return normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL);
+  return normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL) || DEFAULT_NATIVE_REMOTE_API_BASE;
 }
 
 export function isEmbeddedOrNativeOrigin(): boolean {

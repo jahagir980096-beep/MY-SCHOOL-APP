@@ -1,0 +1,101 @@
+name: Build APK & EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Which app installer to build?'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - apk
+          - exe
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-apk:
+    name: Build Android APK
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'apk'
+    runs-on: ubuntu-latest
+    env:
+      VITE_API_BASE_URL: https://school.erpshop.workers.dev
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web assets
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Build Android Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-SMART-SCHOOL-Android-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  build-windows-exe:
+    name: Build Windows EXE
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'exe'
+    runs-on: windows-latest
+    env:
+      VITE_API_BASE_URL: https://school.erpshop.workers.dev
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Windows x64 NSIS Installer (.exe)
+        run: npm run build:exe
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-SMART-SCHOOL-Windows-EXE
+          path: release/MY-SMART-SCHOOL-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 30
