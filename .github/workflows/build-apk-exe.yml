@@ -89,6 +89,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install missing Windows x64 native bindings
+        shell: pwsh
+        run: |
+          $pkgs = node -e "const fs=require('fs');const l=JSON.parse(fs.readFileSync('package-lock.json','utf8'));const m=[];for(const v of Object.values(l.packages||{})){if(v.optionalDependencies){for(const [n,ver] of Object.entries(v.optionalDependencies)){if(/win32-x64/i.test(n)&&!fs.existsSync('node_modules/'+n))m.push(n+'@'+ver);}}}console.log([...new Set(m)].join(' '));"
+          if ($pkgs) {
+            Write-Host "Installing missing win32-x64 bindings: $pkgs"
+            $pkgList = ($pkgs -split '\s+') | Where-Object { $_ }
+            npm install --no-save --no-audit --no-fund --legacy-peer-deps @pkgList
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Build Windows x64 NSIS Installer (.exe)
         run: npm run build:exe
 
