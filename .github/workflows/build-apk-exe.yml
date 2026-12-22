@@ -12,6 +12,11 @@ on:
           - both
           - apk
           - exe
+      publish_release:
+        description: 'Publish APK/EXE directly to GitHub Releases?'
+        required: true
+        default: true
+        type: boolean
   push:
     tags:
       - 'v*'
@@ -61,11 +66,18 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
+      - name: Prepare versioned APK filename
+        id: apk_meta
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          cp android/app/build/outputs/apk/debug/app-debug.apk "android/app/build/outputs/apk/debug/MY-SMART-SCHOOL-${VERSION}.apk"
+          echo "apk_path=android/app/build/outputs/apk/debug/MY-SMART-SCHOOL-${VERSION}.apk" >> "$GITHUB_OUTPUT"
+
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: MY-SMART-SCHOOL-Android-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.apk_meta.outputs.apk_path }}
           if-no-files-found: error
           retention-days: 30
 
@@ -110,3 +122,51 @@ jobs:
           path: release/MY-SMART-SCHOOL-Setup-*.exe
           if-no-files-found: error
           retention-days: 30
+
+  publish-release:
+    name: Publish to GitHub Releases
+    needs: [build-android-apk, build-windows-exe]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.build-android-apk.result != 'failure' &&
+        needs.build-windows-exe.result != 'failure' &&
+        (needs.build-android-apk.result == 'success' || needs.build-windows-exe.result == 'success') &&
+        (github.event_name == 'push' || inputs.publish_release)
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: release_meta
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            VERSION=$(node -p "require('./package.json').version")
+            TAG="v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download built APK & EXE artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release files
+        run: ls -lh release-assets/
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: MY SMART SCHOOL ${{ steps.release_meta.outputs.tag }}
+          files: release-assets/*
+          generate_release_notes: true
+          make_latest: 'true'
