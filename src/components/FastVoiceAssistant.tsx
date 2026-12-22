@@ -220,6 +220,9 @@ export const FastVoiceAssistant: React.FC<FastVoiceAssistantProps> = ({
       onInterim: (text) => {
         setLiveText(text);
       },
+      onStatus: (text) => {
+        setStatusMessage(text);
+      },
       onCommand: (match) => {
         setLiveText(match.rawText);
         executeMatchedCommand(match);
@@ -246,9 +249,13 @@ export const FastVoiceAssistant: React.FC<FastVoiceAssistantProps> = ({
 
   const handleToggleMic = () => {
     if (listening) {
-      sessionRef.current?.stop();
-      stopFastListening();
-      setListening(false);
+      // Call session.stop() first so online fallback transcribes captured speech instead of aborting
+      if (sessionRef.current) {
+        sessionRef.current.stop();
+      } else {
+        stopFastListening();
+        setListening(false);
+      }
       return;
     }
     handleStartListening();
@@ -456,12 +463,13 @@ export const FastVoiceAssistant: React.FC<FastVoiceAssistantProps> = ({
               </div>
             )}
 
-            {!capabilities.hasSpeechRecognition && (
+            {!capabilities.hasSpeechRecognition &&
+              !(typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia)) && (
               <div className="mt-2 w-full rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
                 {displayLang === 'hi'
                   ? 'इस ब्राउज़र में लोकल माइक पहचान उपलब्ध नहीं है। नीचे के बटन दबाएँ या Chrome उपयोग करें।'
                   : displayLang === 'en'
-                    ? 'Browser SpeechRecognition is unavailable here. Tap any quick button below or use Chrome.'
+                    ? 'Voice input is unavailable in this browser. Tap any quick button below or use Chrome.'
                     : 'यो ब्राउजरमा माइक पहिचान उपलब्ध छैन। तलका बटन थिच्नुहोस् वा Chrome प्रयोग गर्नुहोस्।'}
               </div>
             )}

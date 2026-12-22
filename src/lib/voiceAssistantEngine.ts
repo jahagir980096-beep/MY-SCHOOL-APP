@@ -7,7 +7,12 @@
  * - Lightweight global action bus so active views respond immediately
  */
 
-import { stopSpeaking as stopOnlineSpeaking } from './voiceAndAi';
+import {
+  startHybridVoiceListening,
+  stopHybridVoiceListening,
+  stopSpeaking as stopOnlineSpeaking,
+  type VoiceMicSession,
+} from './voiceAndAi';
 import { dispatchStopQuranAudio } from './quranAudioEngine';
 
 export type AssistantLang = 'auto' | 'hi' | 'ne' | 'en';
@@ -652,16 +657,21 @@ export interface FastListenCallbacks {
   uiFallbackLang: DetectedLang;
   onListeningChange: (listening: boolean) => void;
   onInterim: (text: string) => void;
+  onStatus?: (text: string) => void;
   onCommand: (match: MatchedVoiceCommand) => void;
   onQuestion: (text: string, detectedLang: DetectedLang) => void;
   onError: (message: string) => void;
 }
 
 let activeRecognition: SpeechRecognitionLike | null = null;
+let activeHybridSession: VoiceMicSession | null = null;
 let activeListenTimer: number | null = null;
 let lastExecutedCommand = { key: '', at: 0 };
+let browserSpeechNetworkFailed = false;
+let fastListenSeq = 0;
 
 export function stopFastListening(): void {
+  fastListenSeq++;
   if (activeListenTimer !== null) {
     window.clearTimeout(activeListenTimer);
     activeListenTimer = null;
@@ -674,6 +684,14 @@ export function stopFastListening(): void {
       rec.onerror = null;
       rec.onend = null;
       rec.abort();
+    } catch {
+      // ignore
+    }
+  }
+  if (activeHybridSession) {
+    activeHybridSession = null;
+    try {
+      stopHybridVoiceListening();
     } catch {
       // ignore
     }
@@ -709,25 +727,169 @@ function getFriendlyErrorMessage(code: string, lang: DetectedLang): string {
 export function startFastListening(callbacks: FastListenCallbacks): FastListenSession | null {
   const Ctor = getSpeechRecognitionCtor();
   const fallback = callbacks.uiFallbackLang;
-
-  if (!Ctor) {
-    callbacks.onError(
-      fallback === 'hi'
-        ? 'यह ब्राउज़र लोकल वॉइस कमांड सपोर्ट नहीं करता। कृपया Chrome (Android/Desktop) उपयोग करें।'
-        : fallback === 'ne'
-          ? 'यो ब्राउजरले लोकल भ्वाइस कमाण्ड सपोर्ट गर्दैन। कृपया Chrome (Android/Desktop) प्रयोग गर्नुहोस्।'
-          : 'This browser does not support native SpeechRecognition. Use Chrome on Android or Desktop.'
-    );
-    callbacks.onListeningChange(false);
-    return null;
-  }
+  const hasGetUserMedia =
+    typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
 
   // Stop any playing voice, Quran recitation & previous mic immediately for zero overlap
   dispatchStopQuranAudio();
   stopAssistantSpeech();
   stopFastListening();
+  const mySeq = ++fastListenSeq;
+
+  let settled = false;
+  let usingFallback = false;
+  let activeRecRef: SpeechRecognitionLike | null = null;
+  let fallbackSessionRef: VoiceMicSession | null = null;
+
+  const tryExecuteCommand = (match: MatchedVoiceCommand): boolean => {
+    const now = Date.now();
+    if (
+      lastExecutedCommand.key === match.command &&
+      now - lastExecutedCommand.at < COMMAND_COOLDOWN_MS
+    ) {
+      return false;
+    }
+    lastExecutedCommand = { key: match.command, at: now };
+    settled = true;
+    callbacks.onCommand(match);
+    return true;
+  };
+
+  const launchOnlineFallback = () => {
+    if (usingFallback || mySeq !== fastListenSeq) return;
+    usingFallback = true;
+
+    if (activeListenTimer !== null) {
+      window.clearTimeout(activeListenTimer);
+      activeListenTimer = null;
+    }
+    if (activeRecRef) {
+      const oldRec = activeRecRef;
+      activeRecRef = null;
+      if (activeRecognition === oldRec) activeRecognition = null;
+      try {
+        oldRec.onresult = null;
+        oldRec.onerror = null;
+        oldRec.onend = null;
+        oldRec.abort();
+      } catch {
+        // ignore
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      callbacks.onError(
+        fallback === 'hi'
+          ? 'वॉइस पहचान के लिए इंटरनेट कनेक्शन चाहिए। ऑफलाइन के लिए नीचे के बटन उपयोग करें।'
+          : fallback === 'ne'
+            ? 'आवाज पहिचानको लागि इन्टरनेट जडान चाहिन्छ। अफलाइनमा तलका बटन प्रयोग गर्नुहोस्।'
+            : 'Internet connection is required for voice recognition. Use the quick buttons below when offline.'
+      );
+      callbacks.onListeningChange(false);
+      return;
+    }
+
+    if (!hasGetUserMedia) {
+      callbacks.onError(
+        fallback === 'hi'
+          ? 'इस ब्राउज़र में माइक उपलब्ध नहीं है। कृपया नीचे के बटन दबाएँ या Chrome उपयोग करें।'
+          : fallback === 'ne'
+            ? 'यो ब्राउजरमा माइक उपलब्ध छैन। कृपया तलका बटन थिच्नुहोस् वा Chrome प्रयोग गर्नुहोस्।'
+            : 'Microphone capture is unavailable in this browser. Tap a quick button below or use Chrome.'
+      );
+      callbacks.onListeningChange(false);
+      return;
+    }
+
+    const transcribeLang = callbacks.lang === 'en' ? 'en' : 'ne';
+    callbacks.onListeningChange(true);
+    callbacks.onStatus?.(
+      fallback === 'hi'
+        ? 'सुन रहा हूँ... बोलकर रुकें'
+        : fallback === 'en'
+          ? 'Listening via online voice... speak now'
+          : 'अनलाइन आवाजबाट सुन्दैछ... बोल्नुहोस्'
+    );
+
+    void startHybridVoiceListening({
+      language: transcribeLang,
+      onStatus: (statusText) => {
+        if (mySeq !== fastListenSeq) return;
+        callbacks.onStatus?.(statusText);
+      },
+      onTranscript: (rawTranscript) => {
+        if (mySeq !== fastListenSeq || settled) return;
+        const clean = rawTranscript.trim();
+        if (!clean) return;
+        callbacks.onInterim(clean);
+
+        const matched = matchVoiceCommand(clean, callbacks.lang, fallback, true);
+        if (matched) {
+          tryExecuteCommand(matched);
+          return;
+        }
+        settled = true;
+        const detected = detectVoiceLanguage(clean, callbacks.lang, fallback);
+        callbacks.onQuestion(clean, detected);
+      },
+      onError: (msg) => {
+        if (mySeq !== fastListenSeq || settled) return;
+        settled = true;
+        callbacks.onError(msg);
+      },
+      onEnd: () => {
+        if (mySeq !== fastListenSeq) return;
+        fallbackSessionRef = null;
+        activeHybridSession = null;
+        callbacks.onListeningChange(false);
+      },
+    }).then((hybridSession) => {
+      if (mySeq !== fastListenSeq) {
+        hybridSession?.stop();
+        return;
+      }
+      fallbackSessionRef = hybridSession;
+      activeHybridSession = hybridSession;
+    });
+  };
+
+  const sessionHandle: FastListenSession = {
+    stop: () => {
+      if (usingFallback) {
+        // Trigger transcription of whatever audio has already been recorded
+        fallbackSessionRef?.stop();
+        return;
+      }
+      if (activeRecRef) {
+        try {
+          activeRecRef.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (activeListenTimer !== null) {
+        window.clearTimeout(activeListenTimer);
+        activeListenTimer = null;
+      }
+      if (activeRecognition === activeRecRef) activeRecognition = null;
+      callbacks.onListeningChange(false);
+    },
+    abort: () => {
+      settled = true;
+      stopFastListening();
+      callbacks.onListeningChange(false);
+    },
+  };
+
+  // If browser has no SpeechRecognition OR previously threw a network error (e.g. Electron EXE / WebView APK),
+  // go straight to the working online mic transcriber (/api/ai/transcribe).
+  if (!Ctor || browserSpeechNetworkFailed) {
+    launchOnlineFallback();
+    return sessionHandle;
+  }
 
   const rec = new Ctor();
+  activeRecRef = rec;
   activeRecognition = rec;
   rec.lang =
     callbacks.lang === 'hi'
@@ -745,7 +907,6 @@ export function startFastListening(callbacks: FastListenCallbacks): FastListenSe
   rec.interimResults = true;
   rec.maxAlternatives = 3;
 
-  let settled = false;
   let latestTranscript = '';
 
   const finish = () => {
@@ -754,6 +915,7 @@ export function startFastListening(callbacks: FastListenCallbacks): FastListenSe
       activeListenTimer = null;
     }
     if (activeRecognition === rec) activeRecognition = null;
+    activeRecRef = null;
     callbacks.onListeningChange(false);
   };
 
@@ -777,11 +939,12 @@ export function startFastListening(callbacks: FastListenCallbacks): FastListenSe
   };
 
   rec.onstart = () => {
+    if (mySeq !== fastListenSeq || usingFallback) return;
     callbacks.onListeningChange(true);
   };
 
   rec.onresult = (event) => {
-    if (settled) return;
+    if (settled || mySeq !== fastListenSeq || usingFallback) return;
     let interimText = '';
     let finalText = '';
     const alternatives: string[] = [];
@@ -833,9 +996,22 @@ export function startFastListening(callbacks: FastListenCallbacks): FastListenSe
   };
 
   rec.onerror = (event) => {
-    if (settled) return;
+    if (settled || mySeq !== fastListenSeq || usingFallback) return;
     if (event.error === 'aborted') {
       finish();
+      return;
+    }
+    // Automatically fall back to online server transcription when browser speech API
+    // fails with 'network' or 'service-not-allowed' (common in Electron EXE, APK WebView, Brave).
+    if (
+      event.error === 'network' ||
+      event.error === 'service-not-allowed' ||
+      event.error === 'language-not-supported'
+    ) {
+      if (event.error === 'network' || event.error === 'service-not-allowed') {
+        browserSpeechNetworkFailed = true;
+      }
+      launchOnlineFallback();
       return;
     }
     settled = true;
@@ -844,6 +1020,7 @@ export function startFastListening(callbacks: FastListenCallbacks): FastListenSe
   };
 
   rec.onend = () => {
+    if (mySeq !== fastListenSeq || usingFallback) return;
     if (!settled) {
       if (latestTranscript.trim()) {
         const matched = matchVoiceCommand(latestTranscript, callbacks.lang, fallback, true);
@@ -860,7 +1037,7 @@ export function startFastListening(callbacks: FastListenCallbacks): FastListenSe
     rec.start();
     // Auto-timeout so mic never stays stuck open on low-end Android devices
     activeListenTimer = window.setTimeout(() => {
-      if (!settled && activeRecognition === rec) {
+      if (!settled && !usingFallback && activeRecognition === rec) {
         try {
           rec.stop();
         } catch {
@@ -870,28 +1047,13 @@ export function startFastListening(callbacks: FastListenCallbacks): FastListenSe
       }
     }, LISTEN_TIMEOUT_MS);
   } catch (err) {
-    finish();
-    callbacks.onError(
-      err instanceof Error && /permission/i.test(err.message)
-        ? getFriendlyErrorMessage('not-allowed', fallback)
-        : getFriendlyErrorMessage('unknown', fallback)
-    );
-    return null;
+    if (err instanceof Error && /permission/i.test(err.message)) {
+      finish();
+      callbacks.onError(getFriendlyErrorMessage('not-allowed', fallback));
+      return null;
+    }
+    launchOnlineFallback();
   }
 
-  return {
-    stop: () => {
-      try {
-        rec.stop();
-      } catch {
-        // ignore
-      }
-      finish();
-    },
-    abort: () => {
-      settled = true;
-      stopFastListening();
-      callbacks.onListeningChange(false);
-    },
-  };
+  return sessionHandle;
 }

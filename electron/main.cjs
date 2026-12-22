@@ -207,15 +207,71 @@ function createMainWindow() {
     mainWindow.show();
   });
 
-  // Prevent opening external popups or untrusted browser windows
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const REMOTE_APP_URL = 'https://school.erpshop.workers.dev';
+  const isTrustedAuthOrAppUrl = (rawUrl) => {
+    try {
+      const parsed = new URL(rawUrl);
+      const origin = parsed.origin.toLowerCase();
+      if (origin === REMOTE_APP_URL) return true;
+      if (embeddedBaseUrl && rawUrl.startsWith(embeddedBaseUrl)) return true;
+      if (rawUrl.startsWith('file://')) return true;
+      const host = parsed.hostname.toLowerCase();
+      return (
+        host === 'accounts.google.com' ||
+        host === 'apis.google.com' ||
+        host === 'www.google.com' ||
+        host === 'intricate-hull-0kpm1.firebaseapp.com' ||
+        host.endsWith('.firebaseapp.com') ||
+        host.endsWith('.googleusercontent.com')
+      );
+    } catch {
+      return false;
+    }
+  };
 
-  // Restrict top-level navigation strictly to our local embedded app origin
+  // Allow trusted Google/Firebase OAuth popups for Gmail Sign-In; block untrusted windows
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isTrustedAuthOrAppUrl(url)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          autoHideMenuBar: true,
+          width: 520,
+          height: 680,
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+          },
+        },
+      };
+    }
+    return { action: 'deny' };
+  });
+
+  // Allow navigation to live auto-updating app origin, local fallback, and Google/Firebase OAuth
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    const allowedLocal =
-      (embeddedBaseUrl && targetUrl.startsWith(embeddedBaseUrl)) || targetUrl.startsWith('file://');
-    if (!allowedLocal) {
+    if (!isTrustedAuthOrAppUrl(targetUrl)) {
       event.preventDefault();
+    }
+  });
+
+  // Graceful fallback to local embedded bundle if internet is temporarily unavailable on launch
+  let fellBackToLocal = false;
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, _errorDesc, validatedURL, isMainFrame) => {
+    if (!isMainFrame || fellBackToLocal || errorCode === -3) return;
+    if (validatedURL && validatedURL.startsWith(REMOTE_APP_URL)) {
+      fellBackToLocal = true;
+      if (embeddedBaseUrl) {
+        void mainWindow.loadURL(embeddedBaseUrl);
+      } else {
+        const updatedIndex = path.join(app.getPath('userData'), 'app-runtime', 'dist', 'index.html');
+        const indexPath =
+          isRuntimeOverlayNewerThanBundle(app.getPath('userData')) && fs.existsSync(updatedIndex)
+            ? updatedIndex
+            : path.join(__dirname, '..', 'dist', 'index.html');
+        void mainWindow.loadFile(indexPath);
+      }
     }
   });
 
@@ -246,16 +302,8 @@ function createMainWindow() {
     });
   });
 
-  if (embeddedBaseUrl) {
-    void mainWindow.loadURL(embeddedBaseUrl);
-  } else {
-    const updatedIndex = path.join(app.getPath('userData'), 'app-runtime', 'dist', 'index.html');
-    const indexPath =
-      isRuntimeOverlayNewerThanBundle(app.getPath('userData')) && fs.existsSync(updatedIndex)
-        ? updatedIndex
-        : path.join(__dirname, '..', 'dist', 'index.html');
-    void mainWindow.loadFile(indexPath);
-  }
+  // Primary: load live Cloudflare deployment so EXE auto-updates online on every GitHub push
+  void mainWindow.loadURL(REMOTE_APP_URL);
 
   mainWindow.on('closed', () => {
     mainWindow = null;

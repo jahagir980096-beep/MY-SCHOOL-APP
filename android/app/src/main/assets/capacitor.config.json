@@ -3,6 +3,7 @@
 	"appName": "MY SMART SCHOOL",
 	"webDir": "dist",
 	"server": {
+		"url": "https://school.erpshop.workers.dev",
 		"androidScheme": "https",
 		"cleartext": false
 	},

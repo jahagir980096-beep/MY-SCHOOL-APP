@@ -2634,7 +2634,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const host = typeof window !== 'undefined' ? window.location.hostname : '';
         return {
           ok: false,
-          error: `यो वेबसाइट (${host || 'current domain'}) मा Google लगइन हाल अनुमति प्राप्त छैन। अहिलेको लागि तलको अफलाइन अभिभावक पासवर्ड प्रयोग गर्न सक्नुहुन्छ।`,
+          error: `यो डोमेन (${host || 'current domain'}) Firebase Authorized domains मा थपिएको छैन। Firebase Console → Authentication → Settings → Authorized domains मा "${host || 'school.erpshop.workers.dev'}" थप्नुहोस् (वा तलको अभिभावक पासवर्ड प्रयोग गर्नुहोस्)।`,
         };
       }
       if (

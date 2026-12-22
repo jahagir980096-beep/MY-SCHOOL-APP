@@ -10,7 +10,6 @@ import {
   Check,
   ChevronUp,
   ClipboardCheck,
-  Download,
   Eye,
   EyeOff,
   FileUp,
@@ -471,11 +470,6 @@ function WorkspaceShell() {
       label: tr('अभिभावक ड्यासबोर्ड', 'Parent Dashboard', 'والدین ڈیش بورڈ'),
       icon: ShieldCheck,
       parentOnly: true,
-    },
-    {
-      id: 'setup-guide',
-      label: tr('Windows .EXE / .ZIP डाउनलोड', 'Download .EXE / .ZIP', 'ایپ / فائل ڈاؤن لوڈ'),
-      icon: Download,
     },
     {
       id: 'about',
