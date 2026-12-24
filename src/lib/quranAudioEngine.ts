@@ -7,6 +7,8 @@
  * - Mutual stop event bus to prevent audio overlap with the Voice Assistant
  */
 
+import { resolveApiUrl } from './apiBase';
+
 export interface QuranReciter {
   id: string;
   nameEn: string;
@@ -202,6 +204,30 @@ export function buildAyahAudioUrl(
 }
 
 /**
+ * Verified EveryAyah.com human-recorded spoken Quran translation MP3 URLs:
+ * - Urdu: Shamshad Ali Khan (46 kbps)
+ * - English: Sahih International / Ibrahim Walk (192 kbps)
+ * Nepali has no EveryAyah folder, so it uses Neural TTS (/api/ai/tts) + fixed SpeechSynthesis fallback.
+ */
+export function buildAyahTranslationAudioUrl(
+  lang: QuranTranslationVoiceLang,
+  surahNumber: number,
+  ayahNumber: number
+): string | null {
+  const s = Math.max(1, Math.min(114, Math.floor(surahNumber)));
+  const a = Math.max(1, Math.min(286, Math.floor(ayahNumber)));
+  const sPad = String(s).padStart(3, '0');
+  const aPad = String(a).padStart(3, '0');
+  if (lang === 'ur') {
+    return `https://everyayah.com/data/urdu_shamshad_ali_khan_46kbps/${sPad}${aPad}.mp3`;
+  }
+  if (lang === 'en') {
+    return `https://everyayah.com/data/English/Sahih_Intnl_Ibrahim_Walk_192kbps/${sPad}${aPad}.mp3`;
+  }
+  return null;
+}
+
+/**
  * One-time cleanup of any legacy offline Quran audio Cache Storage / metadata keys
  * so strictly zero offline Quran audio remains stored on the device.
  */
@@ -269,16 +295,22 @@ let state: QuranPlaybackState = {
 
 const listeners = new Set<(s: QuranPlaybackState) => void>();
 let audioEl: HTMLAudioElement | null = null;
+let trAudioEl: HTMLAudioElement | null = null;
 let preloadAudioEl: HTMLAudioElement | null = null;
+let preloadTrAudioEl: HTMLAudioElement | null = null;
 let preloadedUrl = '';
+let preloadedTrUrl = '';
 let listenersBound = false;
 let playSeq = 0;
 let activeTrUtterance: SpeechSynthesisUtterance | null = null;
+let activeTrUsingAudioEl = false;
 let onAyahAdvanceCallback: ((surahNumber: number, ayahNumber: number) => void) | null = null;
 let translationResolver:
   | ((surahNumber: number, ayahNumber: number) => QuranAyahTranslationPack | null)
   | null = null;
 let lastResolvedTrCache = new Map<string, QuranAyahTranslationPack>();
+const trTtsDataUrlCache = new Map<string, string>();
+const trTtsInflight = new Map<string, Promise<string | null>>();
 
 function emit(patch: Partial<QuranPlaybackState>) {
   state = { ...state, ...patch };
@@ -287,6 +319,15 @@ function emit(patch: Partial<QuranPlaybackState>) {
 
 function cancelTranslationSpeech(): void {
   activeTrUtterance = null;
+  activeTrUsingAudioEl = false;
+  if (trAudioEl) {
+    try {
+      trAudioEl.pause();
+      trAudioEl.removeAttribute('src');
+    } catch {
+      // ignore
+    }
+  }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
@@ -296,6 +337,86 @@ function cancelTranslationSpeech(): void {
   }
 }
 
+function getOrCreateTrAudio(): HTMLAudioElement | null {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+  if (!trAudioEl) {
+    trAudioEl = new Audio();
+    trAudioEl.preload = 'auto';
+    trAudioEl.volume = state.volume;
+    trAudioEl.muted = state.muted;
+    trAudioEl.addEventListener('timeupdate', () => {
+      if (!trAudioEl || state.playbackPhase !== 'translation' || !activeTrUsingAudioEl) return;
+      emit({
+        currentTime: Number.isFinite(trAudioEl.currentTime) ? trAudioEl.currentTime : 0,
+        duration: Number.isFinite(trAudioEl.duration) ? trAudioEl.duration : state.duration,
+      });
+    });
+    trAudioEl.addEventListener('loadedmetadata', () => {
+      if (!trAudioEl || state.playbackPhase !== 'translation' || !activeTrUsingAudioEl) return;
+      emit({
+        duration: Number.isFinite(trAudioEl.duration) ? trAudioEl.duration : 0,
+      });
+    });
+  }
+  return trAudioEl;
+}
+
+function fetchOnlineTtsDataUrl(
+  lang: QuranTranslationVoiceLang,
+  surahNumber: number,
+  ayahNumber: number,
+  text: string
+): Promise<string | null> {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return Promise.resolve(null);
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return Promise.resolve(null);
+  }
+  const cacheKey = `${lang}:${surahNumber}:${ayahNumber}`;
+  const cached = trTtsDataUrlCache.get(cacheKey);
+  if (cached) return Promise.resolve(cached);
+  const existing = trTtsInflight.get(cacheKey);
+  if (existing) return existing;
+
+  const job = (async () => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 18_000);
+    try {
+      const res = await fetch(resolveApiUrl('/api/ai/tts'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: cleaned.slice(0, 1400),
+          language: lang,
+          voiceName: 'Kore',
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ctype.includes('json')) return null;
+      const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
+      if (!data.audioBase64) return null;
+      const mime = data.mimeType || 'audio/wav';
+      const dataUrl = `data:${mime};base64,${data.audioBase64}`;
+      if (trTtsDataUrlCache.size >= 30) {
+        const oldestKey = trTtsDataUrlCache.keys().next().value;
+        if (oldestKey) trTtsDataUrlCache.delete(oldestKey);
+      }
+      trTtsDataUrlCache.set(cacheKey, dataUrl);
+      return dataUrl;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+      trTtsInflight.delete(cacheKey);
+    }
+  })();
+
+  trTtsInflight.set(cacheKey, job);
+  return job;
+}
+
 function preloadNextAyahAudio(
   reciterId: string,
   surahNumber: number,
@@ -303,25 +424,74 @@ function preloadNextAyahAudio(
   ayahCount: number
 ): void {
   if (typeof window === 'undefined' || typeof Audio === 'undefined') return;
-  if (ayahNumber >= ayahCount) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-  const nextUrl = buildAyahAudioUrl(reciterId, surahNumber, ayahNumber + 1);
-  if (preloadedUrl === nextUrl) return;
-  preloadedUrl = nextUrl;
-  try {
-    if (!preloadAudioEl) {
-      preloadAudioEl = new Audio();
-      preloadAudioEl.preload = 'auto';
+
+  // Preload next Arabic Ayah
+  if (ayahNumber < ayahCount) {
+    const nextUrl = buildAyahAudioUrl(reciterId, surahNumber, ayahNumber + 1);
+    if (preloadedUrl !== nextUrl) {
+      preloadedUrl = nextUrl;
+      try {
+        if (!preloadAudioEl) {
+          preloadAudioEl = new Audio();
+          preloadAudioEl.preload = 'auto';
+        }
+        preloadAudioEl.src = nextUrl;
+      } catch {
+        // ignore preload errors
+      }
     }
-    preloadAudioEl.src = nextUrl;
-  } catch {
-    // ignore preload errors
+  }
+
+  // Preload CURRENT Ayah translation so it starts INSTANTLY after Arabic finishes!
+  if (state.voiceMode === 'quran-translation') {
+    const trUrl = buildAyahTranslationAudioUrl(state.translationVoiceLang, surahNumber, ayahNumber);
+    if (trUrl && preloadedTrUrl !== trUrl) {
+      preloadedTrUrl = trUrl;
+      try {
+        if (!preloadTrAudioEl) {
+          preloadTrAudioEl = new Audio();
+          preloadTrAudioEl.preload = 'auto';
+        }
+        preloadTrAudioEl.src = trUrl;
+      } catch {
+        // ignore preload errors
+      }
+    } else if (state.translationVoiceLang === 'ne') {
+      // Pre-warm Nepali neural TTS audio right while Arabic Ayah is playing
+      void resolveTranslationText(surahNumber, ayahNumber, 'ne').then((neText) => {
+        if (neText) {
+          void fetchOnlineTtsDataUrl('ne', surahNumber, ayahNumber, neText);
+        }
+      });
+    }
   }
 }
 
-function pickBestTranslationVoice(lang: QuranTranslationVoiceLang): SpeechSynthesisVoice | null {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-  const voices = window.speechSynthesis.getVoices() || [];
+async function waitForSpeechVoices(timeoutMs = 900): Promise<SpeechSynthesisVoice[]> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  const synth = window.speechSynthesis;
+  const existing = synth.getVoices() || [];
+  if (existing.length > 0) return existing;
+
+  return new Promise<SpeechSynthesisVoice[]>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      synth.removeEventListener?.('voiceschanged', finish);
+      window.clearTimeout(timer);
+      resolve(synth.getVoices() || []);
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    synth.addEventListener?.('voiceschanged', finish);
+  });
+}
+
+function pickBestTranslationVoice(
+  voices: SpeechSynthesisVoice[],
+  lang: QuranTranslationVoiceLang
+): SpeechSynthesisVoice | null {
   if (voices.length === 0) return null;
 
   const preferredPrefixes =
@@ -427,73 +597,176 @@ function advanceAfterAyahComplete(): void {
   emit({ status: 'idle', playbackPhase: 'arabic', currentTime: 0 });
 }
 
-async function speakCurrentAyahTranslation(mySeq: number): Promise<void> {
-  if (mySeq !== playSeq) return;
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    advanceAfterAyahComplete();
-    return;
-  }
+function playUrlOnTrAudioElement(url: string, mySeq: number): Promise<boolean> {
+  const player = getOrCreateTrAudio();
+  if (!player) return Promise.resolve(false);
+  activeTrUsingAudioEl = true;
 
-  const lang = state.translationVoiceLang;
-  emit({
-    status: 'playing',
-    playbackPhase: 'translation',
-    currentTime: state.duration || state.currentTime,
-    errorMessage: null,
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      player.removeEventListener('ended', onEnded);
+      player.removeEventListener('error', onError);
+    };
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(ok);
+    };
+    const onEnded = () => finish(true);
+    const onError = () => finish(false);
+
+    player.addEventListener('ended', onEnded);
+    player.addEventListener('error', onError);
+    try {
+      player.src = url;
+      player.volume = state.volume;
+      player.muted = state.muted;
+      const playPromise = player.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise.catch(() => {
+          if (mySeq !== playSeq) {
+            finish(false);
+            return;
+          }
+          finish(false);
+        });
+      }
+    } catch {
+      finish(false);
+    }
   });
+}
 
-  const text = await resolveTranslationText(state.surahNumber, state.ayahNumber, lang);
-  if (mySeq !== playSeq) return;
+async function speakViaFixedSpeechSynthesis(
+  text: string,
+  lang: QuranTranslationVoiceLang,
+  mySeq: number
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return false;
 
-  if (!text) {
-    advanceAfterAyahComplete();
-    return;
+  const voices = await waitForSpeechVoices(900);
+  if (mySeq !== playSeq) return false;
+
+  const pickedVoice = pickBestTranslationVoice(voices, lang);
+  // On Windows/Chrome desktop, Urdu/Nepali text with zero matching regional voice produces silence.
+  // Require a matching voice for non-English so we surface a clear status instead of silently dropping!
+  if (!pickedVoice && lang !== 'en') {
+    return false;
   }
 
-  const cleaned = text.replace(/\s+/g, ' ').trim();
   const synth = window.speechSynthesis;
+  activeTrUsingAudioEl = false;
   try {
     synth.cancel();
+    synth.resume?.();
   } catch {
     // ignore
   }
 
-  await new Promise<void>((resolve) => {
+  // Brief yield avoids the Chromium bug where speak() called immediately after cancel() is dropped silently
+  await new Promise((r) => window.setTimeout(r, 90));
+  if (mySeq !== playSeq) return false;
+
+  return new Promise<boolean>((resolve) => {
     let finished = false;
+    let startedSpeaking = false;
     let safetyTimer: number | null = null;
-    const done = () => {
+    const done = (ok: boolean) => {
       if (finished) return;
       finished = true;
       if (safetyTimer !== null) window.clearTimeout(safetyTimer);
       activeTrUtterance = null;
-      resolve();
+      resolve(ok);
     };
 
     try {
       const utt = new SpeechSynthesisUtterance(cleaned);
       activeTrUtterance = utt;
-      const pickedVoice = pickBestTranslationVoice(lang);
       if (pickedVoice) {
         utt.voice = pickedVoice;
         utt.lang = pickedVoice.lang;
       } else {
-        utt.lang = lang === 'ne' ? 'ne-NP' : lang === 'ur' ? 'ur-PK' : 'en-US';
+        utt.lang = 'en-US';
       }
       utt.rate = lang === 'en' ? 0.96 : 0.92;
       utt.volume = state.muted ? 0 : state.volume;
-      utt.onend = done;
-      utt.onerror = done;
+      utt.onstart = () => {
+        startedSpeaking = true;
+      };
+      utt.onend = () => done(true);
+      utt.onerror = () => done(startedSpeaking);
 
-      // Safety timer in case mobile WebView drops onend callback
       const estMs = Math.max(8_000, Math.min(45_000, cleaned.length * 140));
-      safetyTimer = window.setTimeout(done, estMs);
+      safetyTimer = window.setTimeout(() => done(startedSpeaking), estMs);
 
       synth.speak(utt);
     } catch {
-      done();
+      done(false);
     }
   });
+}
 
+async function speakCurrentAyahTranslation(mySeq: number): Promise<void> {
+  if (mySeq !== playSeq) return;
+  const lang = state.translationVoiceLang;
+  const sNum = state.surahNumber;
+  const aNum = state.ayahNumber;
+
+  emit({
+    status: 'playing',
+    playbackPhase: 'translation',
+    currentTime: 0,
+    duration: 0,
+    errorMessage: null,
+  });
+
+  // TIER 1: Authentic human-recorded EveryAyah translation MP3 (Urdu: Shamshad Ali Khan, English: Ibrahim Walk)
+  const humanTrUrl = buildAyahTranslationAudioUrl(lang, sNum, aNum);
+  if (humanTrUrl) {
+    const playedMp3 = await playUrlOnTrAudioElement(humanTrUrl, mySeq);
+    if (mySeq !== playSeq) return;
+    if (playedMp3) {
+      advanceAfterAyahComplete();
+      return;
+    }
+  }
+
+  // TIER 2: Online Neural TTS (/api/ai/tts — crystal-clear native Nepali, Urdu, and English human voices)
+  const text = await resolveTranslationText(sNum, aNum, lang);
+  if (mySeq !== playSeq) return;
+
+  if (text) {
+    const ttsDataUrl = await fetchOnlineTtsDataUrl(lang, sNum, aNum, text);
+    if (mySeq !== playSeq) return;
+    if (ttsDataUrl) {
+      const playedTts = await playUrlOnTrAudioElement(ttsDataUrl, mySeq);
+      if (mySeq !== playSeq) return;
+      if (playedTts) {
+        advanceAfterAyahComplete();
+        return;
+      }
+    }
+
+    // TIER 3: Fixed browser SpeechSynthesis fallback (requires matching voice for ne/ur)
+    const playedLocal = await speakViaFixedSpeechSynthesis(text, lang, mySeq);
+    if (mySeq !== playSeq) return;
+    if (playedLocal) {
+      advanceAfterAyahComplete();
+      return;
+    }
+  }
+
+  // Do NOT silently swallow failure — surface a brief helpful status while still advancing cleanly
+  if (mySeq !== playSeq) return;
+  const langName = lang === 'ur' ? 'Urdu' : lang === 'en' ? 'English' : 'Nepali';
+  emit({
+    errorMessage: `${langName} translation audio unavailable right now. Check internet connection.`,
+  });
+  await new Promise((r) => window.setTimeout(r, 900));
   if (mySeq !== playSeq) return;
   advanceAfterAyahComplete();
 }
@@ -644,10 +917,28 @@ export function setQuranVoiceMode(mode: QuranVoiceMode): void {
 
 export function setQuranTranslationVoiceLang(lang: QuranTranslationVoiceLang): void {
   saveTranslationVoiceLang(lang);
+  preloadedTrUrl = '';
   emit({ translationVoiceLang: lang });
-  // Warm English translation early so there is zero pause after the Arabic Ayah ends
-  if (lang === 'en' && (state.status === 'playing' || state.status === 'loading')) {
-    void loadSurahEnglishTranslation(state.surahNumber);
+  if (state.status === 'playing' || state.status === 'loading') {
+    const trUrl = buildAyahTranslationAudioUrl(lang, state.surahNumber, state.ayahNumber);
+    if (trUrl && typeof Audio !== 'undefined') {
+      preloadedTrUrl = trUrl;
+      try {
+        if (!preloadTrAudioEl) {
+          preloadTrAudioEl = new Audio();
+          preloadTrAudioEl.preload = 'auto';
+        }
+        preloadTrAudioEl.src = trUrl;
+      } catch {
+        // ignore
+      }
+    } else if (lang === 'en') {
+      void loadSurahEnglishTranslation(state.surahNumber);
+    } else if (lang === 'ne') {
+      void resolveTranslationText(state.surahNumber, state.ayahNumber, 'ne').then((neText) => {
+        if (neText) void fetchOnlineTtsDataUrl('ne', state.surahNumber, state.ayahNumber, neText);
+      });
+    }
   }
 }
 
@@ -656,8 +947,9 @@ export function syncQuranAudioContext(params: {
   ayahNumber: number;
   surahAyahCount: number;
   surahLabel: string;
+  pageVerseKeys?: string[];
 }): void {
-  // Only update displayed target when idle/offline/error so active playback isn't overwritten
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
   if (state.status === 'idle' || state.status === 'offline' || state.status === 'error') {
     emit({
       surahNumber: params.surahNumber,
@@ -665,6 +957,41 @@ export function syncQuranAudioContext(params: {
       surahAyahCount: Math.max(1, params.surahAyahCount),
       surahLabel: params.surahLabel,
     });
+    return;
+  }
+
+  // If user paused audio on one page and navigated to another page, prepare the new page
+  if (state.status === 'paused') {
+    const pausedKey = `${state.surahNumber}:${state.ayahNumber}`;
+    const isOnNewPage =
+      params.pageVerseKeys && params.pageVerseKeys.length > 0
+        ? params.pageVerseKeys.includes(pausedKey)
+        : state.surahNumber === params.surahNumber;
+    if (!isOnNewPage) {
+      playSeq++;
+      cancelTranslationSpeech();
+      if (audioEl) {
+        try {
+          audioEl.pause();
+          audioEl.removeAttribute('src');
+          audioEl.load();
+        } catch {
+          // ignore
+        }
+      }
+      emit({
+        status: isOnline ? 'idle' : 'offline',
+        playbackPhase: 'arabic',
+        isOnline,
+        surahNumber: params.surahNumber,
+        ayahNumber: params.ayahNumber,
+        surahAyahCount: Math.max(1, params.surahAyahCount),
+        surahLabel: params.surahLabel,
+        currentTime: 0,
+        duration: 0,
+        errorMessage: null,
+      });
+    }
   }
 }
 
@@ -761,7 +1088,15 @@ export async function streamQuranAyah(params: {
 export function pauseQuranAudio(): void {
   playSeq++;
   if (state.playbackPhase === 'translation') {
-    cancelTranslationSpeech();
+    if (activeTrUsingAudioEl && trAudioEl) {
+      try {
+        trAudioEl.pause();
+      } catch {
+        // ignore
+      }
+    } else {
+      cancelTranslationSpeech();
+    }
     emit({ status: 'paused' });
     return;
   }
@@ -785,6 +1120,16 @@ export async function resumeQuranAudio(): Promise<void> {
     return;
   }
   if (state.playbackPhase === 'translation' && state.voiceMode === 'quran-translation') {
+    if (activeTrUsingAudioEl && trAudioEl && trAudioEl.src && !trAudioEl.ended) {
+      const resumeSeq = ++playSeq;
+      try {
+        emit({ status: 'playing', errorMessage: null });
+        await trAudioEl.play();
+        return;
+      } catch {
+        if (resumeSeq !== playSeq) return;
+      }
+    }
     const mySeq = ++playSeq;
     void speakCurrentAyahTranslation(mySeq);
     return;
@@ -865,11 +1210,13 @@ export function cycleQuranRepeatMode(): QuranRepeatMode {
 }
 
 export function seekQuranAudio(seconds: number): void {
-  if (!audioEl || !Number.isFinite(seconds) || state.playbackPhase !== 'arabic') return;
-  const max = Number.isFinite(audioEl.duration) ? audioEl.duration : state.duration;
+  if (!Number.isFinite(seconds)) return;
+  const target = state.playbackPhase === 'translation' && activeTrUsingAudioEl ? trAudioEl : audioEl;
+  if (!target) return;
+  const max = Number.isFinite(target.duration) ? target.duration : state.duration;
   const clamped = Math.max(0, max > 0 ? Math.min(max, seconds) : seconds);
   try {
-    audioEl.currentTime = clamped;
+    target.currentTime = clamped;
     emit({ currentTime: clamped });
   } catch {
     // ignore seek error before metadata
@@ -882,6 +1229,10 @@ export function setQuranAudioVolume(volume: number): void {
     audioEl.volume = clamped;
     audioEl.muted = clamped === 0;
   }
+  if (trAudioEl) {
+    trAudioEl.volume = clamped;
+    trAudioEl.muted = clamped === 0;
+  }
   if (activeTrUtterance) {
     activeTrUtterance.volume = clamped;
   }
@@ -892,6 +1243,9 @@ export function toggleQuranAudioMute(): void {
   const nextMuted = !state.muted;
   if (audioEl) {
     audioEl.muted = nextMuted;
+  }
+  if (trAudioEl) {
+    trAudioEl.muted = nextMuted;
   }
   if (activeTrUtterance) {
     activeTrUtterance.volume = nextMuted ? 0 : state.volume;

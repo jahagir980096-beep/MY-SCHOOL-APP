@@ -275,7 +275,7 @@ export async function checkForAppUpdateNow(options?: {
         lastCheckedAt: Date.now(),
         remoteVersion: curVer,
         remoteBuild: curBuild,
-        message: `You are on the latest version (v${curVer || '1.1.4'}).`,
+        message: `You are on the latest version (v${curVer || '1.1.5'}).`,
       });
     }
 

@@ -218,6 +218,7 @@ export const PdfReaderView: React.FC = () => {
   const readerRootRef = useRef<HTMLDivElement | null>(null);
   const usingNativeFullscreenRef = useRef(false);
   const pagePhotoCacheRef = useRef<Map<string, string>>(new Map());
+  const autoOcrAttemptedRef = useRef<Set<string>>(new Set());
 
   const isNoteDirty = Boolean(highlightDraft.trim() || highlightNote.trim() || editingPageText);
   const { confirmOpen, requestCancel, confirmYes, cancelNo } = useUnsavedCancelGuard({
@@ -1116,7 +1117,7 @@ export const PdfReaderView: React.FC = () => {
   };
 
   const handleExtractPageTextFromPhoto = async () => {
-    if (!book || !user || extractingPageOcr) return;
+    if (!book || extractingPageOcr) return;
 
     setExtractingPageOcr(true);
     setPageOcrError(null);
@@ -1186,7 +1187,7 @@ export const PdfReaderView: React.FC = () => {
 
       // 2. Client-side Tesseract.js OCR fallback (works on Cloudflare static host, APK, EXE & offline!)
       if (!cleanText) {
-        cleanText = await runOfflineTesseractOcr(dataUrl, isNe ? 'eng+nep' : 'eng');
+        cleanText = await runOfflineTesseractOcr(dataUrl, isNe ? 'nep+eng' : 'eng+nep');
       }
 
       if (!cleanText) {
@@ -1196,17 +1197,20 @@ export const PdfReaderView: React.FC = () => {
             : 'Could not extract text from this page photo.'
         );
       }
-      await saveManualPageTextOffline({
-        book,
-        pageNumber: safePage,
-        text: cleanText,
-        chapters,
-        ownerId: user.uid,
-      });
 
-      const updated = await loadChunksForBooks([book.id]);
+      if (user) {
+        await saveManualPageTextOffline({
+          book,
+          pageNumber: safePage,
+          text: cleanText,
+          chapters,
+          ownerId: user.uid,
+        });
+        const updated = await loadChunksForBooks([book.id]);
+        setBookChunks(updated);
+      }
+
       pageTextCache.delete(`${book.id}_${safePage}_${rotation}_ordered_v2`);
-      setBookChunks(updated);
       setPageExtractedText(cleanText);
       setPageCompanion(
         buildAndSavePageStudyCompanion({
@@ -1217,11 +1221,13 @@ export const PdfReaderView: React.FC = () => {
           approvedPack: currentApprovedPack,
         })
       );
-      await refreshAllData();
+      if (user) {
+        await refreshAllData();
+      }
       showToast(
         isNe
           ? `पृष्ठ ${safePage} को टेक्स्ट निकालियो र सेभ गरियो।`
-          : `Page ${safePage} text extracted and saved.`
+          : `Page ${safePage} text extracted and ready.`
       );
     } catch (err) {
       const msg =
@@ -1240,6 +1246,24 @@ export const PdfReaderView: React.FC = () => {
       setExtractingPageOcr(false);
     }
   };
+
+  // Auto-extract text once per scanned page when user opens Photo+Text or Text mode with empty text
+  useEffect(() => {
+    if (!book || (viewMode !== 'split' && viewMode !== 'reflow')) return;
+    if (loadingPdf || loadingCompanionText || extractingPageOcr) return;
+    if (viewMode === 'split' && renderingPagePhoto) return;
+    if (pageExtractedText.trim().length > 0) return;
+    if (!pdfDoc && !livePagePhotoUrl) return;
+    const key = `${book.id}_${pageNum}`;
+    if (autoOcrAttemptedRef.current.has(key)) return;
+    const timer = window.setTimeout(() => {
+      if (autoOcrAttemptedRef.current.has(key)) return;
+      autoOcrAttemptedRef.current.add(key);
+      void handleExtractPageTextFromPhoto();
+    }, 300);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [book?.id, viewMode, pageNum, loadingPdf, loadingCompanionText, renderingPagePhoto, pageExtractedText, pdfDoc, livePagePhotoUrl]);
 
   const matchingVoice = useMemo(() => {
     const prefix = ttsLang === 'ne' ? 'ne' : 'en';
@@ -1546,15 +1570,27 @@ export const PdfReaderView: React.FC = () => {
           ) : pdfError && viewMode === 'pdf' ? (
             <div className="flex min-h-[420px] flex-col items-center justify-center gap-3 p-8 text-center">
               <p className="max-w-md text-sm text-rose-600 dark:text-rose-400">{pdfError}</p>
-              {bookChunks.length > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setViewMode('reflow')}
-                  className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+                  onClick={() => {
+                    setPdfError(null);
+                    setRenderRetryCount((c) => c + 1);
+                  }}
+                  className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
-                  {isNe ? 'सेभ भएको टेक्स्ट खोल्नुहोस्' : 'Open Saved Text'}
+                  {isNe ? 'फेरि प्रयास गर्नुहोस्' : 'Retry PDF'}
                 </button>
-              )}
+                {bookChunks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('reflow')}
+                    className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+                  >
+                    {isNe ? 'सेभ भएको टेक्स्ट खोल्नुहोस्' : 'Open Saved Text'}
+                  </button>
+                )}
+              </div>
             </div>
           ) : viewMode === 'pdf' ? (
             <div className="relative flex flex-col">
@@ -1940,6 +1976,15 @@ export const PdfReaderView: React.FC = () => {
                                 </div>
                               );
                             })}
+                          </div>
+                        ) : extractingPageOcr && cleanParagraphs.length === 0 ? (
+                          <div className="flex h-48 flex-col items-center justify-center gap-2.5 text-emerald-700 dark:text-emerald-300">
+                            <Loader2 className="h-6 w-6 animate-spin" />
+                            <span className="text-xs font-semibold">
+                              {isNe
+                                ? `पृष्ठ ${pageNum} को फोटोबाट टेक्स्ट पढ्दैछ...`
+                                : `Reading text from Page ${pageNum} photo...`}
+                            </span>
                           </div>
                         ) : (
                           <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center dark:border-slate-800 dark:bg-slate-950/40">

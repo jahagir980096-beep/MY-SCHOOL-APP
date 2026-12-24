@@ -374,14 +374,14 @@ function countWords(text: string): number {
 
 export async function runOfflineTesseractOcr(
   input: HTMLCanvasElement | string,
-  lang: 'eng' | 'eng+nep' = 'eng'
+  lang: 'eng' | 'eng+nep' | 'nep+eng' = 'eng'
 ): Promise<string> {
   const tryLang = async (code: string): Promise<string> => {
     const { createWorker } = await import('tesseract.js');
     const worker = await Promise.race([
       createWorker(code),
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Offline OCR language data unavailable')), 20_000)
+        setTimeout(() => reject(new Error('Offline OCR language data unavailable')), 45_000)
       ),
     ]);
     try {
@@ -397,7 +397,9 @@ export async function runOfflineTesseractOcr(
   } catch {
     if (lang !== 'eng') {
       try {
-        return await tryLang('eng');
+        // Retry with English only as a final fallback so English/math pages still extract
+        const fallback = await tryLang('eng');
+        return fallback;
       } catch {
         return '';
       }

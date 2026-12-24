@@ -598,9 +598,14 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
     [activePage?.juzNumber]
   );
 
-  // Sync audio target when browsing pages while audio is idle
+  const activePageVerseKeys = useMemo(() => {
+    if (!activePage) return [];
+    return activePage.items.map((it) => `${it.surahNumber}:${it.ayah.n}`);
+  }, [activePage]);
+
+  // Sync audio target when browsing pages (including resetting paused audio from another page)
   useEffect(() => {
-    if (!activePage || !dataset) return;
+    if (!activePage || !dataset || viewMode !== 'reader') return;
     const first = activePage.items[0];
     if (!first) return;
     syncQuranAudioContext({
@@ -608,8 +613,9 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
       ayahNumber: first.ayah.n,
       surahAyahCount: first.surah.ayahCount,
       surahLabel: isNe ? first.surah.nepaliName : first.surah.englishName,
+      pageVerseKeys: activePageVerseKeys,
     });
-  }, [activePage, dataset, isNe]);
+  }, [activePage, activePageVerseKeys, dataset, isNe, viewMode]);
 
   // Auto-advance highlight & page when online audio progresses to the next Ayah
   useEffect(() => {
@@ -1394,6 +1400,7 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
               ? activePage.items[0]?.surah.nepaliName || activeSurah.nepaliName
               : activePage.items[0]?.surah.englishName || activeSurah.englishName
           }
+          pageVerseKeys={activePageVerseKeys}
           uiLang={displaySettings.uiLang}
           onNavigateAyah={(sNum, aNum) => jumpToSurah(sNum, aNum)}
           compact

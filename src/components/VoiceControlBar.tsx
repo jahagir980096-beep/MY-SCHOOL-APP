@@ -274,10 +274,14 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
           className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-xs font-semibold ${
             voiceState.isSpeaking && voiceState.activeId === 'test_en'
               ? 'border-rose-600 bg-rose-600 text-white'
-              : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+              : voiceState.isLoadingAudio && voiceState.activeId === 'test_en'
+                ? 'border-blue-500 bg-blue-100 text-blue-800 dark:border-blue-600 dark:bg-blue-900/60 dark:text-blue-200'
+                : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
           }`}
         >
-          {voiceState.isSpeaking && voiceState.activeId === 'test_en' ? (
+          {voiceState.isLoadingAudio && voiceState.activeId === 'test_en' ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : voiceState.isSpeaking && voiceState.activeId === 'test_en' ? (
             <Square className="h-3 w-3" />
           ) : (
             <Volume2 className="h-3.5 w-3.5" />
@@ -296,10 +300,14 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
           className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-xs font-semibold ${
             voiceState.isSpeaking && voiceState.activeId === 'test_ne'
               ? 'border-rose-600 bg-rose-600 text-white'
-              : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+              : voiceState.isLoadingAudio && voiceState.activeId === 'test_ne'
+                ? 'border-emerald-500 bg-emerald-100 text-emerald-800 dark:border-emerald-600 dark:bg-emerald-900/60 dark:text-emerald-200'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
           }`}
         >
-          {voiceState.isSpeaking && voiceState.activeId === 'test_ne' ? (
+          {voiceState.isLoadingAudio && voiceState.activeId === 'test_ne' ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : voiceState.isSpeaking && voiceState.activeId === 'test_ne' ? (
             <Square className="h-3 w-3" />
           ) : (
             <Volume2 className="h-3.5 w-3.5" />
@@ -318,10 +326,14 @@ export const VoiceControlBar: React.FC<VoiceControlBarProps> = ({ variant = 'inl
           className={`inline-flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-xs font-semibold ${
             voiceState.isSpeaking && voiceState.activeId === 'test_ur'
               ? 'border-rose-600 bg-rose-600 text-white'
-              : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+              : voiceState.isLoadingAudio && voiceState.activeId === 'test_ur'
+                ? 'border-slate-500 bg-slate-200 text-slate-900 dark:border-slate-500 dark:bg-slate-700 dark:text-white'
+                : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
           }`}
         >
-          {voiceState.isSpeaking && voiceState.activeId === 'test_ur' ? (
+          {voiceState.isLoadingAudio && voiceState.activeId === 'test_ur' ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : voiceState.isSpeaking && voiceState.activeId === 'test_ur' ? (
             <Square className="h-3 w-3" />
           ) : (
             <Volume2 className="h-3.5 w-3.5" />

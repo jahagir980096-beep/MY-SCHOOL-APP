@@ -358,6 +358,19 @@ export const AmmaParaView: React.FC = () => {
       ? 1
       : activePage.segments[0]?.startAyah || 1;
 
+  const ammaPageVerseKeys = useMemo(() => {
+    if (activeSection === 'surah-fatiha') {
+      return STANDALONE_SURAH_AL_FATIHA.ayahs.map((a) => `1:${a.number}`);
+    }
+    const keys: string[] = [];
+    for (const seg of activePage.segments) {
+      for (const a of seg.ayahs) {
+        keys.push(`${seg.surah.number}:${a.number}`);
+      }
+    }
+    return keys;
+  }, [activeSection, activePage]);
+
   useEffect(() => {
     if (!audioTargetSurah) return;
     syncQuranAudioContext({
@@ -365,8 +378,9 @@ export const AmmaParaView: React.FC = () => {
       ayahNumber: audioTargetAyah,
       surahAyahCount: audioTargetSurah.ayahCount,
       surahLabel: audioTargetSurah.nepaliName,
+      pageVerseKeys: ammaPageVerseKeys,
     });
-  }, [audioTargetSurah, audioTargetAyah]);
+  }, [audioTargetSurah, audioTargetAyah, ammaPageVerseKeys]);
 
   useEffect(() => {
     setQuranAyahAdvanceListener((sNum, aNum) => {
@@ -787,6 +801,7 @@ export const AmmaParaView: React.FC = () => {
             ayahNumber={audioTargetAyah}
             surahAyahCount={audioTargetSurah.ayahCount}
             surahLabel={audioTargetSurah.nepaliName}
+            pageVerseKeys={ammaPageVerseKeys}
             uiLang="ne"
             onNavigateAyah={(sNum, aNum) => {
               setHighlightedVerseKey(`${sNum}:${aNum}`);

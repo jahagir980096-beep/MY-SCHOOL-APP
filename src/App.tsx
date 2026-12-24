@@ -1081,7 +1081,7 @@ function WorkspaceShell() {
         <div className="flex min-w-0 w-full max-w-full flex-1 flex-col lg:h-full lg:overflow-hidden">
           {/* Top Header Bar (Stitch Liquid Glass Bar) */}
           <header className="safe-top-bar mss-glass-bar sticky top-0 lg:static z-30 shrink-0 w-full border-b border-[#BDC9C6]/65 dark:border-[#3E4947]/70">
-            <div className="flex h-13 sm:h-14 items-center justify-between gap-2 px-2.5 sm:px-4 xl:px-6 min-w-0">
+            <div className="flex h-13 sm:h-14 items-center justify-between gap-2 px-2.5 sm:px-3.5 xl:px-4 min-w-0">
               <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
@@ -1152,14 +1152,7 @@ function WorkspaceShell() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {/* Global Working Quran Audio Play / Pause / Stop Control (Desktop Header) */}
-                <GlobalQuranHeaderPlayer
-                  variant="header"
-                  isNe={isNe}
-                  onOpenQuran={() => handleSelectNav('quran-nepali')}
-                />
-
+              <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                 {/* Normal & Scientific Calculator Toggle (Auto-Adjusting Split Display) */}
                 <button
                   type="button"
@@ -1173,7 +1166,7 @@ function WorkspaceShell() {
                   }`}
                 >
                   <Calculator className="h-4 w-4 shrink-0" />
-                  <span className="hidden xl:inline">{isNe ? 'क्याल्कुलेटर' : 'Calculator'}</span>
+                  <span className="hidden 2xl:inline">{isNe ? 'क्याल्कुलेटर' : 'Calculator'}</span>
                 </button>
 
                 {/* Language Switcher (Desktop row: Nepali / English / Urdu) */}
@@ -1222,7 +1215,7 @@ function WorkspaceShell() {
                     type="button"
                     onClick={handleTopParentClick}
                     title={effectiveRole === 'parent' ? 'Parent Control Mode Active' : 'Unlock Parent Control Mode'}
-                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       effectiveRole === 'parent'
                         ? 'bg-[#844229] text-white shadow-xs dark:bg-[#FFB59C] dark:text-[#4D1F0D]'
                         : 'text-[#3E4947] hover:text-[#171D1C] dark:text-[#BDC9C6] dark:hover:text-white'
@@ -1255,7 +1248,7 @@ function WorkspaceShell() {
                           ? 'विद्यार्थी पढाइ मोड सक्रिय'
                           : 'Child Learning Mode Active'
                     }
-                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       effectiveRole === 'student'
                         ? 'bg-[#005F56] text-white shadow-xs dark:bg-[#7DD6C9] dark:text-[#003732]'
                         : 'text-[#3E4947] hover:text-[#171D1C] dark:text-[#BDC9C6] dark:hover:text-white'
@@ -1295,7 +1288,7 @@ function WorkspaceShell() {
                   }`}
                 >
                   {eyeProtection ? <Eye className="h-4 w-4 text-amber-600 dark:text-amber-300" /> : <EyeOff className="h-4 w-4" />}
-                  <span className="hidden xl:inline">
+                  <span className="hidden 2xl:inline">
                     {isNe ? (eyeProtection ? 'आँखा सुरक्षा' : 'आँखा बन्द') : eyeProtection ? 'Eye Care' : 'Eye Off'}
                   </span>
                 </button>
@@ -1354,6 +1347,13 @@ function WorkspaceShell() {
                 </button>
               </div>
             </div>
+
+            {/* Global Working Quran Audio Bar (Desktop/Tablet slim row — never covers Calendar) */}
+            <GlobalQuranHeaderPlayer
+              variant="header"
+              isNe={isNe}
+              onOpenQuran={() => handleSelectNav('quran-nepali')}
+            />
 
             {/* Global Working Quran Audio Strip (Mobile < sm) */}
             <GlobalQuranHeaderPlayer

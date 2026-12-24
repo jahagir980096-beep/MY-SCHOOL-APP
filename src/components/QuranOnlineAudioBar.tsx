@@ -40,6 +40,7 @@ interface QuranOnlineAudioBarProps {
   ayahNumber: number;
   surahAyahCount: number;
   surahLabel: string;
+  pageVerseKeys?: string[];
   uiLang: 'ne' | 'en' | 'ur';
   onRequestPlaySurah?: () => void;
   onNavigateAyah?: (surahNumber: number, ayahNumber: number) => void;
@@ -51,6 +52,7 @@ export const QuranOnlineAudioBar: React.FC<QuranOnlineAudioBarProps> = ({
   ayahNumber,
   surahAyahCount,
   surahLabel,
+  pageVerseKeys,
   uiLang,
   onRequestPlaySurah,
   onNavigateAyah,
@@ -64,22 +66,11 @@ export const QuranOnlineAudioBar: React.FC<QuranOnlineAudioBarProps> = ({
     return subscribeQuranPlaybackState(setPlayback);
   }, []);
 
-  const activeSurah =
-    playback.status === 'playing' || playback.status === 'paused' || playback.status === 'loading'
-      ? playback.surahNumber
-      : surahNumber;
-  const activeAyah =
-    playback.status === 'playing' || playback.status === 'paused' || playback.status === 'loading'
-      ? playback.ayahNumber
-      : ayahNumber;
-  const activeTotalAyahs =
-    playback.status === 'playing' || playback.status === 'paused' || playback.status === 'loading'
-      ? playback.surahAyahCount
-      : Math.max(1, surahAyahCount);
-  const activeSurahLabel =
-    playback.status === 'playing' || playback.status === 'paused' || playback.status === 'loading'
-      ? playback.surahLabel
-      : surahLabel;
+  const currentPlaybackKey = `${playback.surahNumber}:${playback.ayahNumber}`;
+  const isTrackOnCurrentPage =
+    pageVerseKeys && pageVerseKeys.length > 0
+      ? pageVerseKeys.includes(currentPlaybackKey)
+      : playback.surahNumber === surahNumber;
 
   const isPlaying = playback.status === 'playing';
   const isLoading = playback.status === 'loading';
@@ -87,17 +78,22 @@ export const QuranOnlineAudioBar: React.FC<QuranOnlineAudioBarProps> = ({
   const isError = playback.status === 'error';
   const isOffline = !playback.isOnline || playback.status === 'offline';
 
+  // If paused on a different page, display and target the currently opened page
+  const useLivePlaybackTrack =
+    isPlaying || isLoading || (isPaused && isTrackOnCurrentPage);
+
+  const activeSurah = useLivePlaybackTrack ? playback.surahNumber : surahNumber;
+  const activeAyah = useLivePlaybackTrack ? playback.ayahNumber : ayahNumber;
+  const activeTotalAyahs = useLivePlaybackTrack
+    ? playback.surahAyahCount
+    : Math.max(1, surahAyahCount);
+  const activeSurahLabel = useLivePlaybackTrack ? playback.surahLabel : surahLabel;
+  const isPausedHere = isPaused && isTrackOnCurrentPage;
+  const isPlayingDifferentPage = (isPlaying || isLoading) && !isTrackOnCurrentPage;
+
   const currentReciter = getReciterById(playback.reciterId);
 
-  const handlePlayPauseResume = () => {
-    if (isPlaying || isLoading) {
-      pauseQuranAudio();
-      return;
-    }
-    if (isPaused) {
-      void resumeQuranAudio();
-      return;
-    }
+  const handlePlayCurrentPage = () => {
     void streamQuranAyah({
       surahNumber,
       ayahNumber,
@@ -105,6 +101,18 @@ export const QuranOnlineAudioBar: React.FC<QuranOnlineAudioBarProps> = ({
       surahLabel,
       continuousMode: true,
     });
+  };
+
+  const handlePlayPauseResume = () => {
+    if (isPlaying || isLoading) {
+      pauseQuranAudio();
+      return;
+    }
+    if (isPausedHere) {
+      void resumeQuranAudio();
+      return;
+    }
+    handlePlayCurrentPage();
   };
 
   const handleFullSurahPlay = () => {
@@ -220,13 +228,13 @@ export const QuranOnlineAudioBar: React.FC<QuranOnlineAudioBarProps> = ({
             : isNe
               ? 'अनलाइन तिलावत चलिरहेको छ'
               : 'Streaming online'
-          : isPaused && isSpeakingTranslation
+          : isPausedHere && isSpeakingTranslation
             ? isUr
               ? `${trLangLabel} رکا ہوا`
               : isNe
                 ? `${trLangLabel} रोकिएको`
                 : `${trLangLabel} paused`
-            : isPaused
+            : isPausedHere
               ? isUr
                 ? 'رکا ہوا'
                 : isNe
@@ -294,7 +302,7 @@ export const QuranOnlineAudioBar: React.FC<QuranOnlineAudioBarProps> = ({
             type="button"
             onClick={handlePlayPauseResume}
             disabled={isOffline}
-            title={isPlaying ? 'Pause' : isPaused ? 'Resume' : 'Play'}
+            title={isPlaying ? 'Pause' : isPausedHere ? 'Resume' : 'Play'}
             className="inline-flex h-8 min-w-[74px] items-center justify-center gap-1 rounded-lg bg-amber-400 px-2.5 text-xs font-extrabold text-[#063631] shadow-xs hover:bg-amber-300 disabled:opacity-45"
           >
             {isLoading ? (
@@ -313,7 +321,7 @@ export const QuranOnlineAudioBar: React.FC<QuranOnlineAudioBarProps> = ({
                     : isUr
                       ? 'روکیں'
                       : 'Pause'
-                  : isPaused
+                  : isPausedHere
                     ? isNe
                       ? 'जारी'
                       : isUr
@@ -326,6 +334,25 @@ export const QuranOnlineAudioBar: React.FC<QuranOnlineAudioBarProps> = ({
                         : 'Play'}
             </span>
           </button>
+
+          {isPlayingDifferentPage && (
+            <button
+              type="button"
+              onClick={handlePlayCurrentPage}
+              disabled={isOffline}
+              title={
+                isUr
+                  ? 'اس صفحے کی تلاوت شروع کریں'
+                  : isNe
+                    ? 'यो पेजको तिलावत सुन्नुहोस्'
+                    : 'Play this open page'
+              }
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-300/70 bg-amber-300/20 px-2 text-[11px] font-bold text-amber-200 hover:bg-amber-300/35 disabled:opacity-45"
+            >
+              <Play className="h-3 w-3 fill-current" />
+              <span>{isUr ? 'یہ صفحہ' : isNe ? 'यो पेज' : 'This Page'}</span>
+            </button>
+          )}
 
           <button
             type="button"
