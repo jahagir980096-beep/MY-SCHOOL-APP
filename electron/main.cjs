@@ -263,22 +263,31 @@ function createMainWindow() {
     }
   });
 
-  // Graceful fallback to local embedded bundle if internet is temporarily unavailable on launch
+  // Graceful fallback to local embedded bundle if Cloudflare is turned off or offline
   let fellBackToLocal = false;
+  const fallbackToLocalApp = () => {
+    if (fellBackToLocal || !mainWindow || mainWindow.isDestroyed()) return;
+    fellBackToLocal = true;
+    if (embeddedBaseUrl) {
+      void mainWindow.loadURL(embeddedBaseUrl);
+    } else {
+      const updatedIndex = path.join(app.getPath('userData'), 'app-runtime', 'dist', 'index.html');
+      const indexPath =
+        isRuntimeOverlayNewerThanBundle(app.getPath('userData')) && fs.existsSync(updatedIndex)
+          ? updatedIndex
+          : path.join(__dirname, '..', 'dist', 'index.html');
+      void mainWindow.loadFile(indexPath);
+    }
+  };
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, _errorDesc, validatedURL, isMainFrame) => {
     if (!isMainFrame || fellBackToLocal || errorCode === -3) return;
     if (validatedURL && validatedURL.startsWith(REMOTE_APP_URL)) {
-      fellBackToLocal = true;
-      if (embeddedBaseUrl) {
-        void mainWindow.loadURL(embeddedBaseUrl);
-      } else {
-        const updatedIndex = path.join(app.getPath('userData'), 'app-runtime', 'dist', 'index.html');
-        const indexPath =
-          isRuntimeOverlayNewerThanBundle(app.getPath('userData')) && fs.existsSync(updatedIndex)
-            ? updatedIndex
-            : path.join(__dirname, '..', 'dist', 'index.html');
-        void mainWindow.loadFile(indexPath);
-      }
+      fallbackToLocalApp();
+    }
+  });
+  mainWindow.webContents.on('did-navigate', (_event, url, httpResponseCode) => {
+    if (httpResponseCode >= 400 && url && url.startsWith(REMOTE_APP_URL)) {
+      fallbackToLocalApp();
     }
   });
 
@@ -544,41 +553,143 @@ function downloadVerifiedExeHttps(rawUrl, destPath, redirectsLeft = 5) {
   });
 }
 
+function isValidGithubRepoSlug(raw) {
+  const s = String(raw || '').trim();
+  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(s) ? s : null;
+}
+
+function readKnownGithubRepo() {
+  const repoMetaPath = path.join(app.getPath('userData'), 'update-repo.json');
+  try {
+    if (fs.existsSync(repoMetaPath)) {
+      const parsed = JSON.parse(fs.readFileSync(repoMetaPath, 'utf8'));
+      const valid = isValidGithubRepoSlug(parsed && parsed.githubRepo);
+      if (valid) return valid;
+    }
+  } catch {
+    // ignore
+  }
+  const candidateManifests = [
+    path.join(app.getPath('userData'), 'app-runtime', 'dist', 'version.json'),
+    path.join(__dirname, '..', 'dist', 'version.json'),
+  ];
+  for (const manifestPath of candidateManifests) {
+    try {
+      if (fs.existsSync(manifestPath)) {
+        const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        const valid = isValidGithubRepoSlug(parsed && parsed.githubRepo);
+        if (valid) return valid;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+function saveKnownGithubRepo(rawRepo) {
+  const valid = isValidGithubRepoSlug(rawRepo);
+  if (!valid) return;
+  try {
+    const repoMetaPath = path.join(app.getPath('userData'), 'update-repo.json');
+    fs.writeFileSync(repoMetaPath, JSON.stringify({ githubRepo: valid }), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+async function fetchGithubDirectManifest(githubRepo) {
+  const valid = isValidGithubRepoSlug(githubRepo);
+  if (!valid) return null;
+  try {
+    const direct = await fetchJsonHttps(
+      `https://github.com/${valid}/releases/latest/download/latest-release.json?_ts=${Date.now()}`
+    );
+    if (direct && direct.version) return direct;
+  } catch {
+    // fallback to GitHub Releases REST API
+  }
+  try {
+    const rel = await fetchJsonHttps(`https://api.github.com/repos/${valid}/releases/latest`);
+    const tag = String((rel && rel.tag_name) || '').trim();
+    const verMatch = /(\d+\.\d+\.\d+)/.exec(tag);
+    const runMatch = /-b(\d+)/i.exec(tag);
+    const version = verMatch ? verMatch[1] : null;
+    if (!version) return null;
+    const assets = Array.isArray(rel && rel.assets) ? rel.assets : [];
+    const exeAsset = assets.find((a) => String((a && a.name) || '').toLowerCase().endsWith('.exe'));
+    const apkAsset = assets.find((a) => String((a && a.name) || '').toLowerCase().endsWith('.apk'));
+    return {
+      version,
+      buildNumber: runMatch ? `${version}-bgh${runMatch[1]}` : version,
+      githubRepo: valid,
+      releaseUrl: (rel && rel.html_url) || `https://github.com/${valid}/releases/latest`,
+      exeUrl: exeAsset && exeAsset.browser_download_url ? exeAsset.browser_download_url : null,
+      apkUrl: apkAsset && apkAsset.browser_download_url ? apkAsset.browser_download_url : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 ipcMain.handle('update:checkNativeRelease', async () => {
   const currentVersion = readBundledAppVersion() || app.getVersion() || '1.0.0';
+  let manifest = null;
+  let primaryErr = null;
   try {
-    const manifest = await fetchJsonHttps(`${REMOTE_UPDATE_ORIGIN}/version.json?_ts=${Date.now()}`);
-    const latestVersion = manifest && manifest.version ? String(manifest.version).trim() : currentVersion;
-    const exeUrl =
-      manifest && typeof manifest.exeUrl === 'string' && validateHttpsUpdateUrl(manifest.exeUrl)
-        ? manifest.exeUrl
-        : null;
-    const apkUrl =
-      manifest && typeof manifest.apkUrl === 'string' && validateHttpsUpdateUrl(manifest.apkUrl)
-        ? manifest.apkUrl
-        : null;
-    const releaseUrl =
-      manifest && typeof manifest.releaseUrl === 'string' && validateHttpsUpdateUrl(manifest.releaseUrl)
-        ? manifest.releaseUrl
-        : null;
-    const updateAvailable = compareSemverLocal(latestVersion, currentVersion) > 0;
-    return {
-      ok: true,
-      currentVersion,
-      latestVersion,
-      buildNumber: manifest && manifest.buildNumber ? String(manifest.buildNumber) : null,
-      updateAvailable,
-      exeUrl,
-      apkUrl,
-      releaseUrl,
-    };
+    manifest = await fetchJsonHttps(`${REMOTE_UPDATE_ORIGIN}/version.json?_ts=${Date.now()}`);
+    if (manifest && manifest.githubRepo) {
+      saveKnownGithubRepo(manifest.githubRepo);
+    }
   } catch (err) {
+    primaryErr = err;
+  }
+
+  // Independent fallback: if Cloudflare is off/unreachable or lacks installer links, check GitHub Releases directly
+  const knownRepo =
+    (manifest && isValidGithubRepoSlug(manifest.githubRepo)) || readKnownGithubRepo();
+  if ((!manifest || !manifest.exeUrl) && knownRepo) {
+    const ghManifest = await fetchGithubDirectManifest(knownRepo);
+    if (ghManifest && (!manifest || compareSemverLocal(ghManifest.version, manifest.version) >= 0)) {
+      manifest = ghManifest;
+    }
+  }
+
+  if (!manifest) {
     return {
       ok: false,
       currentVersion,
-      error: err instanceof Error ? err.message : 'Could not check for desktop updates.',
+      error:
+        primaryErr instanceof Error
+          ? primaryErr.message
+          : 'Could not check for desktop updates.',
     };
   }
+
+  const latestVersion = manifest.version ? String(manifest.version).trim() : currentVersion;
+  const exeUrl =
+    typeof manifest.exeUrl === 'string' && validateHttpsUpdateUrl(manifest.exeUrl)
+      ? manifest.exeUrl
+      : null;
+  const apkUrl =
+    typeof manifest.apkUrl === 'string' && validateHttpsUpdateUrl(manifest.apkUrl)
+      ? manifest.apkUrl
+      : null;
+  const releaseUrl =
+    typeof manifest.releaseUrl === 'string' && validateHttpsUpdateUrl(manifest.releaseUrl)
+      ? manifest.releaseUrl
+      : null;
+  const updateAvailable = compareSemverLocal(latestVersion, currentVersion) > 0;
+  return {
+    ok: true,
+    currentVersion,
+    latestVersion,
+    buildNumber: manifest.buildNumber ? String(manifest.buildNumber) : null,
+    updateAvailable,
+    exeUrl,
+    apkUrl,
+    releaseUrl,
+  };
 });
 
 ipcMain.handle('update:installExeFromUrl', async (_event, rawExeUrl) => {

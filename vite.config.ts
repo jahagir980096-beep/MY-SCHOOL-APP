@@ -25,11 +25,20 @@ export default defineConfig(({ command }) => {
     (process.env.GITHUB_RUN_NUMBER ? `gh${process.env.GITHUB_RUN_NUMBER}` : utcStamp);
   const buildNumber = `${pkgVersion}-b${buildId}`;
 
+  const githubRepo = (
+    process.env.VITE_GITHUB_REPO ||
+    process.env.GITHUB_REPOSITORY ||
+    ''
+  ).trim();
+  const validGithubRepo =
+    githubRepo && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(githubRepo) ? githubRepo : '';
+
   return {
     base: command === 'build' ? './' : '/',
     define: {
       __APP_VERSION__: JSON.stringify(pkgVersion),
       __APP_BUILD_NUMBER__: JSON.stringify(buildNumber),
+      __APP_GITHUB_REPO__: JSON.stringify(validGithubRepo),
     },
     plugins: [
       react(),
@@ -46,11 +55,6 @@ export default defineConfig(({ command }) => {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
           }
           if (fs.existsSync(distDir)) {
-            const githubRepo = (
-              process.env.VITE_GITHUB_REPO ||
-              process.env.GITHUB_REPOSITORY ||
-              ''
-            ).trim();
             const rawRunNo = (process.env.GITHUB_RUN_NUMBER || '').trim();
             const releaseTag = rawRunNo ? `v${pkgVersion}-b${rawRunNo}` : `v${pkgVersion}`;
             const versionPayload: Record<string, string> = {
@@ -59,12 +63,12 @@ export default defineConfig(({ command }) => {
               builtAt: new Date().toISOString(),
               releaseTag,
             };
-            if (githubRepo && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(githubRepo)) {
-              versionPayload.githubRepo = githubRepo;
-              versionPayload.releaseUrl = `https://github.com/${githubRepo}/releases/latest`;
+            if (validGithubRepo) {
+              versionPayload.githubRepo = validGithubRepo;
+              versionPayload.releaseUrl = `https://github.com/${validGithubRepo}/releases/latest`;
               if (rawRunNo) {
-                versionPayload.apkUrl = `https://github.com/${githubRepo}/releases/download/${releaseTag}/MY-SMART-SCHOOL.apk`;
-                versionPayload.exeUrl = `https://github.com/${githubRepo}/releases/download/${releaseTag}/MY-SMART-SCHOOL-Setup-${pkgVersion}-b${rawRunNo}.exe`;
+                versionPayload.apkUrl = `https://github.com/${validGithubRepo}/releases/download/${releaseTag}/MY-SMART-SCHOOL.apk`;
+                versionPayload.exeUrl = `https://github.com/${validGithubRepo}/releases/download/${releaseTag}/MY-SMART-SCHOOL-Setup-${pkgVersion}-b${rawRunNo}.exe`;
               }
             }
             fs.writeFileSync(

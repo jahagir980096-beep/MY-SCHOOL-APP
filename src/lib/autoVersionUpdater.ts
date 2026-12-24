@@ -98,6 +98,7 @@ export async function runDesktopExeAutoUpdate(
 const CHECK_INTERVAL_MS = 3 * 60 * 1000;
 const INITIAL_DELAY_MS = 3000;
 const RELOAD_GUARD_KEY = 'mss_auto_reloaded_build_v1';
+const GITHUB_REPO_STORAGE_KEY = 'mss_update_github_repo_v1';
 
 let started = false;
 let updating = false;
@@ -112,6 +113,78 @@ function getCurrentBuild(): string {
   return typeof __APP_BUILD_NUMBER__ !== 'undefined' && __APP_BUILD_NUMBER__
     ? __APP_BUILD_NUMBER__
     : '';
+}
+
+function isValidGithubRepo(raw?: string): string | undefined {
+  const trimmed = String(raw || '').trim();
+  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed) ? trimmed : undefined;
+}
+
+function getKnownGithubRepo(): string | undefined {
+  const injected =
+    typeof __APP_GITHUB_REPO__ !== 'undefined' ? isValidGithubRepo(__APP_GITHUB_REPO__) : undefined;
+  if (injected) return injected;
+  try {
+    return isValidGithubRepo(localStorage.getItem(GITHUB_REPO_STORAGE_KEY) || undefined);
+  } catch {
+    return undefined;
+  }
+}
+
+function saveKnownGithubRepo(repo?: string): void {
+  const valid = isValidGithubRepo(repo);
+  if (!valid) return;
+  try {
+    localStorage.setItem(GITHUB_REPO_STORAGE_KEY, valid);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function fetchGithubReleaseManifestFallback(
+  githubRepo: string
+): Promise<RemoteVersionManifest | null> {
+  const valid = isValidGithubRepo(githubRepo);
+  if (!valid) return null;
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(`https://api.github.com/repos/${valid}/releases/latest`, {
+      method: 'GET',
+      headers: { Accept: 'application/vnd.github+json' },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+    if (!res.ok) return null;
+    const rel = (await res.json()) as {
+      tag_name?: string;
+      html_url?: string;
+      published_at?: string;
+      assets?: Array<{ name?: string; browser_download_url?: string }>;
+    };
+    const tag = String(rel.tag_name || '').trim();
+    const verMatch = /(\d+\.\d+\.\d+)/.exec(tag);
+    const runMatch = /-b(\d+)/i.exec(tag);
+    const version = verMatch ? verMatch[1] : '';
+    if (!version) return null;
+    const buildNumber = runMatch ? `${version}-bgh${runMatch[1]}` : version;
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const apkAsset = assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk'));
+    const exeAsset = assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'));
+    return {
+      version,
+      buildNumber,
+      builtAt: rel.published_at,
+      releaseTag: tag || `v${version}`,
+      releaseUrl: rel.html_url || `https://github.com/${valid}/releases/latest`,
+      apkUrl: apkAsset?.browser_download_url,
+      exeUrl: exeAsset?.browser_download_url,
+      githubRepo: valid,
+    };
+  } catch {
+    return null;
+  }
 }
 
 let currentState: AppUpdateCheckState = {
@@ -233,13 +306,6 @@ export async function checkForAppUpdateNow(options?: {
   if (updating || typeof window === 'undefined') {
     return getAppUpdateCheckState();
   }
-  if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
-    return emitState({
-      status: 'error',
-      lastCheckedAt: Date.now(),
-      message: 'Online update check is unavailable in this mode.',
-    });
-  }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return emitState({
       status: 'offline',
@@ -255,72 +321,79 @@ export async function checkForAppUpdateNow(options?: {
     message: 'Checking for updates...',
   });
 
-  try {
-    const res = await fetch(`./version.json?_ts=${Date.now()}`, {
-      method: 'GET',
-      cache: 'no-store',
-      headers: { 'Cache-Control': 'no-cache' },
-    });
-    if (!res.ok) {
+  let data: RemoteVersionManifest | null = null;
+  const canFetchOriginManifest =
+    window.location.protocol === 'http:' || window.location.protocol === 'https:';
+  const isLocalOrigin =
+    window.location.protocol === 'file:' ||
+    window.location.hostname === '127.0.0.1' ||
+    window.location.hostname === 'localhost';
+
+  if (canFetchOriginManifest && !isLocalOrigin) {
+    try {
+      const res = await fetch(`./version.json?_ts=${Date.now()}`, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && ctype.includes('json')) {
+        data = (await res.json()) as RemoteVersionManifest;
+        saveKnownGithubRepo(data.githubRepo);
+      }
+    } catch {
+      data = null;
+    }
+  }
+
+  // Independent fallback: if Cloudflare/origin is off or local fallback is running, check GitHub Releases directly
+  const knownRepo = getKnownGithubRepo();
+  if (!data && knownRepo) {
+    data = await fetchGithubReleaseManifestFallback(knownRepo);
+  }
+
+  if (!data) {
+    if (isLocalOrigin && !knownRepo) {
       return emitState({
         status: 'error',
         lastCheckedAt: Date.now(),
         message: 'Could not reach update server right now.',
       });
     }
-    const ctype = (res.headers.get('content-type') || '').toLowerCase();
-    if (!ctype.includes('json')) {
-      return emitState({
-        status: 'up-to-date',
-        lastCheckedAt: Date.now(),
-        remoteVersion: curVer,
-        remoteBuild: curBuild,
-        message: `You are on the latest version (v${curVer || '1.1.5'}).`,
-      });
+    return emitState({
+      status: 'error',
+      lastCheckedAt: Date.now(),
+      message: 'Could not check for updates right now. Please try again when online.',
+    });
+  }
+
+  const remoteVer = (data.version || '').trim();
+  const remoteBuild = (data.buildNumber || '').trim();
+  if (!remoteVer && !remoteBuild) {
+    return emitState({
+      status: 'error',
+      lastCheckedAt: Date.now(),
+      message: 'Invalid version manifest received.',
+    });
+  }
+
+  const apkUrl = sanitizeHttpsUrl(data.apkUrl);
+  const exeUrl = sanitizeHttpsUrl(data.exeUrl);
+  const releaseUrl = sanitizeHttpsUrl(data.releaseUrl);
+  const releaseTag = (data.releaseTag || '').trim() || undefined;
+
+  const versionChanged = Boolean(remoteVer && curVer && remoteVer !== curVer);
+  const buildChanged = Boolean(remoteBuild && curBuild && remoteBuild !== curBuild);
+
+  if (!versionChanged && !buildChanged) {
+    lastManifest = null;
+    try {
+      sessionStorage.removeItem(RELOAD_GUARD_KEY);
+    } catch {
+      // ignore
     }
-
-    const data = (await res.json()) as RemoteVersionManifest;
-    const remoteVer = (data.version || '').trim();
-    const remoteBuild = (data.buildNumber || '').trim();
-    if (!remoteVer && !remoteBuild) {
-      return emitState({
-        status: 'error',
-        lastCheckedAt: Date.now(),
-        message: 'Invalid version manifest received.',
-      });
-    }
-
-    const apkUrl = sanitizeHttpsUrl(data.apkUrl);
-    const exeUrl = sanitizeHttpsUrl(data.exeUrl);
-    const releaseUrl = sanitizeHttpsUrl(data.releaseUrl);
-    const releaseTag = (data.releaseTag || '').trim() || undefined;
-
-    const versionChanged = Boolean(remoteVer && curVer && remoteVer !== curVer);
-    const buildChanged = Boolean(remoteBuild && curBuild && remoteBuild !== curBuild);
-
-    if (!versionChanged && !buildChanged) {
-      lastManifest = null;
-      try {
-        sessionStorage.removeItem(RELOAD_GUARD_KEY);
-      } catch {
-        // ignore
-      }
-      return emitState({
-        status: 'up-to-date',
-        remoteVersion: remoteVer || curVer,
-        remoteBuild: remoteBuild || curBuild,
-        releaseTag,
-        releaseUrl,
-        apkUrl,
-        exeUrl,
-        lastCheckedAt: Date.now(),
-        message: `App is up to date (v${curVer || remoteVer}).`,
-      });
-    }
-
-    lastManifest = data;
-    const state = emitState({
-      status: 'update-available',
+    return emitState({
+      status: 'up-to-date',
       remoteVersion: remoteVer || curVer,
       remoteBuild: remoteBuild || curBuild,
       releaseTag,
@@ -328,31 +401,38 @@ export async function checkForAppUpdateNow(options?: {
       apkUrl,
       exeUrl,
       lastCheckedAt: Date.now(),
-      message: `New version v${remoteVer || 'latest'} is available!`,
-    });
-
-    if (autoApply) {
-      const targetId = remoteBuild || remoteVer;
-      if (respectReloadGuard) {
-        try {
-          if (sessionStorage.getItem(RELOAD_GUARD_KEY) === targetId) {
-            return state;
-          }
-        } catch {
-          // ignore
-        }
-      }
-      await applyAutoUpdate(data);
-    }
-
-    return state;
-  } catch {
-    return emitState({
-      status: 'error',
-      lastCheckedAt: Date.now(),
-      message: 'Could not check for updates right now. Please try again when online.',
+      message: `App is up to date (v${curVer || remoteVer}).`,
     });
   }
+
+  lastManifest = data;
+  const state = emitState({
+    status: 'update-available',
+    remoteVersion: remoteVer || curVer,
+    remoteBuild: remoteBuild || curBuild,
+    releaseTag,
+    releaseUrl,
+    apkUrl,
+    exeUrl,
+    lastCheckedAt: Date.now(),
+    message: `New version v${remoteVer || 'latest'} is available!`,
+  });
+
+  if (autoApply && !isLocalOrigin && window.location.protocol !== 'file:') {
+    const targetId = remoteBuild || remoteVer;
+    if (respectReloadGuard) {
+      try {
+        if (sessionStorage.getItem(RELOAD_GUARD_KEY) === targetId) {
+          return state;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    await applyAutoUpdate(data);
+  }
+
+  return state;
 }
 
 export function initAutoVersionUpdater(): void {

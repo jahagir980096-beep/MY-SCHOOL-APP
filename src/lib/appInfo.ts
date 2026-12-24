@@ -7,6 +7,7 @@ export interface AppMainFeatureItem {
 declare global {
   const __APP_VERSION__: string;
   const __APP_BUILD_NUMBER__: string;
+  const __APP_GITHUB_REPO__: string;
 }
 
 const injectedVersion =
