@@ -45,6 +45,14 @@ export const GlobalQuranHeaderPlayer: React.FC<GlobalQuranHeaderPlayerProps> = (
   const isLoading = playback.status === 'loading';
   const reciter = getReciterById(playback.reciterId);
   const titleText = `${playback.surahLabel} · ${playback.ayahNumber}/${playback.surahAyahCount}`;
+  const trLangLabel =
+    playback.translationVoiceLang === 'ur'
+      ? isNe ? 'उर्दू अनुवाद' : 'Urdu Translation'
+      : playback.translationVoiceLang === 'en'
+        ? isNe ? 'अंग्रेजी अनुवाद' : 'English Translation'
+        : isNe ? 'नेपाली अनुवाद' : 'Nepali Translation';
+  const activeSubtitle =
+    playback.playbackPhase === 'translation' ? trLangLabel : reciter.nameEn;
 
   const handleToggle = () => {
     if (isPlaying || isLoading) {
@@ -82,7 +90,7 @@ export const GlobalQuranHeaderPlayer: React.FC<GlobalQuranHeaderPlayerProps> = (
               {isLoading
                 ? isNe ? 'लोड हुँदैछ...' : 'Loading...'
                 : isPlaying
-                  ? reciter.nameEn
+                  ? activeSubtitle
                   : isNe ? 'रोकिएको छ (Paused)' : 'Paused'}
             </span>
           </span>
@@ -130,7 +138,7 @@ export const GlobalQuranHeaderPlayer: React.FC<GlobalQuranHeaderPlayerProps> = (
       <button
         type="button"
         onClick={onOpenQuran}
-        title={`${titleText} — ${reciter.nameEn}`}
+        title={`${titleText} — ${activeSubtitle}`}
         className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
       >
         <Volume2

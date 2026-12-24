@@ -25,11 +25,14 @@ import {
   seekQuranAudio,
   setQuranAudioReciter,
   setQuranAudioVolume,
+  setQuranTranslationVoiceLang,
+  setQuranVoiceMode,
   stopQuranAudio,
   streamQuranAyah,
   subscribeQuranPlaybackState,
   toggleQuranAudioMute,
   type QuranPlaybackState,
+  type QuranTranslationVoiceLang,
 } from '../lib/quranAudioEngine';
 
 interface QuranOnlineAudioBarProps {
@@ -172,6 +175,27 @@ export const QuranOnlineAudioBar: React.FC<QuranOnlineAudioBarProps> = ({
             ? 'दोहोर्याउने बन्द'
             : 'Repeat Off';
 
+  const trLangLabel =
+    playback.translationVoiceLang === 'ur'
+      ? isUr
+        ? 'اردو ترجمہ'
+        : isNe
+          ? 'उर्दू अनुवाद'
+          : 'Urdu Translation'
+      : playback.translationVoiceLang === 'en'
+        ? isUr
+          ? 'انگریزی ترجمہ'
+          : isNe
+            ? 'अंग्रेजी अनुवाद'
+            : 'English Translation'
+        : isUr
+          ? 'نیپالی ترجمہ'
+          : isNe
+            ? 'नेपाली अनुवाद'
+            : 'Nepali Translation';
+
+  const isSpeakingTranslation = playback.playbackPhase === 'translation';
+
   const statusText = isOffline
     ? isUr
       ? 'انٹرنیٹ نہیں ہے · صرف آن لائن تلاوت'
@@ -184,29 +208,41 @@ export const QuranOnlineAudioBar: React.FC<QuranOnlineAudioBarProps> = ({
         : isNe
           ? 'अनलाइन आवाज लोड हुँदैछ...'
           : 'Buffering stream...'
-      : isPlaying
+      : isPlaying && isSpeakingTranslation
         ? isUr
-          ? 'آن لائن تلاوت جاری ہے'
+          ? `${trLangLabel} پڑھا جا رہا ہے...`
           : isNe
-            ? 'अनलाइन तिलावत चलिरहेको छ'
-            : 'Streaming online'
-        : isPaused
+            ? `${trLangLabel} सुनाइँदैछ...`
+            : `Reading ${trLangLabel}...`
+        : isPlaying
           ? isUr
-            ? 'رکا ہوا'
+            ? 'آن لائن تلاوت جاری ہے'
             : isNe
-              ? 'रोकिएको'
-              : 'Paused'
-          : isError
+              ? 'अनलाइन तिलावत चलिरहेको छ'
+              : 'Streaming online'
+          : isPaused && isSpeakingTranslation
             ? isUr
-              ? 'نیٹ ورک خرابی'
+              ? `${trLangLabel} رکا ہوا`
               : isNe
-                ? 'नेटवर्क समस्या'
-                : 'Stream error'
-            : isUr
-              ? 'صرف آن لائن · اصل قاری تلاوت'
-              : isNe
-                ? 'अनलाइन मात्र · मूल कारी तिलावत'
-                : 'Online Only · Authentic Qari';
+                ? `${trLangLabel} रोकिएको`
+                : `${trLangLabel} paused`
+            : isPaused
+              ? isUr
+                ? 'رکا ہوا'
+                : isNe
+                  ? 'रोकिएको'
+                  : 'Paused'
+              : isError
+                ? isUr
+                  ? 'نیٹ ورک خرابی'
+                  : isNe
+                    ? 'नेटवर्क समस्या'
+                    : 'Stream error'
+                : isUr
+                  ? 'صرف آن لائن · اصل قاری تلاوت'
+                  : isNe
+                    ? 'अनलाइन मात्र · मूल कारी तिलावत'
+                    : 'Online Only · Authentic Qari';
 
   const progressMax = playback.duration > 0 ? playback.duration : 1;
   const progressValue = Math.min(playback.currentTime, progressMax);
@@ -415,6 +451,76 @@ export const QuranOnlineAudioBar: React.FC<QuranOnlineAudioBarProps> = ({
             className="h-1.5 w-16 sm:w-20 cursor-pointer accent-amber-400"
           />
         </div>
+      </div>
+
+      {/* 2-Option Voice Mode (Only Quran vs Quran + Translation) + Language Selector (Nepali / English / Urdu) */}
+      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-white/12 pt-1.5">
+        <div
+          className="inline-flex items-center rounded-lg bg-[#04302A] p-0.5 ring-1 ring-white/15"
+          role="group"
+          aria-label="Quran playback mode"
+        >
+          <button
+            type="button"
+            onClick={() => setQuranVoiceMode('quran-only')}
+            aria-pressed={playback.voiceMode === 'quran-only'}
+            className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+              playback.voiceMode === 'quran-only'
+                ? 'bg-amber-400 text-[#063631] shadow-xs'
+                : 'text-emerald-100 hover:bg-white/10'
+            }`}
+          >
+            {isUr ? 'صرف قرآن' : isNe ? 'कुरआन मात्र' : 'Only Quran'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setQuranVoiceMode('quran-translation')}
+            aria-pressed={playback.voiceMode === 'quran-translation'}
+            className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+              playback.voiceMode === 'quran-translation'
+                ? 'bg-amber-400 text-[#063631] shadow-xs'
+                : 'text-emerald-100 hover:bg-white/10'
+            }`}
+          >
+            {isUr ? 'قرآن + ترجمہ' : isNe ? 'कुरआन + अनुवाद' : 'Quran + Translation'}
+          </button>
+        </div>
+
+        {playback.voiceMode === 'quran-translation' && (
+          <div
+            className="flex flex-wrap items-center gap-1"
+            role="group"
+            aria-label="Translation voice language"
+          >
+            <span className="mr-0.5 text-[10px] font-semibold text-emerald-100/85">
+              {isUr ? 'زبان:' : isNe ? 'भाषा:' : 'Language:'}
+            </span>
+            {(
+              [
+                { id: 'ne', label: 'नेपाली' },
+                { id: 'en', label: 'English' },
+                { id: 'ur', label: 'اردو' },
+              ] as Array<{ id: QuranTranslationVoiceLang; label: string }>
+            ).map((opt) => {
+              const active = playback.translationVoiceLang === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setQuranTranslationVoiceLang(opt.id)}
+                  aria-pressed={active}
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-bold transition ${
+                    active
+                      ? 'border-emerald-200 bg-emerald-300 text-[#063631] shadow-xs'
+                      : 'border-white/20 bg-white/10 text-emerald-50 hover:bg-white/20'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Graceful Error / Offline Notice + Retry */}

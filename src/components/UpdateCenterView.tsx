@@ -745,13 +745,62 @@ export const UpdateCenterView: React.FC = () => {
               (onlineUpdate.status === 'checking' ? 'Checking for updates...' : '')}
           </span>
           {onlineUpdate.status === 'update-available' && (
-            <button
-              type="button"
-              onClick={() => void applyPendingAppUpdate()}
-              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
-            >
-              Update Now
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void applyPendingAppUpdate()}
+                className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+              >
+                Update Now
+              </button>
+              {onlineUpdate.exeUrl &&
+                (typeof window !== 'undefined' &&
+                Boolean(
+                  (
+                    window as unknown as {
+                      desktopApp?: { installExeUpdate?: unknown };
+                    }
+                  ).desktopApp?.installExeUpdate
+                ) ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const desk = (
+                        window as unknown as {
+                          desktopApp?: {
+                            installExeUpdate?: (url: string) => Promise<{ ok: boolean; error?: string }>;
+                          };
+                        }
+                      ).desktopApp;
+                      if (desk?.installExeUpdate) {
+                        void desk.installExeUpdate(onlineUpdate.exeUrl!);
+                      }
+                    }}
+                    className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
+                  >
+                    Auto-Update EXE
+                  </button>
+                ) : (
+                  <a
+                    href={onlineUpdate.exeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
+                  >
+                    Download EXE
+                  </a>
+                ))}
+              {onlineUpdate.apkUrl && (
+                <a
+                  href={onlineUpdate.apkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-bold text-blue-800 hover:bg-blue-50"
+                >
+                  Download APK
+                </a>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -761,7 +810,7 @@ export const UpdateCenterView: React.FC = () => {
         <div className="rounded-2xl border border-sky-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <p className="text-xs font-semibold text-slate-500">Current Version (हालको संस्करण)</p>
           <p className="mt-2 font-mono-num text-2xl font-extrabold text-blue-700 dark:text-blue-400">
-            v{status?.currentVersion || '1.1.3'}
+            v{status?.currentVersion || '1.1.4'}
           </p>
           <p className="mt-1 text-xs text-slate-500">
             DB Schema v{status?.schemaVersion || 1}

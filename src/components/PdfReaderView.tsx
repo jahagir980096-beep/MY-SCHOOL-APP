@@ -49,6 +49,7 @@ import {
   extractOrderedTextFromPdfPage,
   getPdfJsDocumentParams,
   renderPdfPageToCanvas,
+  runOfflineTesseractOcr,
   saveManualPageTextOffline,
   searchPdfPages,
   type PdfSearchMatch,
@@ -787,6 +788,7 @@ export const PdfReaderView: React.FC = () => {
       return;
     }
 
+    setPageExtractedText('');
     setLoadingCompanionText(true);
     void (async () => {
       try {
@@ -1115,14 +1117,6 @@ export const PdfReaderView: React.FC = () => {
 
   const handleExtractPageTextFromPhoto = async () => {
     if (!book || !user || extractingPageOcr) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      const msg = isNe
-        ? 'फोटोबाट टेक्स्ट निकाल्न इन्टरनेट जडान आवश्यक छ।'
-        : 'Internet connection is required to read text from page photos.';
-      setPageOcrError(msg);
-      showToast(msg);
-      return;
-    }
 
     setExtractingPageOcr(true);
     setPageOcrError(null);
@@ -1155,39 +1149,53 @@ export const PdfReaderView: React.FC = () => {
         );
       }
 
-      const [meta, imageBase64] = dataUrl.split(',', 2);
-      const mimeType = meta.includes('image/png') ? 'image/png' : 'image/jpeg';
+      let cleanText = '';
 
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 30_000);
-      let resp: Response;
-      try {
-        resp = await fetch(resolveApiUrl('/api/ai/extract-page-text'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            imageBase64,
-            mimeType,
-            pageNumber: safePage,
-            language: isNe ? 'ne' : 'both',
-          }),
-          signal: controller.signal,
-        });
-      } finally {
-        window.clearTimeout(timer);
+      // 1. Try server-side Gemini Vision OCR first when online (fast & accurate for Nepali Devanagari)
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        try {
+          const [meta, imageBase64] = dataUrl.split(',', 2);
+          const mimeType = meta.includes('image/png') ? 'image/png' : 'image/jpeg';
+          const controller = new AbortController();
+          const timer = window.setTimeout(() => controller.abort(), 14_000);
+          try {
+            const resp = await fetch(resolveApiUrl('/api/ai/extract-page-text'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                imageBase64,
+                mimeType,
+                pageNumber: safePage,
+                language: isNe ? 'ne' : 'both',
+              }),
+              signal: controller.signal,
+            });
+            if (resp.ok) {
+              const data = (await resp.json().catch(() => ({}))) as { text?: string };
+              if (data.text?.trim()) {
+                cleanText = data.text.trim();
+              }
+            }
+          } finally {
+            window.clearTimeout(timer);
+          }
+        } catch {
+          // Fall through seamlessly to built-in client-side Tesseract OCR
+        }
       }
 
-      const data = (await resp.json().catch(() => ({}))) as { text?: string; error?: string };
-      if (!resp.ok || !data.text?.trim()) {
+      // 2. Client-side Tesseract.js OCR fallback (works on Cloudflare static host, APK, EXE & offline!)
+      if (!cleanText) {
+        cleanText = await runOfflineTesseractOcr(dataUrl, isNe ? 'eng+nep' : 'eng');
+      }
+
+      if (!cleanText) {
         throw new Error(
-          data.error ||
-            (isNe
-              ? 'यस पृष्ठको फोटोबाट टेक्स्ट पढ्न सकिएन।'
-              : 'Could not extract text from this page photo.')
+          isNe
+            ? 'यस पृष्ठको फोटोबाट टेक्स्ट पढ्न सकिएन।'
+            : 'Could not extract text from this page photo.'
         );
       }
-
-      const cleanText = data.text.trim();
       await saveManualPageTextOffline({
         book,
         pageNumber: safePage,
@@ -1535,9 +1543,18 @@ export const PdfReaderView: React.FC = () => {
                 Opening textbook from local storage...
               </p>
             </div>
-          ) : pdfError ? (
-            <div className="flex min-h-[420px] flex-col items-center justify-center p-8 text-center">
+          ) : pdfError && viewMode === 'pdf' ? (
+            <div className="flex min-h-[420px] flex-col items-center justify-center gap-3 p-8 text-center">
               <p className="max-w-md text-sm text-rose-600 dark:text-rose-400">{pdfError}</p>
+              {bookChunks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setViewMode('reflow')}
+                  className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+                >
+                  {isNe ? 'सेभ भएको टेक्स्ट खोल्नुहोस्' : 'Open Saved Text'}
+                </button>
+              )}
             </div>
           ) : viewMode === 'pdf' ? (
             <div className="relative flex flex-col">

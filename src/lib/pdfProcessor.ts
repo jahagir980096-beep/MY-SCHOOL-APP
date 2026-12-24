@@ -372,22 +372,36 @@ function countWords(text: string): number {
   return trimmed.split(/\s+/).filter(Boolean).length;
 }
 
-async function runOfflineTesseractOcr(canvas: HTMLCanvasElement): Promise<string> {
-  try {
+export async function runOfflineTesseractOcr(
+  input: HTMLCanvasElement | string,
+  lang: 'eng' | 'eng+nep' = 'eng'
+): Promise<string> {
+  const tryLang = async (code: string): Promise<string> => {
     const { createWorker } = await import('tesseract.js');
     const worker = await Promise.race([
-      createWorker('eng'),
+      createWorker(code),
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Offline OCR language data unavailable')), 8000)
+        setTimeout(() => reject(new Error('Offline OCR language data unavailable')), 20_000)
       ),
     ]);
     try {
-      const result = await worker.recognize(canvas);
+      const result = await worker.recognize(input);
       return (result.data.text || '').trim();
     } finally {
       await worker.terminate();
     }
+  };
+
+  try {
+    return await tryLang(lang);
   } catch {
+    if (lang !== 'eng') {
+      try {
+        return await tryLang('eng');
+      } catch {
+        return '';
+      }
+    }
     return '';
   }
 }
@@ -430,36 +444,47 @@ export async function extractOrderedTextFromPdfPage(
     : [1, 0, 0, -1, 0, viewport.height];
 
   const tokens: VisualTextToken[] = [];
+  const rawFallbackParts: string[] = [];
   for (const rawItem of textContent.items) {
     if (!('str' in rawItem)) continue;
     const textStr = rawItem.str;
     if (!textStr || !textStr.trim()) continue;
+    rawFallbackParts.push(textStr);
 
-    const itemTransform = Array.isArray(rawItem.transform)
-      ? (rawItem.transform as number[])
-      : [12, 0, 0, 12, 0, 0];
-    const tx = multiplyAffine(vpTransform, itemTransform);
+    try {
+      const itemTransform = Array.isArray(rawItem.transform)
+        ? (rawItem.transform as number[])
+        : [12, 0, 0, 12, 0, 0];
+      const tx = multiplyAffine(vpTransform, itemTransform);
 
-    const fontHeight = Math.max(
-      6,
-      Math.hypot(tx[2], tx[3]) || Math.hypot(itemTransform[0], itemTransform[1]) || 12
-    );
-    const width =
-      typeof rawItem.width === 'number' && rawItem.width > 0
-        ? rawItem.width
-        : Math.max(4, textStr.length * fontHeight * 0.48);
+      const fontHeight = Math.max(
+        6,
+        Math.hypot(tx[2], tx[3]) || Math.hypot(itemTransform[0], itemTransform[1]) || 12
+      );
+      const width =
+        typeof rawItem.width === 'number' && rawItem.width > 0
+          ? rawItem.width
+          : Math.max(4, textStr.length * fontHeight * 0.48);
 
-    // tx[4], tx[5] are the visual baseline coordinates in viewport space (y=0 at top, increasing downward)
-    tokens.push({
-      str: textStr,
-      x: tx[4],
-      y: tx[5],
-      width,
-      height: fontHeight,
-    });
+      if (Number.isFinite(tx[4]) && Number.isFinite(tx[5])) {
+        tokens.push({
+          str: textStr,
+          x: tx[4],
+          y: tx[5],
+          width,
+          height: fontHeight,
+        });
+      }
+    } catch {
+      // Malformed transform item — still captured in rawFallbackParts
+    }
   }
 
-  if (tokens.length === 0) return '';
+  if (tokens.length === 0) {
+    return rawFallbackParts.length > 0
+      ? normalizeNepaliPdfText(rawFallbackParts.join(' '))
+      : '';
+  }
 
   // Sort roughly top-to-bottom first, then cluster tokens onto the same visual line
   tokens.sort((a, b) => {

@@ -51,6 +51,7 @@ import {
   getQuranPlaybackState,
   loadSurahEnglishTranslation,
   setQuranAyahAdvanceListener,
+  setQuranTranslationResolver,
   streamQuranAyah,
   subscribeQuranPlaybackState,
   syncQuranAudioContext,
@@ -624,6 +625,28 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
     });
     return () => setQuranAyahAdvanceListener(null);
   }, [pagination, currentPageNum, navigateToPage]);
+
+  // Keep English translations in a ref so the global audio translation resolver stays fresh
+  const enTranslationsRef = useRef<Record<number, Record<number, string>>>(enTranslationsBySurah);
+  useEffect(() => {
+    enTranslationsRef.current = enTranslationsBySurah;
+  }, [enTranslationsBySurah]);
+
+  // Register global Quran translation resolver (intentionally kept active if user navigates away while playing)
+  useEffect(() => {
+    if (!dataset) return;
+    setQuranTranslationResolver((sNum, aNum) => {
+      const surah = dataset.surahs[sNum - 1];
+      if (!surah) return null;
+      const ayah = surah.ayahs.find((it) => it.n === aNum);
+      if (!ayah) return null;
+      return {
+        ne: ayah.t,
+        ur: ayah.u,
+        en: enTranslationsRef.current[sNum]?.[aNum],
+      };
+    });
+  }, [dataset]);
 
   // Online-only English translation fetch (stored in React memory only, never persisted offline)
   useEffect(() => {

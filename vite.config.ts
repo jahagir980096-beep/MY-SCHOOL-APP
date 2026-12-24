@@ -46,11 +46,27 @@ export default defineConfig(({ command }) => {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
           }
           if (fs.existsSync(distDir)) {
-            const versionPayload = {
+            const githubRepo = (
+              process.env.VITE_GITHUB_REPO ||
+              process.env.GITHUB_REPOSITORY ||
+              ''
+            ).trim();
+            const rawRunNo = (process.env.GITHUB_RUN_NUMBER || '').trim();
+            const releaseTag = rawRunNo ? `v${pkgVersion}-b${rawRunNo}` : `v${pkgVersion}`;
+            const versionPayload: Record<string, string> = {
               version: pkgVersion,
               buildNumber,
               builtAt: new Date().toISOString(),
+              releaseTag,
             };
+            if (githubRepo && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(githubRepo)) {
+              versionPayload.githubRepo = githubRepo;
+              versionPayload.releaseUrl = `https://github.com/${githubRepo}/releases/latest`;
+              if (rawRunNo) {
+                versionPayload.apkUrl = `https://github.com/${githubRepo}/releases/download/${releaseTag}/MY-SMART-SCHOOL.apk`;
+                versionPayload.exeUrl = `https://github.com/${githubRepo}/releases/download/${releaseTag}/MY-SMART-SCHOOL-Setup-${pkgVersion}-b${rawRunNo}.exe`;
+              }
+            }
             fs.writeFileSync(
               path.resolve(distDir, 'version.json'),
               JSON.stringify(versionPayload, null, 2),

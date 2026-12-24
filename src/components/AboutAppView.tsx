@@ -32,6 +32,8 @@ import {
   applyPendingAppUpdate,
   checkForAppUpdateNow,
   getAppUpdateCheckState,
+  getDesktopUpdaterBridge,
+  runDesktopExeAutoUpdate,
   subscribeAppUpdateState,
   type AppUpdateCheckState,
 } from '../lib/autoVersionUpdater';
@@ -94,7 +96,9 @@ export const AboutAppView: React.FC = () => {
   const [onlineUpdate, setOnlineUpdate] = useState<AppUpdateCheckState>(() =>
     getAppUpdateCheckState()
   );
+  const [exeUpdating, setExeUpdating] = useState(false);
   const [copiedPhone, setCopiedPhone] = useState(false);
+  const desktopBridge = getDesktopUpdaterBridge();
 
   useEffect(() => {
     return subscribeAppUpdateState(setOnlineUpdate);
@@ -415,7 +419,7 @@ export const AboutAppView: React.FC = () => {
               <p className="text-xs text-slate-600 dark:text-slate-300">
                 {onlineUpdate.lastCheckedAt
                   ? `Last checked: ${new Date(onlineUpdate.lastCheckedAt).toLocaleTimeString()}`
-                  : 'Automatically checks online when opened & every 3 minutes.'}
+                  : 'Automatically checks online when opened & every 3 minutes (Web, APK & EXE).'}
               </p>
             </div>
           </div>
@@ -430,6 +434,34 @@ export const AboutAppView: React.FC = () => {
                 <RefreshCw className="h-3.5 w-3.5" />
                 Update Now
               </button>
+            ) : null}
+            {onlineUpdate.status === 'update-available' && desktopBridge?.installExeUpdate && onlineUpdate.exeUrl ? (
+              <button
+                type="button"
+                disabled={exeUpdating}
+                onClick={() => {
+                  setExeUpdating(true);
+                  void runDesktopExeAutoUpdate(onlineUpdate.exeUrl).then((res) => {
+                    if (!res.ok) {
+                      setExeUpdating(false);
+                      showToast(res.error || 'Could not auto-update EXE right now.');
+                    }
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${exeUpdating ? 'animate-spin' : ''}`} />
+                {exeUpdating ? 'Updating EXE...' : 'Auto-Update EXE'}
+              </button>
+            ) : onlineUpdate.status === 'update-available' && onlineUpdate.apkUrl ? (
+              <a
+                href={onlineUpdate.apkUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"
+              >
+                Download APK
+              </a>
             ) : null}
             <button
               type="button"

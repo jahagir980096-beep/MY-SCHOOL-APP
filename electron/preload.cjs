@@ -1,4 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+let bundledVersion = '1.0.0';
+try {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  if (pkg && pkg.version) bundledVersion = String(pkg.version);
+} catch {
+  // fallback
+}
 
 contextBridge.exposeInMainWorld('desktopApp', {
   appName: 'MY SMART SCHOOL',
@@ -6,10 +16,13 @@ contextBridge.exposeInMainWorld('desktopApp', {
   offlineOnly: false,
   onlineFirst: true,
   platform: process.platform,
-  version: '1.0.0',
+  version: bundledVersion,
   getSystemPaths: () => ipcRenderer.invoke('update:getPaths'),
   selectUpdateFile: (kind) => ipcRenderer.invoke('update:selectFile', kind),
   readApprovedUpdateFile: () => ipcRenderer.invoke('update:readApprovedFile'),
+  checkNativeRelease: () => ipcRenderer.invoke('update:checkNativeRelease'),
+  installExeUpdate: (exeUrl) => ipcRenderer.invoke('update:installExeFromUrl', exeUrl),
+  openExternalSafe: (url) => ipcRenderer.invoke('update:openExternalSafe', url),
   relaunchApp: () => ipcRenderer.invoke('app:relaunch'),
   saveSilentBackup: (params) => ipcRenderer.invoke('backup:saveSilent', params),
   getSilentBackupStatus: () => ipcRenderer.invoke('backup:getStatus'),

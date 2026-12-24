@@ -11,6 +11,11 @@ interface RemoteVersionManifest {
   version?: string;
   buildNumber?: string;
   builtAt?: string;
+  releaseTag?: string;
+  releaseUrl?: string;
+  apkUrl?: string;
+  exeUrl?: string;
+  githubRepo?: string;
 }
 
 export type AppUpdateCheckStatus =
@@ -27,8 +32,67 @@ export interface AppUpdateCheckState {
   currentBuild: string;
   remoteVersion?: string;
   remoteBuild?: string;
+  releaseTag?: string;
+  releaseUrl?: string;
+  apkUrl?: string;
+  exeUrl?: string;
   lastCheckedAt?: number;
   message?: string;
+}
+
+function sanitizeHttpsUrl(raw?: string): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('https://')) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function isNewerSemver(remote: string, current: string): boolean {
+  const pa = String(remote || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(current || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  }
+  return false;
+}
+
+export function getDesktopUpdaterBridge(): {
+  isElectron?: boolean;
+  version?: string;
+  installExeUpdate?: (exeUrl: string) => Promise<{ ok: boolean; error?: string }>;
+  openExternalSafe?: (url: string) => Promise<boolean>;
+} | null {
+  if (typeof window === 'undefined') return null;
+  const desk = (
+    window as unknown as {
+      desktopApp?: {
+        isElectron?: boolean;
+        version?: string;
+        installExeUpdate?: (exeUrl: string) => Promise<{ ok: boolean; error?: string }>;
+        openExternalSafe?: (url: string) => Promise<boolean>;
+      };
+    }
+  ).desktopApp;
+  return desk || null;
+}
+
+export async function runDesktopExeAutoUpdate(
+  overrideExeUrl?: string
+): Promise<{ ok: boolean; error?: string }> {
+  const desk = getDesktopUpdaterBridge();
+  const exeUrl = sanitizeHttpsUrl(overrideExeUrl || currentState.exeUrl);
+  if (!desk?.installExeUpdate) {
+    return { ok: false, error: 'Automatic EXE updater is only available inside the Windows desktop app.' };
+  }
+  if (!exeUrl) {
+    return { ok: false, error: 'No Windows EXE installer URL found for this release.' };
+  }
+  return desk.installExeUpdate(exeUrl);
 }
 
 const CHECK_INTERVAL_MS = 3 * 60 * 1000;
@@ -211,7 +275,7 @@ export async function checkForAppUpdateNow(options?: {
         lastCheckedAt: Date.now(),
         remoteVersion: curVer,
         remoteBuild: curBuild,
-        message: `You are on the latest version (v${curVer || '1.1.3'}).`,
+        message: `You are on the latest version (v${curVer || '1.1.4'}).`,
       });
     }
 
@@ -225,6 +289,11 @@ export async function checkForAppUpdateNow(options?: {
         message: 'Invalid version manifest received.',
       });
     }
+
+    const apkUrl = sanitizeHttpsUrl(data.apkUrl);
+    const exeUrl = sanitizeHttpsUrl(data.exeUrl);
+    const releaseUrl = sanitizeHttpsUrl(data.releaseUrl);
+    const releaseTag = (data.releaseTag || '').trim() || undefined;
 
     const versionChanged = Boolean(remoteVer && curVer && remoteVer !== curVer);
     const buildChanged = Boolean(remoteBuild && curBuild && remoteBuild !== curBuild);
@@ -240,6 +309,10 @@ export async function checkForAppUpdateNow(options?: {
         status: 'up-to-date',
         remoteVersion: remoteVer || curVer,
         remoteBuild: remoteBuild || curBuild,
+        releaseTag,
+        releaseUrl,
+        apkUrl,
+        exeUrl,
         lastCheckedAt: Date.now(),
         message: `App is up to date (v${curVer || remoteVer}).`,
       });
@@ -250,6 +323,10 @@ export async function checkForAppUpdateNow(options?: {
       status: 'update-available',
       remoteVersion: remoteVer || curVer,
       remoteBuild: remoteBuild || curBuild,
+      releaseTag,
+      releaseUrl,
+      apkUrl,
+      exeUrl,
       lastCheckedAt: Date.now(),
       message: `New version v${remoteVer || 'latest'} is available!`,
     });

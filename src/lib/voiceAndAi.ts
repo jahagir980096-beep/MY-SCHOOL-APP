@@ -1012,9 +1012,12 @@ function splitOnlineTtsChunks(
   return out.filter(Boolean).slice(0, 24);
 }
 
+let serverTtsCooldownUntil = 0;
+
 function shouldUseGoogleGeminiVoice(): boolean {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   if (typeof window !== 'undefined' && window.location.protocol === 'file:') return false;
+  if (Date.now() < serverTtsCooldownUntil) return false;
   return true;
 }
 
@@ -1043,70 +1046,71 @@ async function fetchGoogleGeminiTtsBase64(
   if (inflight) return inflight;
 
   const task = (async (): Promise<string | null> => {
-    const maxAttempts = 2;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      let timer: number | null = null;
-      try {
-        const controller = new AbortController();
-        timer = window.setTimeout(() => controller.abort(), 28_000);
-        const res = await fetch(resolveApiUrl('/api/ai/tts'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: clipped,
-            language: effectiveLang,
-            voiceName: selectedVoice,
-          }),
-          signal: controller.signal,
-        });
-        window.clearTimeout(timer);
-        timer = null;
+    let timer: number | null = null;
+    try {
+      const controller = new AbortController();
+      // Fast 4.5s timeout so voice never spins for 28-56 seconds before falling back to device speech
+      timer = window.setTimeout(() => controller.abort(), 4500);
+      const res = await fetch(resolveApiUrl('/api/ai/tts'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: clipped,
+          language: effectiveLang,
+          voiceName: selectedVoice,
+        }),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timer);
+      timer = null;
 
-        if (!res.ok) {
-          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-          lastOnlineTtsError = errBody.error || `Online Voice failed (HTTP ${res.status}).`;
-          // Retry once on transient 5xx errors only
-          if (res.status >= 500 && attempt < maxAttempts) {
-            await new Promise((r) => window.setTimeout(r, 450));
-            continue;
-          }
-          return null;
+      if (!res.ok) {
+        if (res.status === 404 || res.status === 501 || res.status === 503) {
+          serverTtsCooldownUntil = Date.now() + 5 * 60_000;
         }
-        const data = (await res.json()) as { audioBase64?: string; error?: string };
-        if (data.audioBase64) {
-          if (!currentStatus.serverAiReady) {
-            currentStatus = {
-              browserOnline: true,
-              serverAiReady: true,
-              checkedAt: Date.now(),
-            };
-            emitStatus();
-          }
-          if (ttsAudioCache.size >= CLIENT_TTS_CACHE_MAX) {
-            const firstKey = ttsAudioCache.keys().next().value;
-            if (firstKey) ttsAudioCache.delete(firstKey);
-          }
-          ttsAudioCache.set(cacheKey, data.audioBase64);
-          return data.audioBase64;
-        }
-        lastOnlineTtsError = data.error || 'Online Voice returned empty audio.';
-        return null;
-      } catch (err) {
-        if (timer !== null) window.clearTimeout(timer);
-        const isAbort = err instanceof Error && err.name === 'AbortError';
-        lastOnlineTtsError = isAbort
-          ? 'Online Voice timed out.'
-          : err instanceof Error
-            ? err.message
-            : 'Online Voice network error.';
-        if (!isAbort && attempt < maxAttempts) {
-          await new Promise((r) => window.setTimeout(r, 450));
-          continue;
-        }
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        lastOnlineTtsError = errBody.error || `Online Voice failed (HTTP ${res.status}).`;
         return null;
       }
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ctype.includes('json')) {
+        serverTtsCooldownUntil = Date.now() + 5 * 60_000;
+        lastOnlineTtsError = 'Online Voice endpoint unavailable.';
+        return null;
+      }
+      const data = (await res.json()) as { audioBase64?: string; error?: string };
+      if (data.audioBase64) {
+        serverTtsCooldownUntil = 0;
+        if (!currentStatus.serverAiReady) {
+          currentStatus = {
+            browserOnline: true,
+            serverAiReady: true,
+            checkedAt: Date.now(),
+          };
+          emitStatus();
+        }
+        if (ttsAudioCache.size >= CLIENT_TTS_CACHE_MAX) {
+          const firstKey = ttsAudioCache.keys().next().value;
+          if (firstKey) ttsAudioCache.delete(firstKey);
+        }
+        ttsAudioCache.set(cacheKey, data.audioBase64);
+        return data.audioBase64;
+      }
+      lastOnlineTtsError = data.error || 'Online Voice returned empty audio.';
+      return null;
+    } catch (err) {
+      if (timer !== null) window.clearTimeout(timer);
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      if (isAbort) {
+        serverTtsCooldownUntil = Date.now() + 90_000;
+      }
+      lastOnlineTtsError = isAbort
+        ? 'Online Voice timed out.'
+        : err instanceof Error
+          ? err.message
+          : 'Online Voice network error.';
+      return null;
     }
-    return null;
   })().finally(() => {
     ttsInflightRequests.delete(cacheKey);
   });

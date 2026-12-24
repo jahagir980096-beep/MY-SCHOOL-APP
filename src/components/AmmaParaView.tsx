@@ -39,6 +39,7 @@ import {
   getQuranPlaybackState,
   loadSurahEnglishTranslation,
   setQuranAyahAdvanceListener,
+  setQuranTranslationResolver,
   streamQuranAyah,
   subscribeQuranPlaybackState,
   syncQuranAudioContext,
@@ -379,6 +380,29 @@ export const AmmaParaView: React.FC = () => {
     });
     return () => setQuranAyahAdvanceListener(null);
   }, [bookPages, activePage.pageNumber]);
+
+  const enTranslationsRef = useRef<Record<number, Record<number, string>>>(enTranslationsBySurah);
+  useEffect(() => {
+    enTranslationsRef.current = enTranslationsBySurah;
+  }, [enTranslationsBySurah]);
+
+  // Register translation resolver for Surah Al-Fatihah (1) & Juz Amma (78-114)
+  useEffect(() => {
+    setQuranTranslationResolver((sNum, aNum) => {
+      const surah =
+        sNum === 1
+          ? STANDALONE_SURAH_AL_FATIHA
+          : CANONICAL_SURAHS.find((s) => s.number === sNum) || null;
+      if (!surah) return null;
+      const ayah = surah.ayahs.find((it) => it.number === aNum);
+      if (!ayah) return null;
+      return {
+        ne: ayah.nepali,
+        ur: ayah.urdu,
+        en: enTranslationsRef.current[sNum]?.[aNum],
+      };
+    });
+  }, []);
 
   useEffect(() => {
     if (!showEnglishTr) return;

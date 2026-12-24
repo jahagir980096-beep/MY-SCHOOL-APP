@@ -1,6 +1,8 @@
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, session, Menu, ipcMain, dialog, powerMonitor } = require('electron');
+const https = require('https');
+const { spawn } = require('child_process');
+const { app, BrowserWindow, session, Menu, ipcMain, dialog, powerMonitor, shell } = require('electron');
 const { ElectronSilentBackupManager } = require('./silentBackup.cjs');
 
 if (process.platform === 'win32') {
@@ -392,6 +394,229 @@ ipcMain.handle('update:readApprovedFile', async () => {
   };
 });
 
+const REMOTE_UPDATE_ORIGIN = 'https://school.erpshop.workers.dev';
+const ALLOWED_UPDATE_HOSTS = new Set([
+  'school.erpshop.workers.dev',
+  'github.com',
+  'api.github.com',
+  'objects.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+
+function validateHttpsUpdateUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!ALLOWED_UPDATE_HOSTS.has(host)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function fetchJsonHttps(rawUrl, redirectsLeft = 4) {
+  return new Promise((resolve, reject) => {
+    const parsed = validateHttpsUpdateUrl(rawUrl);
+    if (!parsed) {
+      reject(new Error('Untrusted or invalid update URL.'));
+      return;
+    }
+    const req = https.get(
+      parsed.toString(),
+      {
+        headers: {
+          'User-Agent': 'MY-SMART-SCHOOL-Desktop-Updater',
+          Accept: 'application/json',
+          'Cache-Control': 'no-cache',
+        },
+        timeout: 12000,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        if ([301, 302, 303, 307, 308].includes(status) && res.headers.location && redirectsLeft > 0) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, parsed).toString();
+          resolve(fetchJsonHttps(nextUrl, redirectsLeft - 1));
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`Update server returned HTTP ${status}.`));
+          return;
+        }
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+          if (body.length > 512 * 1024) {
+            req.destroy(new Error('Update manifest exceeded size limit.'));
+          }
+        });
+        res.on('end', () => {
+          try {
+            resolve(JSON.parse(body));
+          } catch {
+            reject(new Error('Invalid update manifest JSON.'));
+          }
+        });
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('Update check timed out.')));
+    req.on('error', reject);
+  });
+}
+
+function downloadVerifiedExeHttps(rawUrl, destPath, redirectsLeft = 5) {
+  const MAX_EXE_BYTES = 250 * 1024 * 1024;
+  return new Promise((resolve, reject) => {
+    const parsed = validateHttpsUpdateUrl(rawUrl);
+    if (!parsed) {
+      reject(new Error('Untrusted EXE download URL.'));
+      return;
+    }
+    const req = https.get(
+      parsed.toString(),
+      {
+        headers: { 'User-Agent': 'MY-SMART-SCHOOL-Desktop-Updater' },
+        timeout: 120000,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        if ([301, 302, 303, 307, 308].includes(status) && res.headers.location && redirectsLeft > 0) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, parsed).toString();
+          resolve(downloadVerifiedExeHttps(nextUrl, destPath, redirectsLeft - 1));
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          reject(new Error(`Installer download failed (HTTP ${status}).`));
+          return;
+        }
+        const contentLen = Number(res.headers['content-length'] || 0);
+        if (contentLen > MAX_EXE_BYTES) {
+          res.resume();
+          reject(new Error('Installer exceeded 250 MB safety limit.'));
+          return;
+        }
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        const out = fs.createWriteStream(destPath);
+        let received = 0;
+        res.on('data', (chunk) => {
+          received += chunk.length;
+          if (received > MAX_EXE_BYTES) {
+            out.destroy();
+            req.destroy(new Error('Installer exceeded 250 MB safety limit.'));
+          }
+        });
+        res.pipe(out);
+        out.on('finish', () => {
+          out.close(() => {
+            try {
+              const stat = fs.statSync(destPath);
+              if (stat.size < 1024 * 1024) {
+                fs.unlinkSync(destPath);
+                reject(new Error('Downloaded installer appears incomplete or invalid.'));
+                return;
+              }
+              const fd = fs.openSync(destPath, 'r');
+              const magic = Buffer.alloc(2);
+              fs.readSync(fd, magic, 0, 2, 0);
+              fs.closeSync(fd);
+              if (magic[0] !== 0x4d || magic[1] !== 0x5a) {
+                fs.unlinkSync(destPath);
+                reject(new Error('Downloaded file is not a valid Windows executable (MZ header missing).'));
+                return;
+              }
+              resolve({ filePath: destPath, sizeBytes: stat.size });
+            } catch (err) {
+              reject(err);
+            }
+          });
+        });
+        out.on('error', reject);
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('Installer download timed out.')));
+    req.on('error', reject);
+  });
+}
+
+ipcMain.handle('update:checkNativeRelease', async () => {
+  const currentVersion = readBundledAppVersion() || app.getVersion() || '1.0.0';
+  try {
+    const manifest = await fetchJsonHttps(`${REMOTE_UPDATE_ORIGIN}/version.json?_ts=${Date.now()}`);
+    const latestVersion = manifest && manifest.version ? String(manifest.version).trim() : currentVersion;
+    const exeUrl =
+      manifest && typeof manifest.exeUrl === 'string' && validateHttpsUpdateUrl(manifest.exeUrl)
+        ? manifest.exeUrl
+        : null;
+    const apkUrl =
+      manifest && typeof manifest.apkUrl === 'string' && validateHttpsUpdateUrl(manifest.apkUrl)
+        ? manifest.apkUrl
+        : null;
+    const releaseUrl =
+      manifest && typeof manifest.releaseUrl === 'string' && validateHttpsUpdateUrl(manifest.releaseUrl)
+        ? manifest.releaseUrl
+        : null;
+    const updateAvailable = compareSemverLocal(latestVersion, currentVersion) > 0;
+    return {
+      ok: true,
+      currentVersion,
+      latestVersion,
+      buildNumber: manifest && manifest.buildNumber ? String(manifest.buildNumber) : null,
+      updateAvailable,
+      exeUrl,
+      apkUrl,
+      releaseUrl,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      currentVersion,
+      error: err instanceof Error ? err.message : 'Could not check for desktop updates.',
+    };
+  }
+});
+
+ipcMain.handle('update:installExeFromUrl', async (_event, rawExeUrl) => {
+  if (process.platform !== 'win32') {
+    return { ok: false, error: 'Automatic EXE installation is only available on Windows.' };
+  }
+  const safeUrl = validateHttpsUpdateUrl(rawExeUrl);
+  if (!safeUrl) {
+    return { ok: false, error: 'Invalid or untrusted update installer URL.' };
+  }
+  try {
+    const targetPath = path.join(app.getPath('userData'), 'pending-update', 'MY-SMART-SCHOOL-Update.exe');
+    await downloadVerifiedExeHttps(safeUrl.toString(), targetPath);
+    await runGuaranteedShutdownBackup('shutdown');
+    stopEmbeddedServer();
+    allowImmediateClose = true;
+    const child = spawn(targetPath, ['/S'], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    app.quit();
+    return { ok: true, filePath: targetPath };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to download and install EXE update.',
+    };
+  }
+});
+
+ipcMain.handle('update:openExternalSafe', async (_event, rawUrl) => {
+  const parsed = validateHttpsUpdateUrl(rawUrl);
+  if (!parsed) return false;
+  await shell.openExternal(parsed.toString());
+  return true;
+});
+
 ipcMain.handle('app:relaunch', async () => {
   await runGuaranteedShutdownBackup('shutdown');
   stopEmbeddedServer();
@@ -418,6 +643,14 @@ app.whenReady().then(async () => {
   // Start embedded Online-First Express backend on localhost (127.0.0.1)
   // Enables CDC/E-Pustakalaya online PDF downloads, Gemini Teacher, Voice TTS, Auth & Local Backup in EXE!
   await startEmbeddedOnlineServer();
+
+  // Clear stale HTTP cache ONLY on startup (never touches IndexedDB, localStorage, or PersistentData)
+  // so EXE always pulls the latest deployed version immediately on launch.
+  try {
+    await session.defaultSession.clearCache();
+  } catch {
+    // non-fatal
+  }
 
   // Grant microphone & audio permissions cleanly for Voice / Digital Teacher
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
