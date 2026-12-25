@@ -1046,6 +1046,13 @@ async function fetchGoogleGeminiTtsBase64Once(
 
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+      if (res.status === 429) {
+        serverTtsCooldownUntil = Date.now() + 25_000;
+        lastOnlineTtsError =
+          errBody.error ||
+          'Voice & study service usage limit reached temporarily. Please try again in a moment.';
+        return { audioBase64: null, retryable: false };
+      }
       if (res.status === 404 || res.status === 501 || errBody.code === 'TTS_NOT_CONFIGURED') {
         serverTtsCooldownUntil = Date.now() + 30_000;
         lastOnlineTtsError = errBody.error || `Online Voice failed (HTTP ${res.status}).`;
@@ -1469,13 +1476,9 @@ async function playSingleItemWithinSession(params: {
         break;
       }
 
-      // Prefetch next chunk (or next sequence item) in the background for seamless reading
+      // Only prefetch next chunk within the SAME long response (never speculative next-item calls)
       if (!isLastChunk) {
         void fetchGoogleGeminiTtsBase64(onlineChunks[cIdx + 1], effectiveLang);
-      } else if (prefetchNext && prefetchNext.text.trim()) {
-        const nextLang = resolveEffectiveSpeechLang(prefetchNext.text.trim(), prefetchNext.language);
-        const firstNextChunk = splitOnlineTtsChunks(prefetchNext.text.trim(), 420, 190)[0];
-        if (firstNextChunk) void fetchGoogleGeminiTtsBase64(firstNextChunk, nextLang);
       }
 
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -1563,6 +1566,33 @@ async function playSingleItemWithinSession(params: {
   }
 
   if (mySession !== speakSessionId) return false;
+
+  // Smart fallback: if Online Voice hit a 429 limit/outage, use a genuine native OS voice if available
+  const availableVoices = await listAvailableVoices();
+  if (mySession !== speakSessionId) return false;
+  const nativePick = pickBestOfflineVoice(availableVoices, effectiveLang, false);
+  const hasRealNativeVoice =
+    Boolean(nativePick.voice) &&
+    nativePick.mode !== 'phonetic_roman_ne' &&
+    nativePick.mode !== 'phonetic_roman_ur' &&
+    nativePick.mode !== 'phonetic_roman_ar';
+
+  if (hasRealNativeVoice) {
+    const spokeNative = await speakBrowserReliableAsync(
+      trimmed,
+      effectiveLang,
+      rate,
+      mySession,
+      activeId,
+      sequenceId,
+      romanFallback,
+      false,
+      keepAliveOnEnd
+    );
+    if (spokeNative) return true;
+  }
+
+  if (mySession !== speakSessionId) return false;
   setVoiceState({
     isSpeaking: false,
     isLoadingAudio: false,
@@ -1601,8 +1631,10 @@ export async function speakTextHybrid(params: {
     return;
   }
 
-  // Reset any temporary cooldown on explicit user action so retry always works immediately
-  serverTtsCooldownUntil = 0;
+  // Reset cooldown only on explicit test/button click if it isn't an active 429 quota lock
+  if (serverTtsCooldownUntil - Date.now() > 26_000) {
+    serverTtsCooldownUntil = 0;
+  }
   speakSessionId++;
   const mySession = speakSessionId;
   const settings = getVoiceSettings();
@@ -2051,17 +2083,57 @@ export async function speakSequenceHybrid(params: {
     if (mySession !== speakSessionId) return;
 
     if (!playedWithGoogle) {
-      setVoiceState({
-        isSpeaking: false,
-        isLoadingAudio: false,
-        activeId: null,
-        sequenceId: null,
-        engine: null,
-        activeVoiceName: null,
-        lastError: lastOnlineTtsError || 'अनलाइन आवाज सुन्न इन्टरनेट जडान आवश्यक छ।',
-        statusMessage: 'Online Voice unavailable.',
-      });
-      break;
+      const voicesNow = await listAvailableVoices();
+      if (mySession !== speakSessionId) return;
+      const chunkNativePick = pickBestOfflineVoice(voicesNow, chunk.language, false);
+      const canFallbackNative =
+        Boolean(chunkNativePick.voice) &&
+        chunkNativePick.mode !== 'phonetic_roman_ne' &&
+        chunkNativePick.mode !== 'phonetic_roman_ur' &&
+        chunkNativePick.mode !== 'phonetic_roman_ar';
+
+      let spokeBatchOffline = false;
+      if (canFallbackNative) {
+        spokeBatchOffline = true;
+        for (let k = 0; k < chunk.items.length; k++) {
+          if (mySession !== speakSessionId) return;
+          const seqItem = chunk.items[k];
+          try {
+            onItemStart?.(chunk.startIndex + k, seqItem);
+          } catch {
+            // ignore
+          }
+          const ok = await speakBrowserReliableAsync(
+            seqItem.text,
+            seqItem.language ?? chunk.language,
+            effectiveRate,
+            mySession,
+            seqItem.id,
+            sequenceId,
+            seqItem.romanFallback,
+            false,
+            hasMoreChunks || k + 1 < chunk.items.length
+          );
+          if (!ok) {
+            spokeBatchOffline = false;
+            break;
+          }
+        }
+      }
+
+      if (!spokeBatchOffline) {
+        setVoiceState({
+          isSpeaking: false,
+          isLoadingAudio: false,
+          activeId: null,
+          sequenceId: null,
+          engine: null,
+          activeVoiceName: null,
+          lastError: lastOnlineTtsError || 'अनलाइन आवाज सुन्न इन्टरनेट जडान आवश्यक छ।',
+          statusMessage: 'Online Voice unavailable.',
+        });
+        break;
+      }
     } else if (hasMoreChunks && pauseBetweenMs > 0) {
       await new Promise<void>((resolve) => {
         const t = window.setTimeout(resolve, pauseBetweenMs);

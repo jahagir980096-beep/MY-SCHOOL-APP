@@ -982,7 +982,26 @@ async function handleEdgeAiTranscribe(request: Request, env: WorkerEnv): Promise
   }
 }
 
-async function handleEdgeAiTts(request: Request, env: WorkerEnv): Promise<Response> {
+async function buildEdgeTtsCacheRequest(
+  bcp47Language: string,
+  voiceName: string,
+  cleanText: string
+): Promise<Request> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`${bcp47Language}::${voiceName}::${cleanText}`)
+  );
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return new Request(`https://tts-cache.mysmartschool.internal/v1/${bcp47Language}/${voiceName}/${hex}`);
+}
+
+async function handleEdgeAiTts(
+  request: Request,
+  env: WorkerEnv,
+  ctx?: WorkerExecutionContext
+): Promise<Response> {
   try {
     const apiKey = getEdgeGeminiKey(env);
     if (!apiKey) {
@@ -1061,6 +1080,29 @@ async function handleEdgeAiTts(request: Request, env: WorkerEnv): Promise<Respon
       });
     }
 
+    // Persistent Cloudflare Edge Cache check (zero Gemini quota cost on repeated phrases/numbers)
+    const edgeCache = getDefaultEdgeCache();
+    let edgeCacheReq: Request | null = null;
+    if (edgeCache) {
+      try {
+        edgeCacheReq = await buildEdgeTtsCacheRequest(bcp47Language, voiceName, cleanText);
+        const edgeHit = await edgeCache.match(edgeCacheReq);
+        if (edgeHit) {
+          const hitText = await edgeHit.text();
+          return new Response(hitText, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-TTS-Cache': 'HIT',
+              ...CORS_HEADERS,
+            },
+          });
+        }
+      } catch {
+        edgeCacheReq = null;
+      }
+    }
+
     const limit = checkEdgeRateLimit(edgeTtsRateBuckets, EDGE_TTS_RATE_MAX, request);
     if (!limit.allowed) {
       return jsonResponse(
@@ -1078,7 +1120,7 @@ async function handleEdgeAiTts(request: Request, env: WorkerEnv): Promise<Respon
             ? 'Studio-clean, respectful Arabic teacher reciting Arabic letters, words and ayat distinctly with accurate Makhraj, steady pacing, and a brief clear pause at each ۔ mark.'
             : 'Studio-clean, crystal-clear, warm English teacher with crisp enunciation, zero mumbling, steady natural pacing, and clean pauses at punctuation.';
 
-    // Fast low-latency model first (saves ~1.3s+ per clip), flagship fallback
+    // Fast low-latency model first (saves ~1.3s+ per clip), flagship fallback (unless 429 quota hit)
     const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
     let base64Audio: string | null = null;
     let usedModel: string = ttsModels[0];
@@ -1113,6 +1155,10 @@ async function handleEdgeAiTts(request: Request, env: WorkerEnv): Promise<Respon
         }
       } catch (err) {
         lastErr = err;
+        const errMsg = err instanceof Error ? err.message : '';
+        if (/RESOURCE_EXHAUSTED|\b429\b/i.test(errMsg)) {
+          break;
+        }
       }
     }
 
@@ -1131,7 +1177,7 @@ async function handleEdgeAiTts(request: Request, env: WorkerEnv): Promise<Respon
     }
     edgeTtsCache.set(cacheKey, base64Audio);
 
-    return jsonResponse({
+    const payloadJson = JSON.stringify({
       audioBase64: base64Audio,
       mimeType: 'audio/wav',
       language,
@@ -1139,6 +1185,31 @@ async function handleEdgeAiTts(request: Request, env: WorkerEnv): Promise<Respon
       provider: 'google-gemini',
       model: usedModel,
       voiceName,
+    });
+
+    if (edgeCache && edgeCacheReq) {
+      const cacheable = new Response(payloadJson, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=604800',
+        },
+      });
+      if (ctx) {
+        ctx.waitUntil(edgeCache.put(edgeCacheReq, cacheable).catch(() => {}));
+      } else {
+        void edgeCache.put(edgeCacheReq, cacheable).catch(() => {});
+      }
+    }
+
+    return new Response(payloadJson, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-TTS-Cache': 'MISS',
+        ...CORS_HEADERS,
+      },
     });
   } catch (err) {
     return jsonResponse({ error: safeEdgeAiError(err) }, 500);
@@ -1502,7 +1573,7 @@ export default {
       }
 
       if (url.pathname === '/api/ai/tts' && request.method === 'POST') {
-        return handleEdgeAiTts(request, env);
+        return handleEdgeAiTts(request, env, ctx);
       }
 
       if (url.pathname === '/api/ai/ask' && request.method === 'POST') {
