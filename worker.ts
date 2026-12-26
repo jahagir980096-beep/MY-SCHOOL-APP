@@ -1066,7 +1066,18 @@ async function handleEdgeAiTts(
             ? 'ar-SA'
             : 'en-US';
 
-    const cacheKeyText = speechStyle === 'default' ? cleanText : `${speechStyle}::${cleanText}`;
+    // Keep fast low-latency lite model first ONLY for spoken_arabic_local counting.
+    // Restore flagship expressive gemini-3.8-flash-tts first for Nepali Quran translation & narration!
+    const ttsModels =
+      speechStyle === 'spoken_arabic_local'
+        ? (['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const)
+        : (['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const);
+    const primaryModel = ttsModels[0];
+
+    const cacheKeyText =
+      speechStyle === 'default'
+        ? `${primaryModel}::${cleanText}`
+        : `${primaryModel}::${speechStyle}::${cleanText}`;
     const cacheKey = `${bcp47Language}::${voiceName}::${cacheKeyText}`;
     const cachedAudio = edgeTtsCache.get(cacheKey);
     if (cachedAudio) {
@@ -1078,7 +1089,7 @@ async function handleEdgeAiTts(
         language,
         bcp47Language,
         provider: 'google-gemini',
-        model: 'gemini-3.8-flash-lite-tts',
+        model: primaryModel,
         voiceName,
         cached: true,
       });
@@ -1126,10 +1137,8 @@ async function handleEdgeAiTts(
               ? 'Studio-clean, respectful Arabic teacher reciting Arabic letters, words and ayat distinctly with accurate Makhraj, steady pacing, and a brief clear pause at each ۔ mark.'
               : 'Studio-clean, crystal-clear, warm English teacher with crisp enunciation, zero mumbling, steady natural pacing, and clean pauses at punctuation.';
 
-    // Fast low-latency model first (saves ~1.3s+ per clip for smooth brisk counting), flagship fallback (unless 429 quota hit)
-    const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
     let base64Audio: string | null = null;
-    let usedModel: string = ttsModels[0];
+    let usedModel: string = primaryModel;
     let lastErr: unknown;
 
     for (const ttsModel of ttsModels) {
@@ -1151,7 +1160,7 @@ async function handleEdgeAiTts(
             },
             store: false,
           },
-          10_000
+          ttsModel === 'gemini-3.8-flash-tts' ? 14_000 : 10_000
         );
         const audio = extractInteractionAudio(res);
         if (audio?.data) {

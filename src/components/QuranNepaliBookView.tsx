@@ -309,7 +309,9 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
     [activePage]
   );
 
-  const useMushafFlowMode = Boolean(activePage && activePage.items.length >= 11);
+  // Always render the consistent per-Ayah card layout (Arabic + नेपाली उच्चारण + Nepali/English/Urdu)
+  // across ALL 604 pages so pages with 11+ ayahs (e.g., Page 3 onwards) never collapse into bare Arabic text.
+  const useMushafFlowMode = false;
 
   // Reset scroll to top on every page turn and run fast binary-search Auto-Fit so the ENTIRE
   // current Mushaf page fits cleanly inside ONE screen from first line to last word!
@@ -372,6 +374,7 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
     displaySettings.nepaliFontPx,
     displaySettings.zoomPercent,
     displaySettings.translationMode,
+    showNepaliPron,
     viewMode,
   ]);
 

@@ -524,10 +524,18 @@ export async function startServer(options?: { port?: number; host?: string }) {
               ? 'ar-SA'
               : 'en-US';
 
+      // Keep fast low-latency lite model first ONLY for spoken_arabic_local counting.
+      // Restore flagship expressive gemini-3.8-flash-tts first for Nepali Quran translation & narration!
+      const ttsModels =
+        speechStyle === 'spoken_arabic_local'
+          ? (['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const)
+          : (['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const);
+      const primaryModel = ttsModels[0];
+
       const cacheKey =
         speechStyle === 'default'
-          ? `${bcp47Language}::${voiceName}::${cleanText}`
-          : `${bcp47Language}::${speechStyle}::${voiceName}::${cleanText}`;
+          ? `${bcp47Language}::${primaryModel}::${voiceName}::${cleanText}`
+          : `${bcp47Language}::${speechStyle}::${primaryModel}::${voiceName}::${cleanText}`;
       const cachedAudio = ttsServerCache.get(cacheKey);
       if (cachedAudio) {
         ttsServerCache.delete(cacheKey);
@@ -538,7 +546,7 @@ export async function startServer(options?: { port?: number; host?: string }) {
           language,
           bcp47Language,
           provider: 'google-gemini',
-          model: 'gemini-3.8-flash-lite-tts',
+          model: primaryModel,
           voiceName,
           cached: true,
         });
@@ -598,10 +606,8 @@ export async function startServer(options?: { port?: number; host?: string }) {
         return Buffer.concat([wavHeader, buf]).toString('base64');
       };
 
-      // Fast low-latency model first (saves ~1.3s+ per clip for smooth brisk counting), flagship fallback
-      const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
       let base64Audio: string | undefined;
-      let usedModel: string = ttsModels[0];
+      let usedModel: string = primaryModel;
       let lastTtsErr: unknown;
 
       for (const ttsModel of ttsModels) {
@@ -632,7 +638,7 @@ export async function startServer(options?: { port?: number; host?: string }) {
               },
               store: false,
             }),
-            10_000,
+            ttsModel === 'gemini-3.8-flash-tts' ? 14_000 : 10_000,
             'Gemini Voice TTS'
           );
 
