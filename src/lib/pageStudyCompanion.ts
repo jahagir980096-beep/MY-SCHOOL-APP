@@ -527,31 +527,44 @@ function buildPageGrammarPoints(
   return points.slice(0, 3);
 }
 
+let companionStoreMem: Record<string, PageStudyCompanionData> | null = null;
+let companionPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
 function readCompanionStore(): Record<string, PageStudyCompanionData> {
+  if (companionStoreMem) return companionStoreMem;
   try {
     const raw = localStorage.getItem(OFFLINE_COMPANION_CACHE_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as Record<string, PageStudyCompanionData>;
+    companionStoreMem = raw ? (JSON.parse(raw) as Record<string, PageStudyCompanionData>) : {};
   } catch {
-    return {};
+    companionStoreMem = {};
   }
+  return companionStoreMem;
+}
+
+function scheduleCompanionPersist(): void {
+  if (companionPersistTimer !== null) return;
+  companionPersistTimer = setTimeout(() => {
+    companionPersistTimer = null;
+    if (!companionStoreMem) return;
+    try {
+      localStorage.setItem(OFFLINE_COMPANION_CACHE_KEY, JSON.stringify(companionStoreMem));
+    } catch {
+      // Ignore localStorage quota limits gracefully
+    }
+  }, 600);
 }
 
 function writeCompanionCache(key: string, data: PageStudyCompanionData): void {
-  try {
-    const store = readCompanionStore();
-    store[key] = data;
-    const keys = Object.keys(store);
-    if (keys.length > MAX_CACHED_PAGES) {
-      keys
-        .sort((a, b) => (store[a]?.savedOfflineAt || 0) - (store[b]?.savedOfflineAt || 0))
-        .slice(0, keys.length - MAX_CACHED_PAGES)
-        .forEach((oldKey) => delete store[oldKey]);
-    }
-    localStorage.setItem(OFFLINE_COMPANION_CACHE_KEY, JSON.stringify(store));
-  } catch {
-    // Ignore localStorage quota limits gracefully
+  const store = readCompanionStore();
+  store[key] = data;
+  const keys = Object.keys(store);
+  if (keys.length > MAX_CACHED_PAGES) {
+    keys
+      .sort((a, b) => (store[a]?.savedOfflineAt || 0) - (store[b]?.savedOfflineAt || 0))
+      .slice(0, keys.length - MAX_CACHED_PAGES)
+      .forEach((oldKey) => delete store[oldKey]);
   }
+  scheduleCompanionPersist();
 }
 
 export function getCachedPageCompanion(bookId: string, pageNumber: number): PageStudyCompanionData | null {

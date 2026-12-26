@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Headphones,
   Loader2,
   Pause,
   Play,
@@ -25,6 +26,7 @@ import {
   seekQuranAudio,
   setQuranAudioReciter,
   setQuranAudioVolume,
+  setQuranBackgroundPlay,
   setQuranTranslationVoiceLang,
   setQuranVoiceMode,
   stopQuranAudio,
@@ -372,6 +374,30 @@ export const QuranOnlineAudioBar: React.FC<QuranOnlineAudioBarProps> = ({
             className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20 disabled:opacity-35"
           >
             <SkipForward className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setQuranBackgroundPlay(!playback.backgroundPlay)}
+            title={
+              playback.backgroundPlay
+                ? isNe
+                  ? 'ब्याकग्राउन्ड प्ले बन्द गर्नुहोस्'
+                  : 'Turn off Background Play'
+                : isNe
+                  ? 'ब्याकग्राउन्डमा सुन्नुहोस् (माथि प्लेयर देखिनेछ)'
+                  : 'Play in Background (shows top bar)'
+            }
+            className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[11px] font-bold transition ${
+              playback.backgroundPlay
+                ? 'bg-amber-300 text-[#063631] shadow-xs'
+                : 'bg-white/10 text-white hover:bg-white/20'
+            }`}
+          >
+            <Headphones className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">
+              {isUr ? 'بیک گراؤنڈ' : isNe ? 'ब्याकग्राउन्ड' : 'Background'}
+            </span>
           </button>
 
           <button

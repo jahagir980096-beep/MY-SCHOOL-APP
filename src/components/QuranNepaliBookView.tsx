@@ -50,6 +50,7 @@ import { toNepaliDigits } from '../lib/classroomLogic';
 import {
   getQuranPlaybackState,
   loadSurahEnglishTranslation,
+  pauseQuranAudio,
   setQuranAyahAdvanceListener,
   setQuranTranslationResolver,
   streamQuranAyah,
@@ -58,6 +59,7 @@ import {
   type QuranPlaybackState,
 } from '../lib/quranAudioEngine';
 import { QuranOnlineAudioBar } from './QuranOnlineAudioBar';
+import { arabicToNepaliPronunciation } from '../lib/arabicToNepali';
 
 const QURAN_ARABIC_FONT =
   "'Amiri', 'Noto Naskh Arabic', 'Traditional Arabic', 'Scheherazade New', 'Geeza Pro', 'Arabic Typesetting', serif";
@@ -130,6 +132,24 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
   const showEnglishTr =
     displaySettings.translationMode === 'en' ||
     displaySettings.translationMode === 'all';
+  const [showNepaliPron, setShowNepaliPron] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mss_quran_show_ne_pron') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const toggleNepaliPron = () => {
+    setShowNepaliPron((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('mss_quran_show_ne_pron', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const [audioState, setAudioState] = useState<QuranPlaybackState>(() => getQuranPlaybackState());
   const [enTranslationsBySurah, setEnTranslationsBySurah] = useState<
@@ -652,6 +672,11 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
         en: enTranslationsRef.current[sNum]?.[aNum],
       };
     });
+    return () => {
+      if (!getQuranPlaybackState().backgroundPlay) {
+        pauseQuranAudio();
+      }
+    };
   }, [dataset]);
 
   // Online-only English translation fetch (stored in React memory only, never persisted offline)
@@ -774,22 +799,6 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
               </button>
             </div>
           </div>
-        </section>
-
-        {/* 100% Online-Only Quran Audio Streaming Player (No Downloads / No Offline Audio) */}
-        <section className="overflow-hidden rounded-2xl border border-emerald-200/80 shadow-sm dark:border-emerald-900/70">
-          <QuranOnlineAudioBar
-            surahNumber={progress.lastSurahNumber || 1}
-            ayahNumber={progress.lastAyahNumber || 1}
-            surahAyahCount={lastReadSurah?.ayahCount || 7}
-            surahLabel={
-              isNe
-                ? lastReadSurah?.nepaliName || 'अल-फातिहा'
-                : lastReadSurah?.englishName || 'Al-Fatihah'
-            }
-            uiLang={displaySettings.uiLang}
-            onNavigateAyah={(sNum, aNum) => jumpToSurah(sNum, aNum)}
-          />
         </section>
 
         {/* Controls Bar: 30 Paras vs 114 Surahs + Instant Search + Translation Mode */}
@@ -1386,6 +1395,18 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                   : 'Full Screen'}
             </span>
           </button>
+          <button
+            type="button"
+            onClick={toggleNepaliPron}
+            title={isNe ? 'अरबीलाई नेपालीमा पढ्नुहोस् (उच्चारण)' : 'Show Arabic in Nepali pronunciation'}
+            className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition ${
+              showNepaliPron
+                ? 'bg-amber-300 text-[#063631]'
+                : 'border border-emerald-200/60 bg-white/10 text-emerald-50 hover:bg-white/20'
+            }`}
+          >
+            <span>{showNepaliPron ? '✓ नेपाली उच्चारण' : 'नेपाली उच्चारण'}</span>
+          </button>
         </div>
       </header>
 
@@ -1881,6 +1902,22 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                                 ﴿{toArabicIndicDigits(item.ayah.n)}﴾
                               </span>
                             </p>
+                            {showNepaliPron && (
+                              <p
+                                lang="ne"
+                                dir="ltr"
+                                style={{
+                                  fontSize: `calc(${effectiveNepaliPx.toFixed(1)}px * var(--q-fit, 1))`,
+                                  lineHeight: 'var(--q-tr-lh, 1.4)',
+                                }}
+                                className="mt-1 rounded-lg border border-amber-300/60 bg-amber-50/90 px-2.5 py-1 text-left font-semibold text-[#5C2D0C] dark:border-amber-700/50 dark:bg-amber-950/35 dark:text-amber-100"
+                              >
+                                <span className="mr-1 text-[10px] font-bold uppercase text-[#844229] dark:text-amber-300">
+                                  उच्चारण:
+                                </span>
+                                {arabicToNepaliPronunciation(item.ayah.a)}
+                              </p>
+                            )}
                           </div>
 
                           {/* BOTTOM: Paired Nepali + English + Urdu Translations */}

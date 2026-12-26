@@ -1158,7 +1158,7 @@ export const PdfReaderView: React.FC = () => {
           const [meta, imageBase64] = dataUrl.split(',', 2);
           const mimeType = meta.includes('image/png') ? 'image/png' : 'image/jpeg';
           const controller = new AbortController();
-          const timer = window.setTimeout(() => controller.abort(), 14_000);
+          const timer = window.setTimeout(() => controller.abort(), 4_000);
           try {
             const resp = await fetch(resolveApiUrl('/api/ai/extract-page-text'), {
               method: 'POST',
@@ -1247,23 +1247,8 @@ export const PdfReaderView: React.FC = () => {
     }
   };
 
-  // Auto-extract text once per scanned page when user opens Photo+Text or Text mode with empty text
-  useEffect(() => {
-    if (!book || (viewMode !== 'split' && viewMode !== 'reflow')) return;
-    if (loadingPdf || loadingCompanionText || extractingPageOcr) return;
-    if (viewMode === 'split' && renderingPagePhoto) return;
-    if (pageExtractedText.trim().length > 0) return;
-    if (!pdfDoc && !livePagePhotoUrl) return;
-    const key = `${book.id}_${pageNum}`;
-    if (autoOcrAttemptedRef.current.has(key)) return;
-    const timer = window.setTimeout(() => {
-      if (autoOcrAttemptedRef.current.has(key)) return;
-      autoOcrAttemptedRef.current.add(key);
-      void handleExtractPageTextFromPhoto();
-    }, 300);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [book?.id, viewMode, pageNum, loadingPdf, loadingCompanionText, renderingPagePhoto, pageExtractedText, pdfDoc, livePagePhotoUrl]);
+  // Keep PDF Text / Photo+Text mode instant on open: do not auto-run heavy OCR/network extraction on page flip.
+  // Users can still run OCR on demand using the Extract Text button for scanned image pages.
 
   const matchingVoice = useMemo(() => {
     const prefix = ttsLang === 'ne' ? 'ne' : 'en';

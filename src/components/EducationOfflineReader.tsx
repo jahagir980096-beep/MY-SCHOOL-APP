@@ -64,6 +64,21 @@ if (typeof window !== 'undefined' && typeof pdfWorkerUrl === 'string' && pdfWork
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 }
 
+const eduPdfDocCache = new Map<string, pdfjsLib.PDFDocumentProxy>();
+const EDU_PDF_CACHE_MAX = 3;
+
+function cacheEduPdfDoc(bookId: string, doc: pdfjsLib.PDFDocumentProxy): void {
+  eduPdfDocCache.delete(bookId);
+  eduPdfDocCache.set(bookId, doc);
+  while (eduPdfDocCache.size > EDU_PDF_CACHE_MAX) {
+    const oldestKey = eduPdfDocCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldestDoc = eduPdfDocCache.get(oldestKey);
+    eduPdfDocCache.delete(oldestKey);
+    void oldestDoc?.cleanup().catch(() => {});
+  }
+}
+
 interface EducationOfflineReaderProps {
   book: EducationCatalogBook;
   initialChapterId?: string;
@@ -386,13 +401,16 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
         setResolvedFormat(isPdfPayload ? 'pdf' : 'chapter-json');
 
         if (isPdfPayload) {
-          const params = getPdfJsDocumentParams(new Uint8Array(bytes.slice(0)));
-          const loadingTask = pdfjsLib.getDocument(params);
-          const doc = await loadingTask.promise;
-          if (cancelled) {
-            void doc.cleanup().catch(() => {});
-            return;
+          let doc = eduPdfDocCache.get(book.id);
+          if (doc) {
+            cacheEduPdfDoc(book.id, doc);
+          } else {
+            const params = getPdfJsDocumentParams(new Uint8Array(bytes));
+            const loadingTask = pdfjsLib.getDocument(params);
+            doc = await loadingTask.promise;
+            cacheEduPdfDoc(book.id, doc);
           }
+          if (cancelled) return;
           pdfDocRef.current = doc;
           setTotalPages(doc.numPages);
           setCurrentPage((prev) => Math.min(Math.max(1, prev), doc.numPages));
@@ -432,10 +450,7 @@ export const EducationOfflineReader: React.FC<EducationOfflineReaderProps> = ({
 
     return () => {
       cancelled = true;
-      if (pdfDocRef.current) {
-        void pdfDocRef.current.cleanup().catch(() => {});
-        pdfDocRef.current = null;
-      }
+      pdfDocRef.current = null;
     };
   }, [book.id, book.format]);
 

@@ -38,6 +38,7 @@ import type {
 import {
   getQuranPlaybackState,
   loadSurahEnglishTranslation,
+  pauseQuranAudio,
   setQuranAyahAdvanceListener,
   setQuranTranslationResolver,
   streamQuranAyah,
@@ -416,6 +417,11 @@ export const AmmaParaView: React.FC = () => {
         en: enTranslationsRef.current[sNum]?.[aNum],
       };
     });
+    return () => {
+      if (!getQuranPlaybackState().backgroundPlay) {
+        pauseQuranAudio();
+      }
+    };
   }, []);
 
   useEffect(() => {

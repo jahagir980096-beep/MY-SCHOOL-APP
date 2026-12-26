@@ -51,10 +51,12 @@ import { HELLO_ENGLISH_TOTAL_COUNT } from '../lib/helloEnglishData';
 import { speakTextHybrid, stopSpeaking } from '../lib/voiceAndAi';
 import { ArabicCounting1000View } from './ArabicCounting1000View';
 import { DailyEnglish1000View } from './DailyEnglish1000View';
+import { UnlimitedGkAndTextGamesView } from './UnlimitedGkAndTextGamesView';
 import { DAILY_ENGLISH_TOTAL_COUNT } from '../lib/dailyEnglishData';
 
 type GameId =
   | 'hub'
+  | 'unlimited-gk-text-games'
   | 'arabic-counting-1000'
   | 'daily-english-1000'
   | 'math-1000-practice'
@@ -78,6 +80,7 @@ interface ArcadeStats {
 const DEFAULT_STATS: ArcadeStats = {
   totalStars: 0,
   bestScores: {
+    'unlimited-gk-text-games': 0,
     'arabic-counting-1000': 0,
     'daily-english-1000': 0,
     'math-1000-practice': 0,
@@ -591,7 +594,27 @@ export const GamesArcadeView: React.FC = () => {
   const tr = (ne: string, en: string, ur: string) => (isUr ? ur : isNe ? ne : en);
 
   const grade = activeClassroom?.gradeNumber || 1;
-  const [activeGame, setActiveGame] = useState<GameId>('hub');
+  const [gkLaunchMode, setGkLaunchMode] = useState<'gk' | 'text-games' | 'gk-facts'>(() => {
+    try {
+      const m = sessionStorage.getItem('mss_games_launch_mode');
+      if (m === 'gk' || m === 'text-games' || m === 'gk-facts') return m;
+    } catch {
+      // ignore
+    }
+    return 'gk';
+  });
+  const [activeGame, setActiveGame] = useState<GameId>(() => {
+    try {
+      const m = sessionStorage.getItem('mss_games_launch_mode');
+      if (m === 'gk' || m === 'text-games' || m === 'gk-facts') {
+        sessionStorage.removeItem('mss_games_launch_mode');
+        return 'unlimited-gk-text-games';
+      }
+    } catch {
+      // ignore
+    }
+    return 'hub';
+  });
   const [muted, setMuted] = useState(false);
   const [stats, setStats] = useState<ArcadeStats>(() => loadArcadeStats(activeStudent?.id));
   const [levelStars, setLevelStars] = useState<Record<number, number>>(() =>
@@ -1467,6 +1490,19 @@ export const GamesArcadeView: React.FC = () => {
     accentText: string;
   }> = [
     {
+      id: 'unlimited-gk-text-games',
+      titleNe: '४२०+ टेक्स्ट गेम र अनलिमिटेड सामान्य ज्ञान (GK)',
+      titleEn: '420+ Text Games & Unlimited GK Quiz',
+      titleUr: '۴۲۰+ ٹیکسٹ گیمز اور لا محدود عمومی علم',
+      descNe: 'अक्षर मिलाउनुहोस्, छुटेको अक्षर, पहेली, सही/गलत, पर्याय/विपरित, फरक शब्द, कथा गणित र असिमित नेपाल/विश्व/विज्ञान GK क्विज!',
+      descEn: 'Unscramble words, missing letters, riddles, true/false, synonyms, odd one out, story math & infinite GK quiz!',
+      descUr: 'الفاظ، پہیلیاں، صحیح/غلط، مترادف/متضاد، کہانی ریاضی اور لا محدود عمومی علم کوئز!',
+      tag: '420+ Games • ∞ GK',
+      icon: Brain,
+      accentBg: 'bg-[#005F56]/15 dark:bg-[#7DD6C9]/20',
+      accentText: 'text-[#005F56] dark:text-[#7DD6C9]',
+    },
+    {
       id: 'daily-english-1000',
       titleNe: `दैनिक अंग्रेजी वाक्य (${DAILY_ENGLISH_TOTAL_COUNT}+ टेक्स्ट + आवाज)`,
       titleEn: `Daily Use English Sentences (${DAILY_ENGLISH_TOTAL_COUNT}+ Text)`,
@@ -1759,6 +1795,13 @@ export const GamesArcadeView: React.FC = () => {
       {/* ===================================================================== */}
       {/* DAILY USE ENGLISH SENTENCES 1,245+ (TEXT + AUDIO + QUIZ)              */}
       {/* ===================================================================== */}
+      {activeGame === 'unlimited-gk-text-games' && (
+        <UnlimitedGkAndTextGamesView
+          initialMode={gkLaunchMode}
+          onBack={() => setActiveGame('hub')}
+        />
+      )}
+
       {activeGame === 'daily-english-1000' && (
         <DailyEnglish1000View onBack={() => setActiveGame('hub')} />
       )}

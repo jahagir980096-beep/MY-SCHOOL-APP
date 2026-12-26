@@ -18,16 +18,15 @@ const SIZE_MAP: Record<NonNullable<BrandLogoProps['size']>, string> = {
 };
 
 /**
- * Official My Smart School Nepal Logo (Stitch Liquid Glass edition)
- * Falls back cleanly to bundled PNG if needed, with zero stretching or distortion.
+ * Official My Smart School Logo (Unified across Desktop EXE, Android APK, PWA, and Web UI)
  */
 export const BrandLogo: React.FC<BrandLogoProps> = ({
   size = 'md',
   className = '',
-  alt = 'My Smart School Nepal Logo',
+  alt = 'My Smart School Logo',
   framed = false,
 }) => {
-  const [src, setSrc] = useState('./stitch/my_smart_school_nepal_logo.jpeg');
+  const [src, setSrc] = useState('./my-smart-school-logo.png');
   const baseSize = SIZE_MAP[size];
 
   const img = (
@@ -38,8 +37,8 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       draggable={false}
       referrerPolicy="no-referrer"
       onError={() => {
-        if (src !== './my-smart-school-logo.png') {
-          setSrc('./my-smart-school-logo.png');
+        if (src !== './pwa-512x512.png') {
+          setSrc('./pwa-512x512.png');
         }
       }}
       className={`${framed ? 'h-full w-full rounded-xl' : `${baseSize} rounded-xl`} aspect-square shrink-0 object-cover select-none ${framed ? '' : className}`}

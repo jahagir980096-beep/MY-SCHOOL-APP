@@ -31,6 +31,7 @@ import {
   Monitor,
   Moon,
   Scale,
+  Search,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -77,6 +78,7 @@ import { UrduQaidaView } from './components/UrduQaidaView';
 import { AmmaParaView } from './components/AmmaParaView';
 import { QuranNepaliBookView } from './components/QuranNepaliBookView';
 import { IslamicEducationView } from './components/IslamicEducationView';
+import { NamazGuideView } from './components/NamazGuideView';
 import { ArabiHindiKoshView } from './components/ArabiHindiKoshView';
 import { EducationDownloadCenterView } from './components/EducationDownloadCenterView';
 import { GrammarStudioView } from './components/GrammarStudioView';
@@ -193,6 +195,7 @@ function WorkspaceShell() {
   const activeLangOption =
     languageOptions.find((l) => l.code === preferredLanguage) || languageOptions[0];
 
+  const [navQuery, setNavQuery] = useState('');
   const nepalDate = useMemo(() => getNepalDateSnapshot(), []);
   const [hamroCalendar, setHamroCalendar] = useState<HamroPatroCalendarPayload | null>(() =>
     getCachedCalendarPayload()
@@ -346,66 +349,145 @@ function WorkspaceShell() {
     setMobileMenuOpen(false);
   };
 
+  type NavGroupKey = 'quran' | 'study' | 'subjects' | 'games' | 'settings';
   const toolNavItems: Array<{
     id: ActiveView;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
+    group: NavGroupKey;
+    keywords?: string;
     parentOnly?: boolean;
   }> = [
-    {
-      id: 'games',
-      label: tr('१,२००+ गणित र खेलकूद एरिना', '1,200+ Math & Sports Games', '۱,۲۰۰+ ریاضی اور اسپورٹس گیمز'),
-      icon: Gamepad2,
-    },
-    {
-      id: 'hello-english',
-      label: tr('Hello English · बोल्ने अभ्यास (1,140+)', 'Hello English · Speak (1,140+)', 'ہیلو انگلش · بولنے کی مشق'),
-      icon: Mic,
-    },
-    {
-      id: 'nepal-sambidhan',
-      label: tr('नेपालको संविधान २०७२ (३०८ धारा)', 'Nepal Constitution 2072 (308 Art.)', 'نیپال کا آئین २०७२ (۳۰۸ دفعات)'),
-      icon: Scale,
-    },
-    {
-      id: 'all-in-one-book',
-      label: tr('१. अल इन वन बुक (अफलाइन)', '1. All in One Book (Offline)', '1. آل ان ون بک (آف لائن)'),
-      icon: BookOpen,
-    },
-    {
-      id: 'computer',
-      label: tr('कम्प्युटर, कोडिङ र टाइपिङ (१–१०)', 'Computer, Coding & Typing (1–10)', 'کمپیوٹر، کوڈنگ اور ٹائپنگ'),
-      icon: Monitor,
-    },
+    // 1. Quran & Islamic Hub (ALL together in one place)
     {
       id: 'quran-nepali',
       label: tr('पवित्र कुरआन (३० पारा · ११४ सूरह)', 'Holy Quran (30 Paras · 114 Surahs)', 'قرآن مجید (۳۰ پارے · ۱۱۴ سورتیں)'),
       icon: BookOpen,
+      group: 'quran',
+      keywords: 'quran surah para audio tilawat कुरआन सुरा',
     },
     {
-      id: 'science-knowledge',
-      label: tr('विज्ञान केन्द्र (कक्षा १–१०)', 'Science Knowledge (1–10)', 'سائنس مرکز (کلاس ۱–۱۰)'),
-      icon: FlaskConical,
-    },
-    {
-      id: 'library',
-      label: tr('किताब पुस्तकालय / PDF लोड', 'Book Library & PDF Download', 'کتب خانہ / پی ڈی ایف کتابیں'),
-      icon: BookOpen,
-    },
-    {
-      id: 'grammar',
-      label: tr('नेपाली र English ग्रामर', 'Nepali & English Grammar', 'نیپالی اور انگلش گرامر'),
-      icon: BookText,
+      id: 'amma-para',
+      label: tr('अम्मा पारा (३०औँ पारा)', 'Amma Para (Juz 30)', 'عمّ پارہ (پارہ ۳۰)'),
+      icon: BookMarked,
+      group: 'quran',
+      keywords: 'amma para juz 30 surah fatiha अम्मा पारा',
     },
     {
       id: 'islamic-education',
       label: tr('इस्लामिक शिक्षा (कक्षा १–१०)', 'ISLAMIC EDUCATION (Class 1–10)', 'اسلامی تعلیم (کلاس ۱–۱۰)'),
       icon: Sparkles,
+      group: 'quran',
+      keywords: 'islamic deeniyat namaz dua इस्लामिक',
+    },
+    {
+      id: 'namaz-guide',
+      label: tr('नमाज तरिका र खुतबा (नेपाली उच्चारण)', 'Namaz Guide & Jummah Khutbah', 'نماز کا طریقہ اور خطبہ جمعہ'),
+      icon: BookOpen,
+      group: 'quran',
+      keywords: 'namaz sajda ruku witr janaza taraweeh jummah khutbah नमाज सजदा खुतबा',
+    },
+    {
+      id: 'urdu-qaida',
+      label: tr('उर्दू · अलिफ बा · कायदा', 'اردو · Alif Ba · Qaida', 'اردو · الف با · نورانی قاعدہ'),
+      icon: BookOpen,
+      group: 'quran',
+      keywords: 'urdu qaida alif ba arabic उर्दू कायदा',
     },
     {
       id: 'arabi-hindi-kosh',
       label: tr('अरबी-नेपाली-उर्दू कोश (AR·NE·UR)', 'Arabi-Nepali-Urdu Kosh (3 Languages)', 'عربی-نیپالی-اردو لغت (۳ زبانیں)'),
       icon: Languages,
+      group: 'quran',
+      keywords: 'arabic arabi kosh dictionary उर्दू अरबी',
+    },
+
+    // 2. Core Study & Books
+    {
+      id: 'all-in-one-book',
+      label: tr('अल इन वन बुक (अफलाइन)', 'All in One Book (Offline)', 'آل ان ون بک (آف لائن)'),
+      icon: BookOpen,
+      group: 'study',
+      keywords: 'all in one book offline kitab किताब',
+    },
+    {
+      id: 'library',
+      label: tr('किताब पुस्तकालय / PDF लोड', 'Book Library & PDF Download', 'کتب خانہ / پی ڈی ایف کتابیں'),
+      icon: BookOpen,
+      group: 'study',
+      keywords: 'library pdf book download textbook पुस्तकालय',
+    },
+    {
+      id: 'download-center',
+      label: tr('डाउनलोड र अफलाइन केन्द्र', 'Download Everything & Offline Hub', 'ڈاؤن لوڈ اور آف لائن مرکز'),
+      icon: HardDrive,
+      group: 'study',
+      keywords: 'download offline hub डाउनलोड',
+    },
+    {
+      id: 'ai-teacher',
+      label: tr('डिजिटल शिक्षक', 'Digital Teacher', 'ڈیجیٹل استاد'),
+      icon: MessageSquareText,
+      group: 'study',
+      keywords: 'teacher help study q&a शिक्षक',
+    },
+    {
+      id: 'homework',
+      label: tr('गृहकार्य (Homework)', 'Homework', 'ہوم ورک'),
+      icon: ClipboardCheck,
+      group: 'study',
+      keywords: 'homework task गृहकार्य',
+    },
+    {
+      id: 'exams',
+      label: tr('क्विज र अभ्यास', 'Practice & Quiz', 'کوئز اور مشق'),
+      icon: Trophy,
+      group: 'study',
+      keywords: 'exam quiz test practice क्विज परीक्षा',
+    },
+
+    // 3. Subjects & Skills
+    {
+      id: 'hello-english',
+      label: tr('Hello English · बोल्ने अभ्यास (1,140+)', 'Hello English · Speak (1,140+)', 'ہیلو انگلش · بولنے کی مشق'),
+      icon: Mic,
+      group: 'subjects',
+      keywords: 'english speaking hello practice इंग्लिश',
+    },
+    {
+      id: 'grammar',
+      label: tr('नेपाली र English ग्रामर', 'Nepali & English Grammar', 'نیپالی اور انگلش گرامر'),
+      icon: BookText,
+      group: 'subjects',
+      keywords: 'grammar tense vyakaran ग्रामर व्याकरण',
+    },
+    {
+      id: 'dictionary',
+      label: tr('शब्दकोश (EN·ने·اردو)', 'Dictionary (EN·ने·اردو)', 'لغت · ڈکشنری (اردو·ने·EN)'),
+      icon: BookMarked,
+      group: 'subjects',
+      keywords: 'dictionary shabdkosh word meaning शब्दकोश',
+    },
+    {
+      id: 'computer',
+      label: tr('कम्प्युटर, कोडिङ र टाइपिङ (१–१०)', 'Computer, Coding & Typing (1–10)', 'کمپیوٹر، کوڈنگ اور ٹائپنگ'),
+      icon: Monitor,
+      group: 'subjects',
+      keywords: 'computer coding typing कम्प्युटर',
+    },
+    {
+      id: 'science-knowledge',
+      label: tr('विज्ञान केन्द्र (कक्षा १–१०)', 'Science Knowledge (1–10)', 'سائنس مرکز (کلاس ۱–۱۰)'),
+      icon: FlaskConical,
+      group: 'subjects',
+      keywords: 'science vigyan विज्ञान',
+    },
+    {
+      id: 'nepal-sambidhan',
+      label: tr('नेपालको संविधान २०७२ (३०८ धारा)', 'Nepal Constitution 2072 (308 Art.)', 'نیپال کا آئین २०७२ (۳۰۸ دفعات)'),
+      icon: Scale,
+      group: 'subjects',
+      keywords: 'sambidhan constitution law संविधान',
     },
     {
       id: 'nepali-sign-language',
@@ -415,6 +497,8 @@ function WorkspaceShell() {
         'نیپالی اشاراتی زبان (خصوصی تعلیم)'
       ),
       icon: Hand,
+      group: 'subjects',
+      keywords: 'sign language nsl सांकेतिक भाषा',
     },
     {
       id: 'nepali-calendar',
@@ -424,60 +508,68 @@ function WorkspaceShell() {
         'نیپالی کیلنڈر اور تعطیلات'
       ),
       icon: Calendar,
+      group: 'subjects',
+      keywords: 'calendar patro holiday date पात्रो बिदा',
     },
+
+    // 4. Games & Fun
     {
-      id: 'download-center',
-      label: tr('डाउनलोड र अफलाइन केन्द्र', 'Download Everything & Offline Hub', 'ڈاؤن لوڈ اور آف لائن مرکز'),
-      icon: HardDrive,
+      id: 'games',
+      label: tr('१,२००+ गणित र खेलकूद एरिना', '1,200+ Math & Sports Games', '۱,۲۰۰+ ریاضی اور اسپورٹس گیمز'),
+      icon: Gamepad2,
+      group: 'games',
+      keywords: 'games math sports fun खेल गणित',
     },
-    {
-      id: 'amma-para',
-      label: tr('अम्मा पारा (३०औँ पारा)', 'Amma Para (Juz 30)', 'عمّ پارہ (پارہ ۳۰)'),
-      icon: BookMarked,
-    },
-    {
-      id: 'ai-teacher',
-      label: tr('डिजिटल शिक्षक', 'Digital Teacher', 'ڈیجیٹل استاد'),
-      icon: MessageSquareText,
-    },
-    {
-      id: 'homework',
-      label: tr('गृहकार्य (Homework)', 'Homework', 'ہوم ورک'),
-      icon: ClipboardCheck,
-    },
-    {
-      id: 'exams',
-      label: tr('क्विज र अभ्यास', 'Practice & Quiz', 'کوئز اور مشق'),
-      icon: Trophy,
-    },
-    {
-      id: 'dictionary',
-      label: tr('शब्दकोश (EN·ने·اردو)', 'Dictionary (EN·ने·اردو)', 'لغت · ڈکشنری (اردو·ने·EN)'),
-      icon: BookMarked,
-    },
-    {
-      id: 'urdu-qaida',
-      label: tr('उर्दू · अलिफ बा · कायदा', 'اردو · Alif Ba · Qaida', 'اردو · الف با · نورانی قاعدہ'),
-      icon: BookOpen,
-    },
+
+    // 5. Manage & Settings
     {
       id: 'pdf-loader',
       label: tr('PDF किताब अपलोड', 'Upload PDF Book', 'پی ڈی ایف کتاب اپ لوڈ'),
       icon: FileUp,
+      group: 'settings',
+      keywords: 'upload pdf load book अपलोड',
       parentOnly: true,
     },
     {
       id: 'parent',
-      label: tr('अभिभावक ड्यासबोर्ड', 'Parent Dashboard', 'والدین ڈیش بورڈ'),
+      label: tr('अभिभावक ड्यासबोर्ड / सेटिङ', 'Parent Dashboard & Settings', 'والدین ڈیش بورڈ'),
       icon: ShieldCheck,
+      group: 'settings',
+      keywords: 'parent settings admin backup pin सेटिङ',
       parentOnly: true,
     },
     {
       id: 'about',
       label: tr('MY SMART SCHOOL बारे', 'About MY SMART SCHOOL', 'MY SMART SCHOOL کے بارے میں'),
       icon: Info,
+      group: 'settings',
+      keywords: 'about info version developer बारे',
     },
   ];
+
+  const navGroupDefs: Array<{ key: NavGroupKey; title: string }> = [
+    { key: 'quran', title: tr('कुरआन र इस्लामिक (Quran & Islamic)', 'Quran & Islamic Hub', 'قرآن اور اسلامی مرکز') },
+    { key: 'study', title: tr('किताब र अध्ययन (Books & Study)', 'Books & Study', 'کتابیں اور مطالعہ') },
+    { key: 'subjects', title: tr('विषय र सीप (Subjects & Skills)', 'Subjects & Skills', 'مضامین اور مہارتیں') },
+    { key: 'games', title: tr('खेल र अभ्यास (Games)', 'Games & Fun', 'کھیل اور مشق') },
+    { key: 'settings', title: tr('सेटिङ र जानकारी (Settings)', 'Settings & Info', 'ترتیبات اور معلومات') },
+  ];
+
+  const normalizedNavQuery = navQuery.trim().toLowerCase();
+  const filteredNavGroups = navGroupDefs
+    .map((group) => ({
+      ...group,
+      items: toolNavItems.filter((item) => {
+        if (item.group !== group.key) return false;
+        if (!normalizedNavQuery) return true;
+        return (
+          item.label.toLowerCase().includes(normalizedNavQuery) ||
+          item.id.toLowerCase().includes(normalizedNavQuery) ||
+          (item.keywords || '').toLowerCase().includes(normalizedNavQuery)
+        );
+      }),
+    }))
+    .filter((g) => g.items.length > 0);
 
   const handleSelectNav = (id: ActiveView) => {
     const targetItem = toolNavItems.find((i) => i.id === id);
@@ -617,6 +709,11 @@ function WorkspaceShell() {
       'इस्लामिक शिक्षा — कक्षा १–१० (स्वतन्त्र मोड्युल)',
       'ISLAMIC EDUCATION (Class 1–10 · Independent Module)',
       'اسلامی تعلیم — کلاس ۱ تا ۱۰ (مکمل آف لائن)'
+    ),
+    'namaz-guide': tr(
+      'नमाज गाइड, दुआ, खुत्बा र सना (अफलाइन · अरबी/नेपाली/उर्दू)',
+      'Namaz Guide, Duas, Khutbah & Sana (Offline)',
+      'نماز گائیڈ، دعائیں، خطبہ اور ثناء (مکمل آف لائن)'
     ),
     'nepali-sign-language': tr(
       'विशेष शिक्षा — नेपाली सांकेतिक भाषा (NSL)',
@@ -763,32 +860,69 @@ function WorkspaceShell() {
               </div>
             </div>
 
-            {/* Learning Tools & Settings */}
-            <div>
-              <p className="px-3 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#6F7977] dark:text-[#899390]">
-                {tr('अध्ययन सामग्री र किताबहरू', 'Study Tools & Books', 'مطالعہ کے اوزار اور کتابیں')}
-              </p>
-              <div className="space-y-1">
-                {toolNavItems.map((item) => {
-                  const active =
-                    activeView === item.id || (item.id === 'library' && activeView === 'reader');
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => handleSelectNav(item.id)}
-                      className={`flex w-full min-h-[40px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
-                        active
-                          ? 'bg-[#005F56]/12 text-[#005F56] font-semibold dark:bg-[#005F56]/30 dark:text-[#7DD6C9]'
-                          : 'text-[#3E4947] hover:bg-[#EBEFED] hover:text-[#171D1C] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A] dark:hover:text-[#F0F5F3]'
+            {/* Quick Search + Grouped Tools */}
+            <div className="space-y-3">
+              <div className="relative px-1">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6F7977]" />
+                <input
+                  type="text"
+                  value={navQuery}
+                  onChange={(e) => setNavQuery(e.target.value)}
+                  placeholder={tr('छिटो खोज्नुहोस् (कुरआन, किताब, सेटिङ...)', 'Quick search (Quran, books, settings...)', 'تلاش کریں (قرآن، کتاب، ترتیبات...)')}
+                  className="w-full rounded-xl border border-[#BDC9C6]/80 bg-white/90 py-2 pl-8 pr-7 text-xs text-[#171D1C] placeholder:text-[#6F7977] focus:border-[#005F56] focus:outline-none dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#DFE3E1]"
+                />
+                {navQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setNavQuery('')}
+                    aria-label="Clear search"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6F7977] hover:text-[#171D1C] dark:hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {filteredNavGroups.length > 0 ? (
+                filteredNavGroups.map((group) => (
+                  <div key={group.key}>
+                    <p
+                      className={`px-3 pb-1 text-[11px] font-bold uppercase tracking-wider ${
+                        group.key === 'quran'
+                          ? 'text-[#005F56] dark:text-[#7DD6C9]'
+                          : 'text-[#6F7977] dark:text-[#899390]'
                       }`}
                     >
-                      <item.icon className="h-4 w-4 shrink-0" />
-                      <span className="truncate">{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+                      {group.title}
+                    </p>
+                    <div className="space-y-0.5">
+                      {group.items.map((item) => {
+                        const active =
+                          activeView === item.id || (item.id === 'library' && activeView === 'reader');
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleSelectNav(item.id)}
+                            className={`flex w-full min-h-[38px] items-center gap-2.5 rounded-xl px-3 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                              active
+                                ? 'bg-[#005F56]/12 text-[#005F56] font-semibold dark:bg-[#005F56]/30 dark:text-[#7DD6C9]'
+                                : 'text-[#3E4947] hover:bg-[#EBEFED] hover:text-[#171D1C] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A] dark:hover:text-[#F0F5F3]'
+                            }`}
+                          >
+                            <item.icon className="h-4 w-4 shrink-0" />
+                            <span className="truncate">{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <p className="px-3 py-2 text-xs text-[#6F7977]">
+                  {tr('केही भेटिएन।', 'No matching item found.', 'کچھ نہیں ملا۔')}
+                </p>
+              )}
             </div>
           </nav>
 
@@ -978,27 +1112,64 @@ function WorkspaceShell() {
                   </div>
                 </div>
 
-                <div>
-                  <p className="px-2 pb-1 text-[11px] font-bold uppercase text-[#6F7977]">
-                    {tr('अध्ययन सामग्री र किताबहरू', 'Tools & Textbooks', 'مطالعہ کے اوزار اور کتابیں')}
-                  </p>
-                  <div className="space-y-1">
-                    {toolNavItems.map((item) => (
+                <div className="space-y-3">
+                  <div className="relative px-1">
+                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6F7977]" />
+                    <input
+                      type="text"
+                      value={navQuery}
+                      onChange={(e) => setNavQuery(e.target.value)}
+                      placeholder={tr('छिटो खोज्नुहोस् (कुरआन, किताब, सेटिङ...)', 'Quick search (Quran, books, settings...)', 'تلاش کریں (قرآن، کتاب، ترتیبات...)')}
+                      className="w-full rounded-xl border border-[#BDC9C6]/80 bg-white/90 py-2 pl-8 pr-7 text-xs text-[#171D1C] placeholder:text-[#6F7977] focus:border-[#005F56] focus:outline-none dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#DFE3E1]"
+                    />
+                    {navQuery && (
                       <button
-                        key={item.id}
                         type="button"
-                        onClick={() => handleSelectNav(item.id)}
-                        className={`flex w-full min-h-[42px] items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium ${
-                          activeView === item.id
-                            ? 'bg-[#005F56]/12 text-[#005F56] font-semibold dark:bg-[#005F56]/30 dark:text-[#7DD6C9]'
-                            : 'text-[#3E4947] dark:text-[#BDC9C6]'
-                        }`}
+                        onClick={() => setNavQuery('')}
+                        aria-label="Clear search"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6F7977] hover:text-[#171D1C] dark:hover:text-white"
                       >
-                        <item.icon className="h-4 w-4 shrink-0" />
-                        <span>{item.label}</span>
+                        <X className="h-3.5 w-3.5" />
                       </button>
-                    ))}
+                    )}
                   </div>
+
+                  {filteredNavGroups.length > 0 ? (
+                    filteredNavGroups.map((group) => (
+                      <div key={group.key}>
+                        <p
+                          className={`px-2 pb-1 text-[11px] font-bold uppercase tracking-wider ${
+                            group.key === 'quran'
+                              ? 'text-[#005F56] dark:text-[#7DD6C9]'
+                              : 'text-[#6F7977]'
+                          }`}
+                        >
+                          {group.title}
+                        </p>
+                        <div className="space-y-0.5">
+                          {group.items.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => handleSelectNav(item.id)}
+                              className={`flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-1.5 text-sm font-medium ${
+                                activeView === item.id
+                                  ? 'bg-[#005F56]/12 text-[#005F56] font-semibold dark:bg-[#005F56]/30 dark:text-[#7DD6C9]'
+                                  : 'text-[#3E4947] dark:text-[#BDC9C6]'
+                              }`}
+                            >
+                              <item.icon className="h-4 w-4 shrink-0" />
+                              <span className="truncate">{item.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <p className="px-2 py-2 text-xs text-[#6F7977]">
+                      {tr('केही भेटिएन।', 'No matching item found.', 'کچھ نہیں ملا۔')}
+                    </p>
+                  )}
                 </div>
               </nav>
 
@@ -1511,6 +1682,9 @@ function WorkspaceShell() {
                 <QuranNepaliBookView onExitReader={() => setActiveView('dashboard')} />
               )}
               {activeView === 'islamic-education' && <IslamicEducationView />}
+              {activeView === 'namaz-guide' && (
+                <NamazGuideView onBack={() => setActiveView('dashboard')} />
+              )}
               {activeView === 'nepali-sign-language' && <NepaliSignLanguageView />}
               {activeView === 'nepali-calendar' && (
                 <NepaliCalendarView
@@ -1654,7 +1828,9 @@ function WorkspaceShell() {
               className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] sm:text-[11px] font-semibold ${
                 activeView === 'quran-nepali' ||
                 activeView === 'islamic-education' ||
+                activeView === 'namaz-guide' ||
                 activeView === 'amma-para' ||
+                activeView === 'urdu-qaida' ||
                 activeView === 'arabi-hindi-kosh'
                   ? 'text-[#005F56] dark:text-[#7DD6C9]'
                   : 'text-[#45645F] dark:text-[#889390]'

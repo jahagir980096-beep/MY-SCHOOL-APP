@@ -34,7 +34,7 @@ export const GlobalQuranHeaderPlayer: React.FC<GlobalQuranHeaderPlayerProps> = (
     });
   }, []);
 
-  if (!playback) return null;
+  if (!playback || !playback.backgroundPlay) return null;
   const isActive =
     playback.status === 'playing' ||
     playback.status === 'paused' ||

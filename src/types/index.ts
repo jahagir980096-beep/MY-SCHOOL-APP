@@ -537,6 +537,7 @@ export type ActiveView =
   | 'arabi-hindi-kosh'
   | 'quran-nepali'
   | 'islamic-education'
+  | 'namaz-guide'
   | 'download-center'
   | 'library'
   | 'pdf-loader'

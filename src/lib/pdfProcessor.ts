@@ -372,24 +372,39 @@ function countWords(text: string): number {
   return trimmed.split(/\s+/).filter(Boolean).length;
 }
 
+const tesseractWorkerCache = new Map<string, Promise<import('tesseract.js').Worker>>();
+
+async function getOrCreateTesseractWorker(code: string): Promise<import('tesseract.js').Worker> {
+  const existing = tesseractWorkerCache.get(code);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    const { createWorker } = await import('tesseract.js');
+    return await Promise.race([
+      createWorker(code),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Offline OCR language data unavailable')), 20_000)
+      ),
+    ]);
+  })();
+
+  tesseractWorkerCache.set(code, promise);
+  promise.catch(() => {
+    if (tesseractWorkerCache.get(code) === promise) {
+      tesseractWorkerCache.delete(code);
+    }
+  });
+  return promise;
+}
+
 export async function runOfflineTesseractOcr(
   input: HTMLCanvasElement | string,
   lang: 'eng' | 'eng+nep' | 'nep+eng' = 'eng'
 ): Promise<string> {
   const tryLang = async (code: string): Promise<string> => {
-    const { createWorker } = await import('tesseract.js');
-    const worker = await Promise.race([
-      createWorker(code),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Offline OCR language data unavailable')), 45_000)
-      ),
-    ]);
-    try {
-      const result = await worker.recognize(input);
-      return (result.data.text || '').trim();
-    } finally {
-      await worker.terminate();
-    }
+    const worker = await getOrCreateTesseractWorker(code);
+    const result = await worker.recognize(input);
+    return (result.data.text || '').trim();
   };
 
   try {
@@ -398,8 +413,7 @@ export async function runOfflineTesseractOcr(
     if (lang !== 'eng') {
       try {
         // Retry with English only as a final fallback so English/math pages still extract
-        const fallback = await tryLang('eng');
-        return fallback;
+        return await tryLang('eng');
       } catch {
         return '';
       }

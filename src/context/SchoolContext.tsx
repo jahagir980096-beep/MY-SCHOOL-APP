@@ -4,6 +4,7 @@ import {
   dbDelete,
   dbDeleteMany,
   dbGetAll,
+  dbGetByIndex,
   dbPut,
   dbPutMany,
   exportOfflineBackup,
@@ -3449,20 +3450,20 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [user, activeStudent, activeClassroom?.gradeNumber, effectiveRole, preferredLanguage, account]);
 
   const loadChaptersForBook = useCallback(async (bookId: string): Promise<Chapter[]> => {
-    const all = await dbGetAll<Chapter>('chapters');
-    const filtered = all
-      .filter((c) => c.bookId === bookId)
-      .sort((a, b) => a.chapterNumber - b.chapterNumber);
+    const filtered = (await dbGetByIndex<Chapter>('chapters', 'by_bookId', bookId)).sort(
+      (a, b) => a.chapterNumber - b.chapterNumber
+    );
     setChaptersByBook((prev) => ({ ...prev, [bookId]: filtered }));
     return filtered;
   }, []);
 
   const loadChunksForBooks = useCallback(async (bookIds: string[]): Promise<TextChunk[]> => {
     if (bookIds.length === 0) return [];
-    const set = new Set(bookIds);
-    const all = await dbGetAll<TextChunk>('chunks');
-    return all
-      .filter((c) => set.has(c.bookId))
+    const results = await Promise.all(
+      Array.from(new Set(bookIds)).map((id) => dbGetByIndex<TextChunk>('chunks', 'by_bookId', id))
+    );
+    return results
+      .flat()
       .sort((a, b) => a.pageNumber - b.pageNumber || a.chunkIndex - b.chunkIndex);
   }, []);
 

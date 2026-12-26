@@ -129,6 +129,7 @@ export interface QuranPlaybackState {
   errorMessage: string | null;
   isOnline: boolean;
   continuousMode: boolean; // true = auto-advance to next Ayah (full Surah playback)
+  backgroundPlay: boolean; // true = keep playing & show top header bar when leaving a Surah
 }
 
 export function getReciterById(reciterId: string): QuranReciter {
@@ -291,6 +292,7 @@ let state: QuranPlaybackState = {
   errorMessage: null,
   isOnline: initialOnline,
   continuousMode: true,
+  backgroundPlay: false,
 };
 
 const listeners = new Set<(s: QuranPlaybackState) => void>();
@@ -913,6 +915,10 @@ export function setQuranVoiceMode(mode: QuranVoiceMode): void {
     return;
   }
   emit({ voiceMode: mode });
+}
+
+export function setQuranBackgroundPlay(enabled: boolean): void {
+  emit({ backgroundPlay: enabled });
 }
 
 export function setQuranTranslationVoiceLang(lang: QuranTranslationVoiceLang): void {

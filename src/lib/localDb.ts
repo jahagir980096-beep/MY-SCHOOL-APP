@@ -23,7 +23,7 @@ import { getPdfFromIndexedDbOnly, listCachedPdfIds, savePdfLocally } from './off
 
 const DEFAULT_LOCAL_DB_NAME = 'my_smart_school_offline_db_v1';
 const ACTIVE_DB_SCOPE_KEY = 'my_smart_school_active_account_scope_v1';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 export type StoreName =
   | 'meta'
@@ -130,9 +130,13 @@ function openLocalDb(): Promise<IDBDatabase> {
     const req = indexedDB.open(dbName, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      for (const store of ALL_STORES) {
-        if (!db.objectStoreNames.contains(store)) {
-          db.createObjectStore(store, { keyPath: 'id' });
+      const tx = req.transaction;
+      for (const storeName of ALL_STORES) {
+        const store = db.objectStoreNames.contains(storeName)
+          ? tx?.objectStore(storeName)
+          : db.createObjectStore(storeName, { keyPath: 'id' });
+        if ((storeName === 'chunks' || storeName === 'chapters') && store && !store.indexNames.contains('by_bookId')) {
+          store.createIndex('by_bookId', 'bookId', { unique: false });
         }
       }
     };
@@ -273,6 +277,30 @@ export async function dbGetAll<T>(storeName: StoreName): Promise<T[]> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readonly');
     const req = tx.objectStore(storeName).getAll();
+    req.onsuccess = () => resolve((req.result as T[]) || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function dbGetByIndex<T>(
+  storeName: StoreName,
+  indexName: string,
+  value: IDBValidKey
+): Promise<T[]> {
+  const db = await openLocalDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const store = tx.objectStore(storeName);
+    if (!store.indexNames.contains(indexName)) {
+      const fallbackReq = store.getAll();
+      fallbackReq.onsuccess = () => {
+        const all = (fallbackReq.result as Array<Record<string, unknown>>) || [];
+        resolve(all.filter((row) => row[indexName.replace(/^by_/, '')] === value) as T[]);
+      };
+      fallbackReq.onerror = () => reject(fallbackReq.error);
+      return;
+    }
+    const req = store.index(indexName).getAll(value);
     req.onsuccess = () => resolve((req.result as T[]) || []);
     req.onerror = () => reject(req.error);
   });

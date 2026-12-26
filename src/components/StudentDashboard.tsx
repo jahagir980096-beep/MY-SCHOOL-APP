@@ -10,19 +10,27 @@ import {
   ClipboardCheck,
   Code2,
   Download,
+  FileUp,
   Flame,
   FlaskConical,
   Gamepad2,
+  Hand,
+  HardDrive,
+  Info,
   Keyboard,
+  Languages,
   MessageSquareText,
   Mic,
   Monitor,
   Play,
   Scale,
+  Search,
+  ShieldCheck,
   Sparkles,
   Square,
   Trophy,
   Volume2,
+  X,
 } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import {
@@ -104,6 +112,8 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   const [mathTableOpen, setMathTableOpen] = useState(false);
   const [selectedTableBase, setSelectedTableBase] = useState<number>(2);
   const [tableLang, setTableLang] = useState<StudyLanguage>(preferredLanguage);
+  const [dashboardQuery, setDashboardQuery] = useState('');
+  const [showAllShelfBooks, setShowAllShelfBooks] = useState(true);
 
   useEffect(() => {
     setTableLang(preferredLanguage);
@@ -128,22 +138,28 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
     const realBooks = books.filter(
       (b) => b.status !== 'archived' && !b.id.startsWith('book_starter_')
     );
-    const scoped = activeClassroom
-      ? realBooks.filter((b) => resolveItemClassroomId(b.classroomId) === activeClassroom.id)
-      : realBooks;
+    const scoped =
+      !showAllShelfBooks && activeClassroom
+        ? realBooks.filter((b) => resolveItemClassroomId(b.classroomId) === activeClassroom.id)
+        : realBooks;
+    const q = dashboardQuery.trim().toLowerCase();
+    const filtered = q
+      ? scoped.filter((b) => `${b.subjectName} ${b.title}`.toLowerCase().includes(q))
+      : scoped;
 
     const priorityScore = (b: Book): number => {
       const s = `${b.subjectName} ${b.title}`.toLowerCase();
       if (/nepali|नेपाली/.test(s)) return 1;
-      if (/english|अङ्ग्रेजी/.test(s)) return 2;
-      if (/math|गणित/.test(s)) return 3;
-      if (/serofero|सेरोफेरो|science|विज्ञान/.test(s)) return 4;
-      if (/social|सामाजिक/.test(s)) return 5;
+      if (/islamic|quran|amma|urdu|qaida|इस्लामिक|कुरआन/.test(s)) return 2;
+      if (/english|अङ्ग्रेजी/.test(s)) return 3;
+      if (/math|गणित/.test(s)) return 4;
+      if (/serofero|सेरोफेरो|science|विज्ञान/.test(s)) return 5;
+      if (/social|सामाजिक/.test(s)) return 6;
       return 10;
     };
 
-    return [...scoped].sort((a, b) => priorityScore(a) - priorityScore(b));
-  }, [books, activeClassroom]);
+    return [...filtered].sort((a, b) => priorityScore(a) - priorityScore(b));
+  }, [books, activeClassroom, showAllShelfBooks, dashboardQuery]);
 
   const primaryBook = useMemo(() => {
     if (activeClassBooks.length === 0) return null;
@@ -382,6 +398,141 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </button>
           </div>
         </div>
+      </section>
+
+      {/* ===================================================================== */}
+      {/* 1.5 QUICK SEARCH + UNIFIED QURAN & ALL TOOLS HUB (NOTHING HIDDEN)     */}
+      {/* ===================================================================== */}
+      <section className="mss-glass-card rounded-3xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg sm:text-xl font-bold text-[#181C1B] dark:text-white">
+              {tr('सबै सामग्री एउटै ठाउँमा (छिटो खोज्नुहोस्)', 'Quick Finder — Everything on Dashboard', 'تمام مواد ایک جگہ')}
+            </h2>
+            <p className="text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+              {tr('कुनै पनि किताब, कुरआन, इस्लामिक, पात्रो, खेल वा सेटिङ एक क्लिकमा खोल्नुहोस्', 'Open any book, Quran, Islamic, calendar, game, or setting in 1 tap', 'کوئی بھی کتاب یا ٹول ایک کلک میں کھولیں')}
+            </p>
+          </div>
+          <div className="relative w-full sm:w-72">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6F7977]" />
+            <input
+              type="text"
+              value={dashboardQuery}
+              onChange={(e) => setDashboardQuery(e.target.value)}
+              placeholder={tr('खोज्नुहोस्: कुरआन, नेपाली, पात्रो...', 'Search: Quran, Nepali, PDF...', 'تلاش کریں: قرآن، کتاب، کیلنڈر...')}
+              className="w-full rounded-xl border border-[#BDC9C6] bg-white py-2 pl-9 pr-8 text-xs sm:text-sm text-[#181C1B] placeholder:text-[#6F7977] focus:border-[#005F56] focus:outline-none dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-white"
+            />
+            {dashboardQuery && (
+              <button
+                type="button"
+                onClick={() => setDashboardQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6F7977] hover:text-[#181C1B] dark:hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {(() => {
+          const q = dashboardQuery.trim().toLowerCase();
+          const match = (label: string, kw: string) =>
+            !q || label.toLowerCase().includes(q) || kw.toLowerCase().includes(q);
+
+          const quranItems = [
+            { id: 'quran-nepali', label: tr('पवित्र कुरआन (नेपाली उच्चारण)', 'Holy Quran (Nepali Pron.)', 'قرآن مجید'), kw: 'quran surah para nepali pronunciation कुरआन सुरा उच्चारण', icon: BookOpen, onClick: () => setActiveView('quran-nepali') },
+            { id: 'amma-para', label: tr('अम्मा पारा (३०औँ)', 'Amma Para (Juz 30)', 'عمّ پارہ'), kw: 'amma para juz 30 अम्मा पारा', icon: BookMarked, onClick: () => setActiveView('amma-para') },
+            { id: 'namaz-guide', label: tr('नमाज तरिका र खुतबा', 'Namaz & Khutbah', 'نماز اور خطبہ'), kw: 'namaz sajda witr janaza taraweeh jummah khutbah नमाज खुतबा', icon: BookOpen, onClick: () => setActiveView('namaz-guide') },
+            { id: 'islamic-education', label: tr('इस्लामिक शिक्षा (१–१०)', 'Islamic Education', 'اسلامی تعلیم'), kw: 'islamic deen namaz dua इस्लामिक', icon: Sparkles, onClick: () => setActiveView('islamic-education') },
+            { id: 'urdu-qaida', label: tr('उर्दू · अलिफ बा कायदा', 'Urdu & Qaida', 'اردو قاعدہ'), kw: 'urdu qaida alif ba उर्दू कायदा', icon: BookOpen, onClick: () => handleOpenUrduCard('alif-ba') },
+            { id: 'arabi-hindi-kosh', label: tr('अरबी-नेपाली-उर्दू कोश', 'Arabi-Nepali-Urdu Kosh', 'عربی لغت'), kw: 'arabic kosh dictionary अरबी कोश', icon: Languages, onClick: () => setActiveView('arabi-hindi-kosh') },
+          ].filter((i) => match(i.label, i.kw));
+
+          const openGkOrTextGames = (mode: 'gk' | 'text-games' | 'gk-facts') => {
+            try {
+              sessionStorage.setItem('mss_games_launch_mode', mode);
+            } catch {
+              // ignore storage errors
+            }
+            setActiveView('games');
+          };
+
+          const quickTools = [
+            { id: 'unlimited-gk', label: tr('अनलिमिटेड सामान्य ज्ञान (GK)', 'Unlimited GK Quiz', 'عمومی علم'), kw: 'gk general knowledge quiz unlimited सामान्य ज्ञान', icon: Sparkles, onClick: () => openGkOrTextGames('gk') },
+            { id: 'text-games-420', label: tr('४२०+ टेक्स्ट गेमहरू', '420+ Text Games', '۴۲۰+ ٹیکسٹ گیمز'), kw: 'text games riddle unscramble quiz ४२० गेम पहेली', icon: Gamepad2, onClick: () => openGkOrTextGames('text-games') },
+            { id: 'gk-facts', label: tr('सामान्य ज्ञान नोट्स (टेक्स्ट)', 'GK Text Notes', 'معلومات'), kw: 'gk facts notes सामान्य ज्ञान नोट्स', icon: BookText, onClick: () => openGkOrTextGames('gk-facts') },
+            { id: 'library', label: tr('PDF पुस्तकालय', 'Book Library', 'کتب خانہ'), kw: 'library pdf book किताब पुस्तकालय', icon: BookOpen, onClick: () => setActiveView('library') },
+            { id: 'all-in-one-book', label: tr('अल इन वन बुक', 'All in One Book', 'آل ان ون'), kw: 'all in one book offline', icon: BookText, onClick: () => setActiveView('all-in-one-book') },
+            { id: 'download-center', label: tr('डाउनलोड केन्द्र', 'Download Hub', 'ڈاؤن لوڈ'), kw: 'download offline hub डाउनलोड', icon: HardDrive, onClick: () => setActiveView('download-center') },
+            { id: 'hello-english', label: tr('Hello English', 'Hello English', 'ہیلو انگلش'), kw: 'english speaking hello', icon: Mic, onClick: () => setActiveView('hello-english') },
+            { id: 'grammar', label: tr('ग्रामर (ने·EN)', 'Grammar', 'گرامر'), kw: 'grammar vyakaran tense', icon: BookText, onClick: () => setActiveView('grammar') },
+            { id: 'dictionary', label: tr('शब्दकोश', 'Dictionary', 'لغت'), kw: 'dictionary shabdkosh word', icon: BookMarked, onClick: () => setActiveView('dictionary') },
+            { id: 'computer', label: tr('कम्प्युटर / टाइपिङ', 'Computer & Typing', 'کمپیوٹر'), kw: 'computer coding typing', icon: Monitor, onClick: () => setActiveView('computer') },
+            { id: 'science-knowledge', label: tr('विज्ञान केन्द्र', 'Science Hub', 'سائنس'), kw: 'science vigyan', icon: FlaskConical, onClick: () => setActiveView('science-knowledge') },
+            { id: 'games', label: tr('खेल र गणित (१,२००+)', 'Games Arena', 'گیمز'), kw: 'games math fun sports खेल', icon: Gamepad2, onClick: () => setActiveView('games') },
+            { id: 'nepali-calendar', label: tr('नेपाली पात्रो र बिदा', 'Nepali Calendar', 'کیلنڈر'), kw: 'calendar patro holiday पात्रो बिदा', icon: Calendar, onClick: () => setActiveView('nepali-calendar') },
+            { id: 'nepali-sign-language', label: tr('सांकेतिक भाषा (NSL)', 'Sign Language', 'اشاراتی زبان'), kw: 'sign language nsl सांकेतिक', icon: Hand, onClick: () => setActiveView('nepali-sign-language') },
+            { id: 'nepal-sambidhan', label: tr('नेपाल संविधान २०७२', 'Constitution 2072', 'آئین نیپال'), kw: 'sambidhan constitution law', icon: Scale, onClick: () => setActiveView('nepal-sambidhan') },
+            { id: 'homework', label: tr('गृहकार्य', 'Homework', 'ہوم ورک'), kw: 'homework task गृहकार्य', icon: ClipboardCheck, onClick: () => setActiveView('homework') },
+            { id: 'exams', label: tr('क्विज र अभ्यास', 'Practice & Quiz', 'کوئز'), kw: 'exam quiz test practice', icon: Trophy, onClick: () => setActiveView('exams') },
+            { id: 'pdf-loader', label: tr('PDF अपलोड', 'Upload PDF', 'پی ڈی ایف اپ لوڈ'), kw: 'upload pdf load book', icon: FileUp, onClick: () => setActiveView('pdf-loader') },
+            { id: 'parent', label: tr('अभिभावक / सेटिङ', 'Parent & Settings', 'ترتیبات'), kw: 'parent settings admin backup pin सेटिङ', icon: ShieldCheck, onClick: () => setActiveView('parent') },
+            { id: 'about', label: tr('एप बारे', 'About App', 'ایپ کے بارے میں'), kw: 'about info version developer', icon: Info, onClick: () => setActiveView('about') },
+          ].filter((i) => match(i.label, i.kw));
+
+          return (
+            <div className="space-y-3">
+              {quranItems.length > 0 && (
+                <div className="space-y-2 rounded-2xl border border-[#005F56]/25 bg-[#005F56]/5 p-3 dark:border-[#7DD6C9]/25 dark:bg-[#005F56]/15">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#005F56] dark:text-[#7DD6C9]">
+                    {tr('कुरआन र इस्लामिक केन्द्र (सबै एउटै ठाउँमा)', 'Quran & Islamic Hub (All Together)', 'قرآن اور اسلامی مرکز')}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {quranItems.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={item.onClick}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-[#005F56] shadow-xs ring-1 ring-[#005F56]/20 transition hover:bg-[#005F56] hover:text-white dark:bg-[#1C2120] dark:text-[#7DD6C9] dark:ring-[#7DD6C9]/30 dark:hover:bg-[#7DD6C9] dark:hover:text-[#003732]"
+                      >
+                        <item.icon className="h-3.5 w-3.5 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {quickTools.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#6F7977] dark:text-[#899390]">
+                    {tr('सबै किताब, विषय र सेटिङहरू', 'All Books, Subjects & Settings', 'تمام کتابیں، مضامین اور ترتیبات')}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {quickTools.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={item.onClick}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#BDC9C6]/80 bg-white px-3 py-1.5 text-xs font-semibold text-[#181C1B] transition hover:border-[#005F56] hover:text-[#005F56] dark:border-[#3E4947] dark:bg-[#1C2120] dark:text-[#DFE3E1] dark:hover:border-[#7DD6C9] dark:hover:text-[#7DD6C9]"
+                      >
+                        <item.icon className="h-3.5 w-3.5 shrink-0 text-[#005F56] dark:text-[#7DD6C9]" />
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {quranItems.length === 0 && quickTools.length === 0 && (
+                <p className="text-xs text-[#6F7977]">
+                  {tr('खोजिएको सामग्री भेटिएन।', 'No matching tool found.', 'کچھ نہیں ملا۔')}
+                </p>
+              )}
+            </div>
+          );
+        })()}
       </section>
 
       {/* ===================================================================== */}
@@ -627,14 +778,40 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-xl font-bold text-[#181C1B] dark:text-white">
-              {tr(`${gradeLabel} का वास्तविक PDF किताबहरू`, `${gradeLabel} PDF Textbooks`, `${gradeLabel} کی کتابیں`)}
+              {showAllShelfBooks
+                ? tr('सबै किताबहरूको शेल्फ (नेपाली · इस्लामिक · सबै कक्षा)', 'All Books Shelf (Nepali, Islamic & All Classes)', 'تمام کتابوں کا شیلف')
+                : tr(`${gradeLabel} का वास्तविक PDF किताबहरू`, `${gradeLabel} PDF Textbooks`, `${gradeLabel} کی کتابیں`)}
             </h2>
             <p className="text-xs text-[#3E4947] dark:text-[#BDC9C6]">
               {tr('तुरुन्तै पढ्न कुनै पनि किताबमा थिच्नुहोस्', 'Tap any textbook to open the offline PDF reader', 'پڑھنے کے لیے کتاب منتخب کریں')}
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl border border-[#BDC9C6] bg-[#EBEFED] p-0.5 dark:border-[#3E4947] dark:bg-[#262B2A]">
+              <button
+                type="button"
+                onClick={() => setShowAllShelfBooks(true)}
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                  showAllShelfBooks
+                    ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                    : 'text-[#3E4947] dark:text-[#BDC9C6]'
+                }`}
+              >
+                {tr('सबै किताबहरू', 'All Books', 'تمام کتابیں')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAllShelfBooks(false)}
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                  !showAllShelfBooks
+                    ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                    : 'text-[#3E4947] dark:text-[#BDC9C6]'
+                }`}
+              >
+                {gradeLabel}
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => setActiveView('download-center')}
