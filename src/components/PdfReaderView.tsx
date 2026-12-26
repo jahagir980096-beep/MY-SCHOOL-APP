@@ -112,6 +112,26 @@ function rememberPageText(key: string, text: string) {
   }
 }
 
+/**
+ * Safely detects classic browser Tesseract.js Devanagari OCR glitches
+ * (e.g., decorative icons turned into "@", broken ASCII pairs like "IY" next to Nepali,
+ * or stray closing quotes attached to a lone Devanagari consonant like "र”")
+ * so users get a 1-tap hint to rescan cleanly with Gemini Vision without deleting data.
+ */
+function looksLikeCorruptedOcrText(text: string): boolean {
+  if (!text || text.length < 18) return false;
+  const devMatches = text.match(/[\u0900-\u097F]/g);
+  if (!devMatches || devMatches.length < 12) return false;
+  let score = 0;
+  if (/(?:^|\n)\s*[@#%&*~$^|]+\s*[\u0900-\u097F\u0966-\u096F\d]/.test(text)) score += 2;
+  if (/(?:^|[\s\n])[A-Z]{2,3}\s+[\u0900-\u097F]{2,}/.test(text) && !/\b(?:CDC|PDF|ISBN|URL|WWW|SMS|ATM|PIN|OK|TV|FM|AM|PM|ID|NO)\b/.test(text)) {
+    score += 2;
+  }
+  if (/[\u0905-\u0939][”"»]\s+[\u0900-\u097F]/.test(text)) score += 2;
+  if (/[\u0900-\u097F][|\\{}<>~`^][\u0900-\u097F]/.test(text)) score += 1;
+  return score >= 2;
+}
+
 interface OfflineLookupResult {
   term: string;
   pronunciation: string;
@@ -649,6 +669,38 @@ export const PdfReaderView: React.FC = () => {
           }
         } else if (needsPhotoRender) {
           const photoCacheKey = `${book.id}_${safePage}_${rotation}_hq`;
+          const renderPhotoForCache = async (targetPage: number): Promise<string | null> => {
+            const pKey = `${book.id}_${targetPage}_${rotation}_hq`;
+            const hit = pagePhotoCacheRef.current.get(pKey);
+            if (hit) return hit;
+            const pg = targetPage === safePage ? page : await pdfDoc.getPage(targetPage);
+            if (cancelled) return null;
+            const baseVp = pg.getViewport({ scale: 1, rotation });
+            const targetW = 1080;
+            const snapScale = Math.max(0.95, Math.min(2.0, targetW / Math.max(1, baseVp.width)));
+            const snapVp = pg.getViewport({ scale: snapScale, rotation });
+            const offCanvas = document.createElement('canvas');
+            const task = renderPdfPageToCanvas({
+              page: pg,
+              canvas: offCanvas,
+              viewport: snapVp,
+              requestedDpr: 1,
+              setCssSize: false,
+            });
+            if (targetPage === safePage) {
+              localRenderTask = task;
+            }
+            await task.promise;
+            if (cancelled) return null;
+            const url = offCanvas.toDataURL('image/jpeg', 0.82);
+            if (pagePhotoCacheRef.current.size >= 24) {
+              const oldestPhotoKey = pagePhotoCacheRef.current.keys().next().value;
+              if (oldestPhotoKey) pagePhotoCacheRef.current.delete(oldestPhotoKey);
+            }
+            pagePhotoCacheRef.current.set(pKey, url);
+            return url;
+          };
+
           const cached = pagePhotoCacheRef.current.get(photoCacheKey);
           if (cached) {
             if (!cancelled) {
@@ -661,31 +713,22 @@ export const PdfReaderView: React.FC = () => {
               setLivePagePhotoUrl(null);
               setRenderingPagePhoto(true);
             }
-            const baseVp = page.getViewport({ scale: 1, rotation });
-            const targetW = 1280;
-            const snapScale = Math.max(1.0, Math.min(2.2, targetW / Math.max(1, baseVp.width)));
-            const snapVp = page.getViewport({ scale: snapScale, rotation });
-            const offCanvas = document.createElement('canvas');
-
-            localRenderTask = renderPdfPageToCanvas({
-              page,
-              canvas: offCanvas,
-              viewport: snapVp,
-              requestedDpr: 1,
-              setCssSize: false,
-            });
-            await localRenderTask.promise;
-
-            if (!cancelled) {
-              const url = offCanvas.toDataURL('image/jpeg', 0.92);
-              // Cap photo cache size to avoid memory bloat on mobile devices
-              if (pagePhotoCacheRef.current.size >= 20) {
-                const oldestPhotoKey = pagePhotoCacheRef.current.keys().next().value;
-                if (oldestPhotoKey) pagePhotoCacheRef.current.delete(oldestPhotoKey);
-              }
-              pagePhotoCacheRef.current.set(photoCacheKey, url);
+            const url = await renderPhotoForCache(safePage);
+            if (!cancelled && url) {
               setLivePagePhotoUrl(url);
               setRenderingPagePhoto(false);
+            }
+          }
+
+          // Silently pre-render next page photo so flipping forward in Photo + Text mode is instant
+          if (!cancelled && safePage < pdfDoc.numPages) {
+            const nextKey = `${book.id}_${safePage + 1}_${rotation}_hq`;
+            if (!pagePhotoCacheRef.current.has(nextKey)) {
+              window.setTimeout(() => {
+                if (!cancelled) {
+                  void renderPhotoForCache(safePage + 1).catch(() => {});
+                }
+              }, 160);
             }
           }
         }
@@ -1128,7 +1171,7 @@ export const PdfReaderView: React.FC = () => {
       if (!dataUrl && pdfDoc) {
         const page = await pdfDoc.getPage(safePage);
         const baseVp = page.getViewport({ scale: 1, rotation });
-        const snapScale = Math.max(1.0, Math.min(2.0, 1280 / Math.max(1, baseVp.width)));
+        const snapScale = Math.max(0.95, Math.min(2.0, 1080 / Math.max(1, baseVp.width)));
         const snapVp = page.getViewport({ scale: snapScale, rotation });
         const offCanvas = document.createElement('canvas');
         const task = renderPdfPageToCanvas({
@@ -1139,7 +1182,7 @@ export const PdfReaderView: React.FC = () => {
           setCssSize: false,
         });
         await task.promise;
-        dataUrl = offCanvas.toDataURL('image/jpeg', 0.9);
+        dataUrl = offCanvas.toDataURL('image/jpeg', 0.8);
       }
 
       if (!dataUrl || !dataUrl.includes(',')) {
@@ -1151,54 +1194,70 @@ export const PdfReaderView: React.FC = () => {
       }
 
       let cleanText = '';
+      let usedOnlineGemini = false;
+      let onlineErrorMessage = '';
+      const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
 
-      // 1. Try server-side Gemini Vision OCR first when online (fast & accurate for Nepali Devanagari)
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      // 1. Server-side Gemini Vision OCR when online (accurate for Nepali Devanagari conjuncts & matras)
+      if (isOnline) {
+        const [meta, imageBase64] = dataUrl.split(',', 2);
+        const mimeType = meta.includes('image/png') ? 'image/png' : 'image/jpeg';
+        const controller = new AbortController();
+        // Allow enough time for mobile upload + Gemini Vision (server finishes within ~21s max)
+        const timer = window.setTimeout(() => controller.abort(), 22_000);
         try {
-          const [meta, imageBase64] = dataUrl.split(',', 2);
-          const mimeType = meta.includes('image/png') ? 'image/png' : 'image/jpeg';
-          const controller = new AbortController();
-          const timer = window.setTimeout(() => controller.abort(), 4_000);
-          try {
-            const resp = await fetch(resolveApiUrl('/api/ai/extract-page-text'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                imageBase64,
-                mimeType,
-                pageNumber: safePage,
-                language: isNe ? 'ne' : 'both',
-              }),
-              signal: controller.signal,
-            });
-            if (resp.ok) {
-              const data = (await resp.json().catch(() => ({}))) as { text?: string };
-              if (data.text?.trim()) {
-                cleanText = data.text.trim();
-              }
-            }
-          } finally {
-            window.clearTimeout(timer);
+          const resp = await fetch(resolveApiUrl('/api/ai/extract-page-text'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              imageBase64,
+              mimeType,
+              pageNumber: safePage,
+              language: isNe ? 'ne' : 'both',
+            }),
+            signal: controller.signal,
+          });
+          const data = (await resp.json().catch(() => ({}))) as { text?: string; error?: string };
+          if (resp.ok && data.text?.trim()) {
+            cleanText = data.text.trim();
+            usedOnlineGemini = true;
+          } else {
+            onlineErrorMessage =
+              data.error ||
+              (isNe
+                ? 'अनलाइन टेक्स्ट रिडर अहिले व्यस्त छ। कृपया केही बेरमा फेरि प्रयास गर्नुहोस् वा मूल फोटोबाट पढ्नुहोस्।'
+                : 'Online text reader is temporarily unavailable. Please retry shortly or read directly from the book photo.');
           }
-        } catch {
-          // Fall through seamlessly to built-in client-side Tesseract OCR
+        } catch (err) {
+          onlineErrorMessage =
+            err instanceof Error && err.name === 'AbortError'
+              ? isNe
+                ? 'इन्टरनेट ढिलो भएकोले समय सकियो। कृपया फेरि "फोटोबाट टेक्स्ट" थिच्नुहोस्।'
+                : 'Request timed out on slow internet. Please try again.'
+              : isNe
+                ? 'अनलाइन टेक्स्ट रिडरसँग जडान हुन सकेन। कृपया मूल फोटो वा Full PDF हेर्नुहोस्।'
+                : 'Could not reach the online text reader. Please read directly from the page photo.';
+        } finally {
+          window.clearTimeout(timer);
         }
       }
 
-      // 2. Client-side Tesseract.js OCR fallback (works on Cloudflare static host, APK, EXE & offline!)
-      if (!cleanText) {
+      // 2. Offline-only Tesseract fallback (never run while online so it never freezes mobile or saves garbled Nepali!)
+      if (!cleanText && !isOnline) {
         cleanText = await runOfflineTesseractOcr(dataUrl, isNe ? 'nep+eng' : 'eng+nep');
       }
 
       if (!cleanText) {
         throw new Error(
-          isNe
-            ? 'यस पृष्ठको फोटोबाट टेक्स्ट पढ्न सकिएन।'
-            : 'Could not extract text from this page photo.'
+          onlineErrorMessage ||
+            (isNe
+              ? 'यस पृष्ठको फोटोबाट टेक्स्ट पढ्न सकिएन।'
+              : 'Could not extract text from this page photo.')
         );
       }
 
-      if (user) {
+      // Persist only verified online Gemini text so rough offline OCR never locks out clean text permanently
+      if (user && usedOnlineGemini) {
         await saveManualPageTextOffline({
           book,
           pageNumber: safePage,
@@ -1221,13 +1280,17 @@ export const PdfReaderView: React.FC = () => {
           approvedPack: currentApprovedPack,
         })
       );
-      if (user) {
+      if (user && usedOnlineGemini) {
         await refreshAllData();
       }
       showToast(
-        isNe
-          ? `पृष्ठ ${safePage} को टेक्स्ट निकालियो र सेभ गरियो।`
-          : `Page ${safePage} text extracted and ready.`
+        usedOnlineGemini
+          ? isNe
+            ? `पृष्ठ ${safePage} को सफा टेक्स्ट निकालियो र सेभ गरियो।`
+            : `Page ${safePage} clean text extracted and saved.`
+          : isNe
+            ? `अफलाइन मोड: अस्थायी टेक्स्ट देखाइयो। अनलाइन भएपछि फेरि सफा गर्नुहोस्।`
+            : 'Offline preview only. Re-scan when online for accurate Nepali text.'
       );
     } catch (err) {
       const msg =
@@ -1923,6 +1986,25 @@ export const PdfReaderView: React.FC = () => {
                             {pageOcrError}
                           </div>
                         )}
+
+                        {cleanParagraphs.length > 0 &&
+                          !extractingPageOcr &&
+                          looksLikeCorruptedOcrText(pageExtractedText) && (
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
+                              <span className="font-medium">
+                                {isNe
+                                  ? 'पुरानो स्क्यान टेक्स्टमा अक्षर बिग्रिएको देखिन्छ।'
+                                  : 'Saved scan text looks garbled.'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleExtractPageTextFromPhoto()}
+                                className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                              >
+                                {isNe ? 'फेरि सफा गर्नुहोस्' : 'Re-scan Cleanly'}
+                              </button>
+                            </div>
+                          )}
 
                         {loadingCompanionText && cleanParagraphs.length === 0 ? (
                           <div className="flex h-48 flex-col items-center justify-center gap-2 text-slate-400">

@@ -1923,13 +1923,26 @@ function computeSequenceItemTimestampsFromWav(
 
 async function playBatchedChunkWithGoogleVoice(params: {
   chunk: SequenceChunk;
+  nextChunk?: SequenceChunk | null;
   rate: number;
   mySession: number;
   sequenceId: string | null;
   hasMoreChunks: boolean;
+  speechStyle?: 'default' | 'spoken_arabic_local';
+  voiceName?: OnlineVoiceName;
   onItemStart?: (index: number, item: SpeechSequenceItem) => void;
 }): Promise<boolean> {
-  const { chunk, rate, mySession, sequenceId, hasMoreChunks, onItemStart } = params;
+  const {
+    chunk,
+    nextChunk = null,
+    rate,
+    mySession,
+    sequenceId,
+    hasMoreChunks,
+    speechStyle = 'default',
+    voiceName,
+    onItemStart,
+  } = params;
   if (mySession !== speakSessionId || chunk.items.length === 0) return false;
 
   clearVoiceTimers();
@@ -1951,9 +1964,20 @@ async function playBatchedChunkWithGoogleVoice(params: {
     engine: 'online_tts',
   });
 
-  const audioBase64 = await fetchGoogleGeminiTtsBase64(chunk.combinedText, chunk.language);
+  const audioBase64 = await fetchGoogleGeminiTtsBase64(chunk.combinedText, chunk.language, {
+    speechStyle,
+    voiceName,
+  });
   if (mySession !== speakSessionId) return false;
   if (!audioBase64) return false;
+
+  // Prefetch the very next batch in the background right now while this batch plays
+  if (nextChunk) {
+    void fetchGoogleGeminiTtsBase64(nextChunk.combinedText, nextChunk.language, {
+      speechStyle,
+      voiceName,
+    });
+  }
 
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
@@ -2077,6 +2101,8 @@ export async function speakSequenceHybrid(params: {
   sequenceId?: string;
   rate?: number;
   pauseBetweenMs?: number;
+  speechStyle?: 'default' | 'spoken_arabic_local';
+  voiceName?: OnlineVoiceName;
   onItemStart?: (index: number, item: SpeechSequenceItem) => void;
   onComplete?: () => void;
 }): Promise<void> {
@@ -2085,6 +2111,8 @@ export async function speakSequenceHybrid(params: {
     startIndex = 0,
     sequenceId = null,
     pauseBetweenMs = 260,
+    speechStyle = 'default',
+    voiceName,
     onItemStart,
     onComplete,
   } = params;
@@ -2113,7 +2141,8 @@ export async function speakSequenceHybrid(params: {
     if (mySession !== speakSessionId) return;
 
     const chunk = chunks[cIdx];
-    const hasMoreChunks = cIdx + 1 < chunks.length;
+    const nextChunk = cIdx + 1 < chunks.length ? chunks[cIdx + 1] : null;
+    const hasMoreChunks = Boolean(nextChunk);
     const effectiveRate =
       typeof params.rate === 'number' ? params.rate : getVoiceSettings().rate;
 
@@ -2121,10 +2150,13 @@ export async function speakSequenceHybrid(params: {
     if (useGoogle) {
       playedWithGoogle = await playBatchedChunkWithGoogleVoice({
         chunk,
+        nextChunk,
         rate: effectiveRate,
         mySession,
         sequenceId,
         hasMoreChunks,
+        speechStyle,
+        voiceName,
         onItemStart,
       });
     }

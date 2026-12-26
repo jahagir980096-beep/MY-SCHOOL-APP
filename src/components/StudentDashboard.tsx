@@ -447,6 +447,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             { id: 'islamic-education', label: tr('इस्लामिक शिक्षा (१–१०)', 'Islamic Education', 'اسلامی تعلیم'), kw: 'islamic deen namaz dua इस्लामिक', icon: Sparkles, onClick: () => setActiveView('islamic-education') },
             { id: 'urdu-qaida', label: tr('उर्दू · अलिफ बा कायदा', 'Urdu & Qaida', 'اردو قاعدہ'), kw: 'urdu qaida alif ba उर्दू कायदा', icon: BookOpen, onClick: () => handleOpenUrduCard('alif-ba') },
             { id: 'arabi-hindi-kosh', label: tr('अरबी-नेपाली-उर्दू कोश', 'Arabi-Nepali-Urdu Kosh', 'عربی لغت'), kw: 'arabic kosh dictionary अरबी कोश', icon: Languages, onClick: () => setActiveView('arabi-hindi-kosh') },
+            { id: 'arabic-counting', label: tr('अरबी गन्ती १–१००० (आवाज)', 'Arabic Counting 1–1000', 'عربی گنتی ۱–۱۰۰۰'), kw: 'arabic counting ginti ganti number wahad itnen talata गन्ती गिनती گنتی वाहद इत्नेन', icon: Volume2, onClick: () => setActiveView('arabic-counting') },
           ].filter((i) => match(i.label, i.kw));
 
           const openGkOrTextGames = (mode: 'gk' | 'text-games' | 'gk-facts') => {

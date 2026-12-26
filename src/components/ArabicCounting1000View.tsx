@@ -24,11 +24,11 @@ import {
 } from '../lib/arabicCountingData';
 import {
   ONLINE_VOICE_OPTIONS,
-  getVoiceState,
-  prefetchTtsAudio,
+  speakSequenceHybrid,
   speakTextHybrid,
   stopSpeaking,
   type OnlineVoiceName,
+  type SpeechSequenceItem,
 } from '../lib/voiceAndAi';
 import { useSchool } from '../context/SchoolContext';
 
@@ -174,7 +174,7 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
     [arabicStyle, arabicVoice, speakingId]
   );
 
-  // Continuous sequential playback (1 -> 2 -> 3 -> 4 -> ...) until user taps Stop
+  // Continuous batched sequential playback (12 numbers per seamless clip with background prefetch)
   const startSequentialArabicPlay = useCallback(
     async (
       queue: readonly ArabicCountingEntry[],
@@ -193,67 +193,51 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
       const speechStyle = isSpoken ? 'spoken_arabic_local' : 'default';
       const tag = options?.tag ?? 'row';
 
-      for (let i = safeStart; i < queue.length; i++) {
-        if (autoPlaySeqRef.current !== seqId) break;
-        const entry = queue[i];
-        const id = `${tag}_${entry.value}`;
+      const items: SpeechSequenceItem[] = queue.map((entry) => ({
+        id: `${tag}_${entry.value}`,
+        text: isSpoken ? entry.spokenArabicWord : entry.arabicWord,
+        language: 'ar',
+        romanFallback: isSpoken ? entry.spokenRoman : undefined,
+      }));
 
-        setAutoPlayCurrentVal(entry.value);
-        setSpeakingId(id);
-
-        if (options?.syncFocusCard) {
-          setFocusNumber(entry.value);
-        }
-        const lessonIdx = Math.floor((entry.value - 1) / 100);
-        if (!searchQuery.trim()) {
-          setSelectedLessonIdx(lessonIdx);
-        }
-
-        // Smoothly scroll active card into view in list mode
-        if (!options?.syncFocusCard) {
-          window.requestAnimationFrame(() => {
-            cardRefs.current.get(entry.value)?.scrollIntoView({
-              behavior: 'smooth',
-              block: 'nearest',
+      await speakSequenceHybrid({
+        items,
+        startIndex: safeStart,
+        sequenceId: `arabic-counting-${tag}-${seqId}`,
+        rate: 1.0,
+        pauseBetweenMs: 120,
+        speechStyle,
+        voiceName: arabicVoice,
+        onItemStart: (idx) => {
+          if (autoPlaySeqRef.current !== seqId) return;
+          const entry = queue[idx];
+          if (!entry) return;
+          setAutoPlayCurrentVal(entry.value);
+          setSpeakingId(`${tag}_${entry.value}`);
+          if (options?.syncFocusCard) {
+            setFocusNumber(entry.value);
+          }
+          if (!searchQuery.trim()) {
+            const lessonIdx = Math.floor((entry.value - 1) / 100);
+            setSelectedLessonIdx(lessonIdx);
+          }
+          if (!options?.syncFocusCard) {
+            window.requestAnimationFrame(() => {
+              cardRefs.current.get(entry.value)?.scrollIntoView({
+                behavior: 'smooth',
+                block: 'nearest',
+              });
             });
-          });
-        }
-
-        // Prefetch the very next number in the background for seamless 1 -> 2 -> 3 flow
-        const nextEntry = queue[i + 1];
-        if (nextEntry) {
-          prefetchTtsAudio({
-            text: isSpoken ? nextEntry.spokenArabicWord : nextEntry.arabicWord,
-            language: 'ar',
-            speechStyle,
-            voiceName: arabicVoice,
-          });
-        }
-
-        await speakTextHybrid({
-          text: isSpoken ? entry.spokenArabicWord : entry.arabicWord,
-          language: 'ar',
-          rate: 1.0,
-          activeId: id,
-          romanFallback: isSpoken ? entry.spokenRoman : undefined,
-          speechStyle,
-          voiceName: arabicVoice,
-        });
-
-        if (autoPlaySeqRef.current !== seqId) break;
-
-        // If playback failed (e.g. offline or quota hit), stop cleanly instead of silently racing
-        if (getVoiceState().lastError) {
-          break;
-        }
-
-        // Natural brief pause between spoken numbers
-        if (i < queue.length - 1) {
-          await new Promise<void>((resolve) => {
-            window.setTimeout(resolve, 350);
-          });
-        }
-      }
+          }
+        },
+        onComplete: () => {
+          if (autoPlaySeqRef.current === seqId) {
+            setIsAutoPlaying(false);
+            setAutoPlayCurrentVal(null);
+            setSpeakingId(null);
+          }
+        },
+      });
 
       if (autoPlaySeqRef.current === seqId) {
         setIsAutoPlaying(false);

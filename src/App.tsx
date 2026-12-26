@@ -80,6 +80,7 @@ import { QuranNepaliBookView } from './components/QuranNepaliBookView';
 import { IslamicEducationView } from './components/IslamicEducationView';
 import { NamazGuideView } from './components/NamazGuideView';
 import { ArabiHindiKoshView } from './components/ArabiHindiKoshView';
+import { ArabicCounting1000View } from './components/ArabicCounting1000View';
 import { EducationDownloadCenterView } from './components/EducationDownloadCenterView';
 import { GrammarStudioView } from './components/GrammarStudioView';
 import { NepaliSignLanguageView } from './components/NepaliSignLanguageView';
@@ -401,6 +402,13 @@ function WorkspaceShell() {
       group: 'quran',
       keywords: 'arabic arabi kosh dictionary उर्दू अरबी',
     },
+    {
+      id: 'arabic-counting',
+      label: tr('अरबी गन्ती १–१००० (वाहद, इत्नेन...)', 'Arabic Counting 1–1000 (Wahad, Itnen...)', 'عربی گنتی ۱–۱۰۰۰'),
+      icon: Languages,
+      group: 'quran',
+      keywords: 'arabic counting ginti ganti number wahad wahid itnen talata arabi गन्ती अरबी गिनती گنتی वाहद इत्नेन',
+    },
 
     // 2. Core Study & Books
     {
@@ -714,6 +722,11 @@ function WorkspaceShell() {
       'नमाज गाइड, दुआ, खुत्बा र सना (अफलाइन · अरबी/नेपाली/उर्दू)',
       'Namaz Guide, Duas, Khutbah & Sana (Offline)',
       'نماز گائیڈ، دعائیں، خطبہ اور ثناء (مکمل آف لائن)'
+    ),
+    'arabic-counting': tr(
+      'अरबी गन्ती सिकाइ (१–१००० · बोलचाल र मानक आवाज)',
+      'Arabic Counting 1–1000 (Spoken & Standard Audio)',
+      'عربی گنتی ۱–۱۰۰۰ (آواز کے ساتھ)'
     ),
     'nepali-sign-language': tr(
       'विशेष शिक्षा — नेपाली सांकेतिक भाषा (NSL)',
@@ -1678,6 +1691,9 @@ function WorkspaceShell() {
               {activeView === 'arabi-hindi-kosh' && (
                 <ArabiHindiKoshView onBack={() => setActiveView('islamic-education')} />
               )}
+              {activeView === 'arabic-counting' && (
+                <ArabicCounting1000View onBack={() => setActiveView('dashboard')} />
+              )}
               {activeView === 'quran-nepali' && (
                 <QuranNepaliBookView onExitReader={() => setActiveView('dashboard')} />
               )}
@@ -1838,7 +1854,8 @@ function WorkspaceShell() {
                 activeView === 'namaz-guide' ||
                 activeView === 'amma-para' ||
                 activeView === 'urdu-qaida' ||
-                activeView === 'arabi-hindi-kosh'
+                activeView === 'arabi-hindi-kosh' ||
+                activeView === 'arabic-counting'
                   ? 'text-[#005F56] dark:text-[#7DD6C9]'
                   : 'text-[#45645F] dark:text-[#889390]'
               }`}

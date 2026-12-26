@@ -535,6 +535,7 @@ export type ActiveView =
   | 'urdu-qaida'
   | 'amma-para'
   | 'arabi-hindi-kosh'
+  | 'arabic-counting'
   | 'quran-nepali'
   | 'islamic-education'
   | 'namaz-guide'

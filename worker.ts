@@ -1078,7 +1078,7 @@ async function handleEdgeAiTts(
         language,
         bcp47Language,
         provider: 'google-gemini',
-        model: speechStyle === 'spoken_arabic_local' ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts',
+        model: 'gemini-3.8-flash-lite-tts',
         voiceName,
         cached: true,
       });
@@ -1117,7 +1117,7 @@ async function handleEdgeAiTts(
 
     const style =
       speechStyle === 'spoken_arabic_local' && language === 'ar'
-        ? 'Natural everyday spoken Arabic by a real warm human speaker in relaxed daily conversation (casual local Gulf/everyday Arabic accent, e.g. wahad, itnen, talata, arba, khamsa). NOT robotic, NOT stiff formal newsreader, NOT slow Quran recitation. Speak ONLY the given number once clearly, naturally, and warmly, then stop immediately.'
+        ? 'Natural everyday spoken Arabic by a real warm human speaker in relaxed daily conversation (casual local Gulf/everyday Arabic accent, e.g. wahad, itnen, talata, arba, khamsa). NOT robotic, NOT stiff formal newsreader, NOT slow Quran recitation. Count briskly, smoothly, and steadily at a quick natural human pace with only a very short crisp beat at each ۔ mark, then stop immediately.'
         : language === 'ne'
           ? 'Studio-clean, razor-sharp, natural native Nepali speaker (शुद्ध नेपाली भाषा, no Hindi accent). Speak clearly with distinct consonants and vowels, calm warm teacher tone, clean silence between sentences, zero mumbling, steady natural pace, and a crisp pause at each । mark.'
           : language === 'ur'
@@ -1126,11 +1126,8 @@ async function handleEdgeAiTts(
               ? 'Studio-clean, respectful Arabic teacher reciting Arabic letters, words and ayat distinctly with accurate Makhraj, steady pacing, and a brief clear pause at each ۔ mark.'
               : 'Studio-clean, crystal-clear, warm English teacher with crisp enunciation, zero mumbling, steady natural pacing, and clean pauses at punctuation.';
 
-    // Use flagship expressive voice model first for natural spoken Arabic counting; keep lite-first default elsewhere
-    const ttsModels =
-      speechStyle === 'spoken_arabic_local'
-        ? (['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const)
-        : (['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const);
+    // Fast low-latency model first (saves ~1.3s+ per clip for smooth brisk counting), flagship fallback (unless 429 quota hit)
+    const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
     let base64Audio: string | null = null;
     let usedModel: string = ttsModels[0];
     let lastErr: unknown;
@@ -1479,14 +1476,15 @@ async function handleEdgeAiExtractPageText(request: Request, env: WorkerEnv): Pr
     const prompt = [
       `You are an accurate OCR reader for a Nepal CDC school textbook page (Page ${pageNumber}).`,
       'Extract ALL visible printed text, headings, exercises, questions, math formulas/numbers, tables, and labels inside pictures or diagrams in exact top-to-bottom reading order.',
-      'Preserve Nepali Devanagari script (नेपाली देवनागरी) and English words exactly as printed—never translate or use Hindi words.',
+      'Ignore decorative icons, speaker/ear badges, emojis, borders, and cartoon shapes—NEVER transcribe icons as "@", "#", letters, or quotes.',
+      'Preserve Nepali Devanagari script (नेपाली देवनागरी), matras (ा ि ी ु ू े ै ो ौ ं ँ ः ्), and conjunct letters (ज्ञ, क्ष, त्र, क्र, प्र, झैं, आएँ, गा, etc.) exactly as printed—never replace Nepali words with Hindi words or ASCII lookalikes.',
       'If the page mainly has an illustration, chart, or math diagram with little text, briefly describe what the picture/diagram shows in simple Nepali (1-3 short lines) after listing any printed labels/numbers.',
       'Return ONLY clean readable text with blank lines between paragraphs/sections. Do not add markdown fences or commentary about OCR.',
     ].join(' ');
 
     const attempts: Array<{ model: string; timeoutMs: number; thinkingLevel: 'minimal' | 'low' }> = [
-      { model: 'gemini-helium', timeoutMs: 14_000, thinkingLevel: 'minimal' },
-      { model: 'gemini-4-hydrogen', timeoutMs: 12_000, thinkingLevel: 'low' },
+      { model: 'gemini-helium', timeoutMs: 11_000, thinkingLevel: 'minimal' },
+      { model: 'gemini-4-hydrogen', timeoutMs: 10_000, thinkingLevel: 'low' },
     ];
 
     let extractedText = '';
