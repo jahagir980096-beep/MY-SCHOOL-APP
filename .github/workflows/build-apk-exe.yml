@@ -27,8 +27,112 @@ permissions:
   contents: read
 
 jobs:
+  resolve-version:
+    name: Resolve Next Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Compute sequential release version
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { execFileSync } = require("child_process");
+
+            function parseSemver(v) {
+              const cleaned = String(v || "").trim().replace(/^v/i, "").split("-")[0];
+              const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(cleaned);
+              return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+            }
+            function cmpSemver(a, b) {
+              for (let i = 0; i < 3; i++) {
+                if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1;
+              }
+              return 0;
+            }
+
+            async function main() {
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              const pkgVer = parseSemver(pkg.version) ? pkg.version : "1.0.0";
+
+              if (process.env.REF_TYPE === "tag") {
+                const tagVer = parseSemver(process.env.REF_NAME);
+                if (tagVer) {
+                  const resolved = tagVer.join(".");
+                  fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${resolved}\n`);
+                  console.log(`Tag push detected -> using version ${resolved}`);
+                  return;
+                }
+              }
+
+              let highestRelease = null;
+              const repo = process.env.REPO;
+              const token = process.env.GH_TOKEN;
+              try {
+                const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=30`, {
+                  headers: {
+                    Accept: "application/vnd.github+json",
+                    Authorization: `Bearer ${token}`,
+                    "User-Agent": "my-smart-school-ci",
+                  },
+                });
+                if (res.ok) {
+                  const releases = await res.json();
+                  for (const rel of Array.isArray(releases) ? releases : []) {
+                    if (rel.draft) continue;
+                    const parsed = parseSemver(rel.tag_name);
+                    if (parsed && (!highestRelease || cmpSemver(parsed, highestRelease) > 0)) {
+                      highestRelease = parsed;
+                    }
+                  }
+                } else {
+                  console.log(`Releases API returned HTTP ${res.status}; falling back to package.json version.`);
+                }
+              } catch (err) {
+                console.log(`Could not query releases (${err.message}); falling back to package.json version.`);
+              }
+
+              let resolved = pkgVer;
+              if (highestRelease) {
+                const floor = highestRelease.join(".");
+                resolved = execFileSync(
+                  "node",
+                  ["scripts/bump-version.mjs", "--dry-run", "--ensure-above", floor],
+                  { encoding: "utf8" }
+                ).trim();
+                console.log(`package.json=${pkgVer}, highest release=${floor} -> resolved=${resolved}`);
+              } else {
+                console.log(`No previous release found -> using package.json version ${resolved}`);
+              }
+
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${resolved}\n`);
+            }
+
+            main().catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          '
+
   build-android-apk:
     name: Build Android APK
+    needs: [resolve-version]
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'apk'
     runs-on: ubuntu-latest
     env:
@@ -57,6 +161,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Sync auto-incremented version
+        run: node scripts/bump-version.mjs "${{ needs.resolve-version.outputs.version }}"
 
       - name: Build web assets
         run: npm run build
@@ -113,6 +220,7 @@ jobs:
 
   build-windows-exe:
     name: Build Windows EXE
+    needs: [resolve-version]
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'exe'
     runs-on: windows-latest
     env:
@@ -132,6 +240,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Sync auto-incremented version
+        run: node scripts/bump-version.mjs "${{ needs.resolve-version.outputs.version }}"
 
       - name: Install missing Windows x64 native bindings
         shell: pwsh
@@ -268,7 +379,7 @@ jobs:
 
   publish-release:
     name: Publish to GitHub Releases
-    needs: [build-android-apk, build-windows-exe]
+    needs: [resolve-version, build-android-apk, build-windows-exe]
     if: >-
       ${{
         !cancelled() &&
@@ -289,11 +400,14 @@ jobs:
 
       - name: Resolve unique release tag & title
         id: release_meta
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+          RUN_NO: ${{ github.run_number }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          VERSION=$(node -p "require('./package.json').version")
-          RUN_NO="${{ github.run_number }}"
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            TAG="${{ github.ref_name }}"
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
             TITLE="MY SMART SCHOOL ${TAG} (Build #${RUN_NO})"
           else
             TAG="v${VERSION}-b${RUN_NO}"
@@ -309,25 +423,27 @@ jobs:
           merge-multiple: true
 
       - name: Generate latest-release.json manifest for APK & EXE auto-updates
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+          RUN_NO: ${{ github.run_number }}
+          TAG: ${{ steps.release_meta.outputs.tag }}
+          REPO: ${{ github.repository }}
         run: |
-          VERSION=$(node -p "require('./package.json').version")
-          RUN_NO="${{ github.run_number }}"
-          TAG="${{ steps.release_meta.outputs.tag }}"
-          REPO="${{ github.repository }}"
-          node -e "
-            const fs = require('fs');
+          node -e '
+            const fs = require("fs");
+            const { VERSION, RUN_NO, TAG, REPO } = process.env;
             const payload = {
-              version: '${VERSION}',
-              buildNumber: '${VERSION}-bgh${RUN_NO}',
-              tag: '${TAG}',
+              version: VERSION,
+              buildNumber: `${VERSION}-bgh${RUN_NO}`,
+              tag: TAG,
               publishedAt: new Date().toISOString(),
-              githubRepo: '${REPO}',
-              releaseUrl: 'https://github.com/${REPO}/releases/tag/${TAG}',
-              apkUrl: 'https://github.com/${REPO}/releases/download/${TAG}/MY-SMART-SCHOOL.apk',
-              exeUrl: 'https://github.com/${REPO}/releases/download/${TAG}/MY-SMART-SCHOOL-Setup-${VERSION}-b${RUN_NO}.exe'
+              githubRepo: REPO,
+              releaseUrl: `https://github.com/${REPO}/releases/tag/${TAG}`,
+              apkUrl: `https://github.com/${REPO}/releases/download/${TAG}/MY-SMART-SCHOOL.apk`,
+              exeUrl: `https://github.com/${REPO}/releases/download/${TAG}/MY-SMART-SCHOOL-Setup-${VERSION}-b${RUN_NO}.exe`,
             };
-            fs.writeFileSync('release-assets/latest-release.json', JSON.stringify(payload, null, 2));
-          "
+            fs.writeFileSync("release-assets/latest-release.json", JSON.stringify(payload, null, 2));
+          '
 
       - name: Verify release files
         run: ls -lh release-assets/

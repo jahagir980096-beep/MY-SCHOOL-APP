@@ -21,10 +21,12 @@ import {
   X,
 } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
+import { APP_INFO } from '../lib/appInfo';
 import {
   applyPendingAppUpdate,
   checkForAppUpdateNow,
   getAppUpdateCheckState,
+  isNewerSemver,
   subscribeAppUpdateState,
   type AppUpdateCheckState,
 } from '../lib/autoVersionUpdater';
@@ -810,10 +812,14 @@ export const UpdateCenterView: React.FC = () => {
         <div className="rounded-2xl border border-sky-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <p className="text-xs font-semibold text-slate-500">Current Version (हालको संस्करण)</p>
           <p className="mt-2 font-mono-num text-2xl font-extrabold text-blue-700 dark:text-blue-400">
-            v{status?.currentVersion || '1.1.5'}
+            v
+            {status?.currentVersion &&
+            isNewerSemver(status.currentVersion, APP_INFO.version)
+              ? status.currentVersion
+              : APP_INFO.version}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            DB Schema v{status?.schemaVersion || 1}
+            DB Schema v{status?.schemaVersion || 1} · {APP_INFO.buildNumber}
           </p>
         </div>
 

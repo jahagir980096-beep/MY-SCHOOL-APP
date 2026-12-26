@@ -1024,7 +1024,8 @@ function shouldUseGoogleGeminiVoice(): boolean {
 async function fetchGoogleGeminiTtsBase64Once(
   clipped: string,
   effectiveLang: SpeechLanguage,
-  selectedVoice: OnlineVoiceName
+  selectedVoice: OnlineVoiceName,
+  speechStyle: 'default' | 'spoken_arabic_local' = 'default'
 ): Promise<{ audioBase64: string | null; retryable: boolean }> {
   let timer: number | null = null;
   try {
@@ -1038,6 +1039,7 @@ async function fetchGoogleGeminiTtsBase64Once(
         text: clipped,
         language: effectiveLang,
         voiceName: selectedVoice,
+        ...(speechStyle !== 'default' ? { speechStyle } : {}),
       }),
       signal: controller.signal,
     });
@@ -1096,7 +1098,8 @@ async function fetchGoogleGeminiTtsBase64Once(
 
 async function fetchGoogleGeminiTtsBase64(
   text: string,
-  effectiveLang: SpeechLanguage
+  effectiveLang: SpeechLanguage,
+  options?: { speechStyle?: 'default' | 'spoken_arabic_local'; voiceName?: OnlineVoiceName }
 ): Promise<string | null> {
   lastOnlineTtsError = null;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -1110,8 +1113,14 @@ async function fetchGoogleGeminiTtsBase64(
 
   const clipped = text.trim().slice(0, 1500);
   if (!clipped) return null;
-  const selectedVoice = clampOnlineVoiceName(getVoiceSettings().onlineVoiceName);
-  const cacheKey = `${effectiveLang}::${selectedVoice}::${clipped}`;
+  const speechStyle = options?.speechStyle === 'spoken_arabic_local' ? 'spoken_arabic_local' : 'default';
+  const selectedVoice = clampOnlineVoiceName(
+    options?.voiceName ?? getVoiceSettings().onlineVoiceName
+  );
+  const cacheKey =
+    speechStyle === 'default'
+      ? `${effectiveLang}::${selectedVoice}::${clipped}`
+      : `${effectiveLang}::${speechStyle}::${selectedVoice}::${clipped}`;
   const cached = ttsAudioCache.get(cacheKey);
   if (cached) {
     ttsAudioCache.delete(cacheKey);
@@ -1123,10 +1132,20 @@ async function fetchGoogleGeminiTtsBase64(
   if (inflight) return inflight;
 
   const task = (async (): Promise<string | null> => {
-    let attempt = await fetchGoogleGeminiTtsBase64Once(clipped, effectiveLang, selectedVoice);
+    let attempt = await fetchGoogleGeminiTtsBase64Once(
+      clipped,
+      effectiveLang,
+      selectedVoice,
+      speechStyle
+    );
     if (!attempt.audioBase64 && attempt.retryable) {
       await new Promise((r) => window.setTimeout(r, 250));
-      attempt = await fetchGoogleGeminiTtsBase64Once(clipped, effectiveLang, selectedVoice);
+      attempt = await fetchGoogleGeminiTtsBase64Once(
+        clipped,
+        effectiveLang,
+        selectedVoice,
+        speechStyle
+      );
     }
     if (attempt.audioBase64) {
       if (ttsAudioCache.size >= CLIENT_TTS_CACHE_MAX) {
@@ -1143,6 +1162,22 @@ async function fetchGoogleGeminiTtsBase64(
 
   ttsInflightRequests.set(cacheKey, task);
   return task;
+}
+
+export function prefetchTtsAudio(params: {
+  text: string;
+  language: SpeechLanguage;
+  speechStyle?: 'default' | 'spoken_arabic_local';
+  voiceName?: OnlineVoiceName;
+}): void {
+  if (!shouldUseGoogleGeminiVoice()) return;
+  const trimmed = params.text.trim();
+  if (!trimmed) return;
+  const effectiveLang = resolveEffectiveSpeechLang(trimmed, params.language);
+  void fetchGoogleGeminiTtsBase64(trimmed, effectiveLang, {
+    speechStyle: params.speechStyle,
+    voiceName: params.voiceName,
+  });
 }
 
 function speakBrowserReliableAsync(
@@ -1421,6 +1456,8 @@ async function playSingleItemWithinSession(params: {
   romanFallback?: string;
   keepAliveOnEnd: boolean;
   prefetchNext?: { text: string; language?: SpeechLanguage } | null;
+  speechStyle?: 'default' | 'spoken_arabic_local';
+  voiceName?: OnlineVoiceName;
 }): Promise<boolean> {
   const {
     text,
@@ -1432,6 +1469,8 @@ async function playSingleItemWithinSession(params: {
     romanFallback,
     keepAliveOnEnd,
     prefetchNext,
+    speechStyle = 'default',
+    voiceName,
   } = params;
   const trimmed = text.trim();
   if (!trimmed || mySession !== speakSessionId) return false;
@@ -1460,7 +1499,7 @@ async function playSingleItemWithinSession(params: {
         activeId,
         sequenceId,
         engine: 'online_tts',
-        activeVoiceName: `Online Studio (${getVoiceSettings().onlineVoiceName})`,
+        activeVoiceName: `Online Studio (${voiceName ?? getVoiceSettings().onlineVoiceName})`,
         lastError: null,
         statusMessage:
           onlineChunks.length > 1
@@ -1468,7 +1507,10 @@ async function playSingleItemWithinSession(params: {
             : 'Loading Online Voice...',
       });
 
-      const audioBase64 = await fetchGoogleGeminiTtsBase64(chunkText, effectiveLang);
+      const audioBase64 = await fetchGoogleGeminiTtsBase64(chunkText, effectiveLang, {
+        speechStyle,
+        voiceName,
+      });
       if (mySession !== speakSessionId) return false;
 
       if (!audioBase64) {
@@ -1478,7 +1520,10 @@ async function playSingleItemWithinSession(params: {
 
       // Only prefetch next chunk within the SAME long response (never speculative next-item calls)
       if (!isLastChunk) {
-        void fetchGoogleGeminiTtsBase64(onlineChunks[cIdx + 1], effectiveLang);
+        void fetchGoogleGeminiTtsBase64(onlineChunks[cIdx + 1], effectiveLang, {
+          speechStyle,
+          voiceName,
+        });
       }
 
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -1616,8 +1661,10 @@ export async function speakTextHybrid(params: {
   rate?: number;
   activeId?: string;
   romanFallback?: string;
+  speechStyle?: 'default' | 'spoken_arabic_local';
+  voiceName?: OnlineVoiceName;
 }): Promise<void> {
-  const { text, activeId = null, romanFallback } = params;
+  const { text, activeId = null, romanFallback, speechStyle = 'default', voiceName } = params;
   const trimmed = text.trim();
   if (!trimmed) return;
 
@@ -1650,6 +1697,8 @@ export async function speakTextHybrid(params: {
     romanFallback,
     keepAliveOnEnd: false,
     prefetchNext: null,
+    speechStyle,
+    voiceName,
   });
 }
 

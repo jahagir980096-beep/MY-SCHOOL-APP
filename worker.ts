@@ -1014,12 +1014,13 @@ async function handleEdgeAiTts(
       );
     }
 
-    let body: { text?: unknown; language?: unknown; voiceName?: unknown };
+    let body: { text?: unknown; language?: unknown; voiceName?: unknown; speechStyle?: unknown };
     try {
       body = (await request.json()) as {
         text?: unknown;
         language?: unknown;
         voiceName?: unknown;
+        speechStyle?: unknown;
       };
     } catch {
       return jsonResponse({ error: 'Invalid JSON request payload.' }, 400);
@@ -1034,6 +1035,8 @@ async function handleEdgeAiTts(
       body.language === 'ne' || body.language === 'ur' || body.language === 'ar'
         ? body.language
         : 'en';
+    const speechStyle =
+      body.speechStyle === 'spoken_arabic_local' ? 'spoken_arabic_local' : 'default';
     const cleanText = rawText
       .replace(/[#*_`~<>|\\]/g, ' ')
       .replace(/https?:\/\/\S+/g, ' ')
@@ -1063,7 +1066,8 @@ async function handleEdgeAiTts(
             ? 'ar-SA'
             : 'en-US';
 
-    const cacheKey = `${bcp47Language}::${voiceName}::${cleanText}`;
+    const cacheKeyText = speechStyle === 'default' ? cleanText : `${speechStyle}::${cleanText}`;
+    const cacheKey = `${bcp47Language}::${voiceName}::${cacheKeyText}`;
     const cachedAudio = edgeTtsCache.get(cacheKey);
     if (cachedAudio) {
       edgeTtsCache.delete(cacheKey);
@@ -1074,7 +1078,7 @@ async function handleEdgeAiTts(
         language,
         bcp47Language,
         provider: 'google-gemini',
-        model: 'gemini-3.8-flash-lite-tts',
+        model: speechStyle === 'spoken_arabic_local' ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts',
         voiceName,
         cached: true,
       });
@@ -1085,7 +1089,7 @@ async function handleEdgeAiTts(
     let edgeCacheReq: Request | null = null;
     if (edgeCache) {
       try {
-        edgeCacheReq = await buildEdgeTtsCacheRequest(bcp47Language, voiceName, cleanText);
+        edgeCacheReq = await buildEdgeTtsCacheRequest(bcp47Language, voiceName, cacheKeyText);
         const edgeHit = await edgeCache.match(edgeCacheReq);
         if (edgeHit) {
           const hitText = await edgeHit.text();
@@ -1112,16 +1116,21 @@ async function handleEdgeAiTts(
     }
 
     const style =
-      language === 'ne'
-        ? 'Studio-clean, razor-sharp, natural native Nepali speaker (शुद्ध नेपाली भाषा, no Hindi accent). Speak clearly with distinct consonants and vowels, calm warm teacher tone, clean silence between sentences, zero mumbling, steady natural pace, and a crisp pause at each । mark.'
-        : language === 'ur'
-          ? 'Studio-clean, crystal-clear native Urdu speaker with a warm, respectful teacher tone, crisp Urdu articulation, steady pacing, clean silence between sentences, and a brief clear pause at each ۔ mark.'
-          : language === 'ar'
-            ? 'Studio-clean, respectful Arabic teacher reciting Arabic letters, words and ayat distinctly with accurate Makhraj, steady pacing, and a brief clear pause at each ۔ mark.'
-            : 'Studio-clean, crystal-clear, warm English teacher with crisp enunciation, zero mumbling, steady natural pacing, and clean pauses at punctuation.';
+      speechStyle === 'spoken_arabic_local' && language === 'ar'
+        ? 'Natural everyday spoken Arabic by a real warm human speaker in relaxed daily conversation (casual local Gulf/everyday Arabic accent, e.g. wahad, itnen, talata, arba, khamsa). NOT robotic, NOT stiff formal newsreader, NOT slow Quran recitation. Speak ONLY the given number once clearly, naturally, and warmly, then stop immediately.'
+        : language === 'ne'
+          ? 'Studio-clean, razor-sharp, natural native Nepali speaker (शुद्ध नेपाली भाषा, no Hindi accent). Speak clearly with distinct consonants and vowels, calm warm teacher tone, clean silence between sentences, zero mumbling, steady natural pace, and a crisp pause at each । mark.'
+          : language === 'ur'
+            ? 'Studio-clean, crystal-clear native Urdu speaker with a warm, respectful teacher tone, crisp Urdu articulation, steady pacing, clean silence between sentences, and a brief clear pause at each ۔ mark.'
+            : language === 'ar'
+              ? 'Studio-clean, respectful Arabic teacher reciting Arabic letters, words and ayat distinctly with accurate Makhraj, steady pacing, and a brief clear pause at each ۔ mark.'
+              : 'Studio-clean, crystal-clear, warm English teacher with crisp enunciation, zero mumbling, steady natural pacing, and clean pauses at punctuation.';
 
-    // Fast low-latency model first (saves ~1.3s+ per clip), flagship fallback (unless 429 quota hit)
-    const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
+    // Use flagship expressive voice model first for natural spoken Arabic counting; keep lite-first default elsewhere
+    const ttsModels =
+      speechStyle === 'spoken_arabic_local'
+        ? (['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const)
+        : (['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const);
     let base64Audio: string | null = null;
     let usedModel: string = ttsModels[0];
     let lastErr: unknown;

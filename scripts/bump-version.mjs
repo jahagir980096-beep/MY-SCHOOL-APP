@@ -3,12 +3,14 @@
  * MY SMART SCHOOL — Single-Command Release Version Bumper
  *
  * Usage:
- *   node scripts/bump-version.mjs            # increments patch (1.1.3 -> 1.1.4)
- *   node scripts/bump-version.mjs minor      # increments minor (1.1.3 -> 1.2.0)
- *   node scripts/bump-version.mjs major      # increments major (1.1.3 -> 2.0.0)
- *   node scripts/bump-version.mjs 1.2.5      # sets explicit semver version
+ *   node scripts/bump-version.mjs                        # increments patch (1.1.5 -> 1.1.6)
+ *   node scripts/bump-version.mjs minor                  # increments minor (1.1.5 -> 1.2.0)
+ *   node scripts/bump-version.mjs major                  # increments major (1.1.5 -> 2.0.0)
+ *   node scripts/bump-version.mjs 1.2.5                  # sets explicit semver version
+ *   node scripts/bump-version.mjs --ensure-above 1.1.6   # bumps only if current <= 1.1.6 (sets 1.1.7)
+ *   node scripts/bump-version.mjs --dry-run ...          # prints target version without editing files
  *
- * Automatically keeps package.json and all app/server version fallback constants in sync.
+ * Automatically keeps package.json and fallback version constants in sync.
  */
 
 import fs from 'node:fs';
@@ -20,29 +22,62 @@ const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 
 function parseSemver(ver) {
-  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(String(ver || '').trim());
+  const cleaned = String(ver || '').trim().replace(/^v/i, '').split('-')[0];
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(cleaned);
   if (!m) {
-    throw new Error(`Invalid semver version "${ver}". Expected major.minor.patch (e.g. 1.1.4).`);
+    throw new Error(`Invalid semver version "${ver}". Expected major.minor.patch (e.g. 1.1.6).`);
   }
   return [Number(m[1]), Number(m[2]), Number(m[3])];
 }
 
-function computeNextVersion(current, arg) {
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+function computeNextVersion(current, args) {
   const [maj, min, pat] = parseSemver(current);
-  const target = String(arg || 'patch').trim().toLowerCase();
+  const ensureIdx = args.indexOf('--ensure-above');
+  if (ensureIdx !== -1) {
+    const floor = args[ensureIdx + 1];
+    if (!floor) {
+      throw new Error('Missing version argument after --ensure-above.');
+    }
+    const [fMaj, fMin, fPat] = parseSemver(floor);
+    const floorNorm = `${fMaj}.${fMin}.${fPat}`;
+    if (compareSemver(current, floorNorm) > 0) {
+      return `${maj}.${min}.${pat}`;
+    }
+    return `${fMaj}.${fMin}.${fPat + 1}`;
+  }
+
+  const target = String(args[0] || 'patch').trim().toLowerCase();
   if (target === 'patch') return `${maj}.${min}.${pat + 1}`;
   if (target === 'minor') return `${maj}.${min + 1}.0`;
   if (target === 'major') return `${maj + 1}.0.0`;
   // Explicit version
-  parseSemver(target);
-  return target;
+  const [tMaj, tMin, tPat] = parseSemver(target);
+  return `${tMaj}.${tMin}.${tPat}`;
 }
+
+const rawArgs = process.argv.slice(2);
+const dryRun = rawArgs.includes('--dry-run');
+const args = rawArgs.filter((a) => a !== '--dry-run');
 
 const pkgPath = path.join(rootDir, 'package.json');
 const pkgRaw = fs.readFileSync(pkgPath, 'utf8');
 const pkg = JSON.parse(pkgRaw);
 const oldVersion = String(pkg.version || '1.0.0');
-const nextVersion = computeNextVersion(oldVersion, process.argv[2]);
+const nextVersion = computeNextVersion(oldVersion, args);
+
+if (dryRun) {
+  console.log(nextVersion);
+  process.exit(0);
+}
 
 if (oldVersion === nextVersion) {
   console.log(`Version is already ${nextVersion}. Nothing changed.`);
@@ -64,16 +99,8 @@ const syncedFiles = [
     pattern: /(typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ \? __APP_VERSION__ : ')(\d+\.\d+\.\d+)(')/,
   },
   {
-    rel: 'src/lib/autoVersionUpdater.ts',
-    pattern: /(You are on the latest version \(v\$\{curVer \|\| ')(\d+\.\d+\.\d+)('\}\)\.)/,
-  },
-  {
     rel: 'src/server/updateEngine.ts',
     pattern: /(export const DEFAULT_APP_VERSION = ')(\d+\.\d+\.\d+)(')/,
-  },
-  {
-    rel: 'src/components/UpdateCenterView.tsx',
-    pattern: /(v\{status\?\.currentVersion \|\| ')(\d+\.\d+\.\d+)('\})/,
   },
 ];
 

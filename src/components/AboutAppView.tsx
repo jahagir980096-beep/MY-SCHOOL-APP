@@ -33,6 +33,7 @@ import {
   checkForAppUpdateNow,
   getAppUpdateCheckState,
   getDesktopUpdaterBridge,
+  isNewerSemver,
   runDesktopExeAutoUpdate,
   subscribeAppUpdateState,
   type AppUpdateCheckState,
@@ -148,8 +149,16 @@ export const AboutAppView: React.FC = () => {
     };
   }, []);
 
-  const liveVersion = updateStatus?.currentVersion || APP_INFO.version;
-  const liveBuildNumber = updateStatus?.buildNumber || APP_INFO.buildNumber;
+  const serverVersionIsNewer = Boolean(
+    updateStatus?.currentVersion &&
+      isNewerSemver(updateStatus.currentVersion, APP_INFO.version)
+  );
+  const liveVersion = serverVersionIsNewer
+    ? updateStatus!.currentVersion!
+    : APP_INFO.version;
+  const liveBuildNumber = serverVersionIsNewer
+    ? updateStatus?.buildNumber || APP_INFO.buildNumber
+    : APP_INFO.buildNumber;
   const latestUpdateRecord = updateStatus?.history?.[0];
   const backupCount = updateStatus?.backups?.length ?? 0;
 

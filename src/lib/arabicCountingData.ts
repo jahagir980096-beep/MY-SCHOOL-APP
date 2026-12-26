@@ -18,6 +18,9 @@ export interface ArabicCountingEntry {
   urduNumeral: string;
   arabicWord: string;
   nepaliPronunciation: string;
+  spokenArabicWord: string;
+  spokenPronunciation: string;
+  spokenRoman: string;
   nepali: string;
   english: string;
   urdu: string;
@@ -198,6 +201,88 @@ function buildArabic(n: number): {
 }
 
 // ============================================================================
+// EVERYDAY SPOKEN / LOCAL CONVERSATIONAL ARABIC (Gulf & Daily Speech 1–1000)
+// e.g. वाहद, इत्नेन, तलाता, अरबा, खम्सा, सित्ता, सबा, तमानिया, तिसा, अशरा
+// ============================================================================
+const SPOKEN_AR_UNITS: Record<number, { word: string; pron: string; roman: string }> = {
+  1: { word: 'واحَد', pron: 'वाहद', roman: 'wahad' },
+  2: { word: 'إتْنَيْن', pron: 'इत्नेन', roman: 'itnen' },
+  3: { word: 'تَلاتَة', pron: 'तलाता', roman: 'talata' },
+  4: { word: 'أَرْبَعَة', pron: 'अरबा', roman: 'arbaa' },
+  5: { word: 'خَمْسَة', pron: 'खम्सा', roman: 'khamsa' },
+  6: { word: 'سِتَّة', pron: 'सित्ता', roman: 'sitta' },
+  7: { word: 'سَبْعَة', pron: 'सबा', roman: 'sabaa' },
+  8: { word: 'تَمانِيَة', pron: 'तमानिया', roman: 'tamaniya' },
+  9: { word: 'تِسْعَة', pron: 'तिसा', roman: 'tisaa' },
+  10: { word: 'عَشَرَة', pron: 'अशरा', roman: 'ashara' },
+};
+
+const SPOKEN_AR_TEENS: Record<number, { word: string; pron: string; roman: string }> = {
+  11: { word: 'إحْداش', pron: 'इहदाश', roman: 'ihdash' },
+  12: { word: 'إتْناش', pron: 'इत्नाश', roman: 'itnash' },
+  13: { word: 'تَلاتاش', pron: 'तलाताश', roman: 'talatash' },
+  14: { word: 'أَرْبَعْتاش', pron: 'अरबताश', roman: 'arbatash' },
+  15: { word: 'خَمَسْتاش', pron: 'खमस्ताश', roman: 'khamastash' },
+  16: { word: 'سِتّاش', pron: 'सित्ताश', roman: 'sittash' },
+  17: { word: 'سَبْعَتاش', pron: 'सबताश', roman: 'sabatash' },
+  18: { word: 'تَمَنْتاش', pron: 'तमन्ताश', roman: 'tamantash' },
+  19: { word: 'تِسْعَتاش', pron: 'तिसताश', roman: 'tisatash' },
+};
+
+const SPOKEN_AR_TENS: Record<number, { word: string; pron: string; roman: string }> = {
+  20: { word: 'عِشْرِين', pron: 'इश्रीन', roman: 'ishreen' },
+  30: { word: 'تَلاتِين', pron: 'तलातीन', roman: 'talateen' },
+  40: { word: 'أَرْبَعِين', pron: 'अरबईन', roman: 'arbaeen' },
+  50: { word: 'خَمْسِين', pron: 'खम्सीन', roman: 'khamseen' },
+  60: { word: 'سِتِّين', pron: 'सित्तीन', roman: 'sitteen' },
+  70: { word: 'سَبْعِين', pron: 'सबईन', roman: 'sabaeen' },
+  80: { word: 'تَمانِين', pron: 'तमानीन', roman: 'tamaneen' },
+  90: { word: 'تِسْعِين', pron: 'तिसईन', roman: 'tisaeen' },
+};
+
+const SPOKEN_AR_HUNDREDS: Record<number, { word: string; pron: string; roman: string }> = {
+  100: { word: 'مِيَّة', pron: 'मिया', roman: 'miya' },
+  200: { word: 'مِيتَيْن', pron: 'मीतेन', roman: 'mieten' },
+  300: { word: 'تَلاتْمِيَّة', pron: 'तलात्मिया', roman: 'talatmiya' },
+  400: { word: 'أَرْبَعْمِيَّة', pron: 'अरबमिया', roman: 'arbamiya' },
+  500: { word: 'خَمْسْمِيَّة', pron: 'खम्समिया', roman: 'khamsmiya' },
+  600: { word: 'سِتّْمِيَّة', pron: 'सित्तमिया', roman: 'sittmiya' },
+  700: { word: 'سَبْعْمِيَّة', pron: 'सबमिया', roman: 'sabamiya' },
+  800: { word: 'تَمانْمِيَّة', pron: 'तमानमिया', roman: 'tamanmiya' },
+  900: { word: 'تِسْعْمِيَّة', pron: 'तिसमिया', roman: 'tisamiya' },
+};
+
+function buildSpokenArabic1To99(n: number): { word: string; pron: string; roman: string } {
+  if (n >= 1 && n <= 10) return SPOKEN_AR_UNITS[n];
+  if (n >= 11 && n <= 19) return SPOKEN_AR_TEENS[n];
+  if (n % 10 === 0) return SPOKEN_AR_TENS[n];
+  const ones = n % 10;
+  const tens = Math.floor(n / 10) * 10;
+  const u = SPOKEN_AR_UNITS[ones];
+  const t = SPOKEN_AR_TENS[tens];
+  return {
+    word: `${u.word} و${t.word}`,
+    pron: `${u.pron} व ${t.pron}`,
+    roman: `${u.roman} wa ${t.roman}`,
+  };
+}
+
+function buildSpokenArabic(n: number): { word: string; pron: string; roman: string } {
+  if (n === 1000) return { word: 'أَلْف', pron: 'अल्फ', roman: 'alf' };
+  if (n < 100) return buildSpokenArabic1To99(n);
+  const hundreds = Math.floor(n / 100) * 100;
+  const rem = n % 100;
+  const h = SPOKEN_AR_HUNDREDS[hundreds];
+  if (rem === 0) return h;
+  const r = buildSpokenArabic1To99(rem);
+  return {
+    word: `${h.word} و${r.word}`,
+    pron: `${h.pron} व ${r.pron}`,
+    roman: `${h.roman} wa ${r.roman}`,
+  };
+}
+
+// ============================================================================
 // AUTHENTIC NEPALI WORDS (1–100 explicit, 101–1000 exact composition)
 // ============================================================================
 const NEPALI_1_TO_100: readonly string[] = [
@@ -290,6 +375,7 @@ export const ARABIC_COUNTING_1_TO_1000: readonly ArabicCountingEntry[] = Array.f
   (_, idx) => {
     const value = idx + 1;
     const ar = buildArabic(value);
+    const sp = buildSpokenArabic(value);
     const nepali = buildNepali(value);
     const english = buildEnglish(value);
     const urdu = buildUrdu(value);
@@ -301,10 +387,13 @@ export const ARABIC_COUNTING_1_TO_1000: readonly ArabicCountingEntry[] = Array.f
       urduNumeral: toUrduDigits(value),
       arabicWord: ar.word,
       nepaliPronunciation: ar.pron,
+      spokenArabicWord: sp.word,
+      spokenPronunciation: sp.pron,
+      spokenRoman: sp.roman,
       nepali,
       english,
       urdu,
-      formattedLine: `${ar.word} (${ar.pron}) | ${nepali} | ${english} | ${urdu}`,
+      formattedLine: `${sp.word} (${sp.pron}) | ${nepali} | ${english} | ${urdu}`,
       masculineForm: ar.m,
       feminineForm: ar.f,
       grammarNote: ar.note,

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,9 +7,11 @@ import {
   ChevronLeft,
   ChevronRight,
   HelpCircle,
+  Play,
   RotateCcw,
   Search,
   Sparkles,
+  Square,
   Trophy,
   Volume2,
   XCircle,
@@ -20,7 +22,14 @@ import {
   getArabicCountingRange,
   type ArabicCountingEntry,
 } from '../lib/arabicCountingData';
-import { speakTextHybrid, stopSpeaking } from '../lib/voiceAndAi';
+import {
+  ONLINE_VOICE_OPTIONS,
+  getVoiceState,
+  prefetchTtsAudio,
+  speakTextHybrid,
+  stopSpeaking,
+  type OnlineVoiceName,
+} from '../lib/voiceAndAi';
 import { useSchool } from '../context/SchoolContext';
 
 interface ArabicCounting1000ViewProps {
@@ -74,6 +83,12 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
   const [focusNumber, setFocusNumber] = useState<number>(1);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [showGrammarNotes, setShowGrammarNotes] = useState<boolean>(true);
+  const [arabicStyle, setArabicStyle] = useState<'spoken' | 'msa'>('spoken');
+  const [arabicVoice, setArabicVoice] = useState<OnlineVoiceName>('Charon');
+  const [isAutoPlaying, setIsAutoPlaying] = useState<boolean>(false);
+  const [autoPlayCurrentVal, setAutoPlayCurrentVal] = useState<number | null>(null);
+  const autoPlaySeqRef = useRef<number>(0);
+  const cardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   // Quiz state
   const [quizScope, setQuizScope] = useState<'lesson' | 'all'>('lesson');
@@ -106,26 +121,153 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
     setQuizPicked(null);
   }, [quizPool, quizType]);
 
+  const stopAllPlayback = useCallback(() => {
+    autoPlaySeqRef.current += 1;
+    setIsAutoPlaying(false);
+    setAutoPlayCurrentVal(null);
+    setSpeakingId(null);
+    stopSpeaking();
+  }, []);
+
   useEffect(() => {
     return () => {
+      autoPlaySeqRef.current += 1;
       stopSpeaking();
     };
   }, []);
 
-  const speakArabic = useCallback((entry: ArabicCountingEntry, tag = 'row') => {
-    const id = `${tag}_${entry.value}`;
-    setSpeakingId(id);
-    void speakTextHybrid({
-      text: entry.arabicWord,
-      language: 'ar',
-      rate: 0.85,
-      activeId: id,
-    }).finally(() => {
-      setSpeakingId((cur) => (cur === id ? null : cur));
-    });
-  }, []);
+  const getDisplayWord = useCallback(
+    (entry: ArabicCountingEntry) =>
+      arabicStyle === 'spoken' ? entry.spokenArabicWord : entry.arabicWord,
+    [arabicStyle]
+  );
+  const getDisplayPron = useCallback(
+    (entry: ArabicCountingEntry) =>
+      arabicStyle === 'spoken' ? entry.spokenPronunciation : entry.nepaliPronunciation,
+    [arabicStyle]
+  );
+
+  // Single-item play (used by Quiz mode so Quiz waits for user answer)
+  const speakArabic = useCallback(
+    (entry: ArabicCountingEntry, tag = 'row') => {
+      const id = `${tag}_${entry.value}`;
+      autoPlaySeqRef.current += 1;
+      setIsAutoPlaying(false);
+      setAutoPlayCurrentVal(null);
+      if (speakingId !== id) {
+        stopSpeaking();
+      }
+      setSpeakingId(id);
+      const isSpoken = arabicStyle === 'spoken';
+      void speakTextHybrid({
+        text: isSpoken ? entry.spokenArabicWord : entry.arabicWord,
+        language: 'ar',
+        rate: 1.0,
+        activeId: id,
+        romanFallback: isSpoken ? entry.spokenRoman : undefined,
+        speechStyle: isSpoken ? 'spoken_arabic_local' : 'default',
+        voiceName: arabicVoice,
+      }).finally(() => {
+        setSpeakingId((cur) => (cur === id ? null : cur));
+      });
+    },
+    [arabicStyle, arabicVoice, speakingId]
+  );
+
+  // Continuous sequential playback (1 -> 2 -> 3 -> 4 -> ...) until user taps Stop
+  const startSequentialArabicPlay = useCallback(
+    async (
+      queue: readonly ArabicCountingEntry[],
+      startIndex: number,
+      options?: { syncFocusCard?: boolean; tag?: 'row' | 'focus' }
+    ) => {
+      if (queue.length === 0) return;
+      const safeStart = Math.max(0, Math.min(queue.length - 1, startIndex));
+      const seqId = autoPlaySeqRef.current + 1;
+      autoPlaySeqRef.current = seqId;
+
+      stopSpeaking();
+      setIsAutoPlaying(true);
+
+      const isSpoken = arabicStyle === 'spoken';
+      const speechStyle = isSpoken ? 'spoken_arabic_local' : 'default';
+      const tag = options?.tag ?? 'row';
+
+      for (let i = safeStart; i < queue.length; i++) {
+        if (autoPlaySeqRef.current !== seqId) break;
+        const entry = queue[i];
+        const id = `${tag}_${entry.value}`;
+
+        setAutoPlayCurrentVal(entry.value);
+        setSpeakingId(id);
+
+        if (options?.syncFocusCard) {
+          setFocusNumber(entry.value);
+        }
+        const lessonIdx = Math.floor((entry.value - 1) / 100);
+        if (!searchQuery.trim()) {
+          setSelectedLessonIdx(lessonIdx);
+        }
+
+        // Smoothly scroll active card into view in list mode
+        if (!options?.syncFocusCard) {
+          window.requestAnimationFrame(() => {
+            cardRefs.current.get(entry.value)?.scrollIntoView({
+              behavior: 'smooth',
+              block: 'nearest',
+            });
+          });
+        }
+
+        // Prefetch the very next number in the background for seamless 1 -> 2 -> 3 flow
+        const nextEntry = queue[i + 1];
+        if (nextEntry) {
+          prefetchTtsAudio({
+            text: isSpoken ? nextEntry.spokenArabicWord : nextEntry.arabicWord,
+            language: 'ar',
+            speechStyle,
+            voiceName: arabicVoice,
+          });
+        }
+
+        await speakTextHybrid({
+          text: isSpoken ? entry.spokenArabicWord : entry.arabicWord,
+          language: 'ar',
+          rate: 1.0,
+          activeId: id,
+          romanFallback: isSpoken ? entry.spokenRoman : undefined,
+          speechStyle,
+          voiceName: arabicVoice,
+        });
+
+        if (autoPlaySeqRef.current !== seqId) break;
+
+        // If playback failed (e.g. offline or quota hit), stop cleanly instead of silently racing
+        if (getVoiceState().lastError) {
+          break;
+        }
+
+        // Natural brief pause between spoken numbers
+        if (i < queue.length - 1) {
+          await new Promise<void>((resolve) => {
+            window.setTimeout(resolve, 350);
+          });
+        }
+      }
+
+      if (autoPlaySeqRef.current === seqId) {
+        setIsAutoPlaying(false);
+        setAutoPlayCurrentVal(null);
+        setSpeakingId(null);
+      }
+    },
+    [arabicStyle, arabicVoice, searchQuery]
+  );
 
   const speakTranslation = useCallback((text: string, language: 'ne' | 'en' | 'ur', id: string) => {
+    autoPlaySeqRef.current += 1;
+    setIsAutoPlaying(false);
+    setAutoPlayCurrentVal(null);
     setSpeakingId(id);
     void speakTextHybrid({
       text,
@@ -156,7 +298,10 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
         String(e.value).includes(qNorm) ||
         e.arabicNumeral.includes(qRaw) ||
         e.arabicWord.includes(qRaw) ||
+        e.spokenArabicWord.includes(qRaw) ||
         e.nepaliPronunciation.toLowerCase().includes(qNorm) ||
+        e.spokenPronunciation.toLowerCase().includes(qNorm) ||
+        e.spokenRoman.toLowerCase().includes(qNorm) ||
         e.nepali.includes(qRaw) ||
         e.english.toLowerCase().includes(qNorm) ||
         e.urdu.includes(qRaw)
@@ -216,7 +361,7 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
             <button
               type="button"
               onClick={() => {
-                stopSpeaking();
+                stopAllPlayback();
                 onBack();
               }}
               className="mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#BDC9C6] bg-white text-[#181C1B] hover:bg-[#EBEFED] dark:border-[#3E4947] dark:bg-[#1C201F] dark:text-white"
@@ -258,6 +403,7 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
                 key={t.id}
                 type="button"
                 onClick={() => {
+                  stopAllPlayback();
                   setMode(t.id);
                   if (t.id === 'quiz' && quizType === 'audio-to-num') {
                     speakArabic(question.target, 'quiz');
@@ -276,17 +422,73 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
           </div>
         </div>
 
-        {/* Exact Teaching Format Sample */}
+        {/* Exact Teaching Format Sample + Spoken/MSA & Voice Controls */}
         <div
-          className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-[#005F56]/20 bg-[#005F56]/5 px-3 py-2 text-xs text-[#181C1B] dark:border-[#7DD6C9]/20 dark:bg-[#005F56]/15 dark:text-[#DFE3E1]"
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#005F56]/20 bg-[#005F56]/5 px-3 py-2 text-xs text-[#181C1B] dark:border-[#7DD6C9]/20 dark:bg-[#005F56]/15 dark:text-[#DFE3E1]"
           dir="ltr"
         >
-          <span className="font-bold text-[#005F56] dark:text-[#7DD6C9]">
-            {tr('ढाँचा:', 'Format:', 'انداز:')}
-          </span>
-          <span dir="rtl" className="font-bold text-sm">واحد</span>
-          <span>(वाहिद) | एक | One |</span>
-          <span dir="rtl" className="font-semibold">ایک</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="font-bold text-[#005F56] dark:text-[#7DD6C9]">
+              {tr('ढाँचा:', 'Format:', 'انداز:')}
+            </span>
+            <span dir="rtl" className="font-bold text-sm">
+              {arabicStyle === 'spoken' ? 'واحَد' : 'واحد'}
+            </span>
+            <span>
+              ({arabicStyle === 'spoken' ? 'वाहद · इत्नेन · तलाता' : 'वाहिद · इस्नान · सलासा'}) | एक | One |
+            </span>
+            <span dir="rtl" className="font-semibold">ایک</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg bg-white p-0.5 border border-[#BDC9C6]/80 dark:bg-[#1C201F] dark:border-[#3E4947]">
+              <button
+                type="button"
+                onClick={() => {
+                  stopAllPlayback();
+                  setArabicStyle('spoken');
+                }}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+                  arabicStyle === 'spoken'
+                    ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                    : 'text-[#3E4947] dark:text-[#BDC9C6]'
+                }`}
+              >
+                {tr('बोलचाल (लोकल)', 'Spoken (Local)', 'بول چال')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopAllPlayback();
+                  setArabicStyle('msa');
+                }}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+                  arabicStyle === 'msa'
+                    ? 'bg-[#005F56] text-white dark:bg-[#7DD6C9] dark:text-[#003732]'
+                    : 'text-[#3E4947] dark:text-[#BDC9C6]'
+                }`}
+              >
+                {tr('मानक (किताबी)', 'Standard (MSA)', 'معیاری')}
+              </button>
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#005F56] dark:text-[#7DD6C9]">
+              <span>{tr('आवाज:', 'Voice:', 'آواز:')}</span>
+              <select
+                value={arabicVoice}
+                onChange={(e) => {
+                  stopAllPlayback();
+                  setArabicVoice(e.target.value as OnlineVoiceName);
+                }}
+                className="rounded-lg border border-[#BDC9C6] bg-white px-2 py-1 text-[11px] font-semibold text-[#181C1B] outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F] dark:text-white"
+                aria-label="Arabic counting voice"
+              >
+                {ONLINE_VOICE_OPTIONS.map((v) => (
+                  <option key={v.name} value={v.name}>
+                    {isNe ? v.labelNe : v.labelEn}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         </div>
       </div>
 
@@ -340,6 +542,42 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {isAutoPlaying ? (
+                <button
+                  type="button"
+                  onClick={stopAllPlayback}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-rose-700"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                  <span>
+                    {tr(
+                      `रोक्नुहोस् (${autoPlayCurrentVal ?? ''})`,
+                      `Stop (${autoPlayCurrentVal ?? ''})`,
+                      `روکیں (${autoPlayCurrentVal ?? ''})`
+                    )}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={visibleEntries.length === 0}
+                  onClick={() => {
+                    if (searchQuery.trim()) {
+                      void startSequentialArabicPlay(visibleEntries, 0, { tag: 'row' });
+                    } else {
+                      const startVal = visibleEntries[0]?.value ?? activeLesson.start;
+                      void startSequentialArabicPlay(ARABIC_COUNTING_1_TO_1000, startVal - 1, {
+                        tag: 'row',
+                      });
+                    }
+                  }}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#005F56] px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-[#004A43] disabled:opacity-40 dark:bg-[#7DD6C9] dark:text-[#003732]"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  <span>{tr('सबै लगातार बजाउनुहोस्', 'Play All in Sequence', 'سب ترتیب سے سنیں')}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setShowGrammarNotes((v) => !v)}
@@ -379,6 +617,30 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
             </div>
           </div>
 
+          {isAutoPlaying && autoPlayCurrentVal !== null && (() => {
+            const cur = ARABIC_COUNTING_1_TO_1000[autoPlayCurrentVal - 1];
+            return (
+              <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#005F56] bg-[#005F56] px-4 py-2.5 text-white shadow-md dark:border-[#7DD6C9] dark:bg-[#003732]">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-bold" dir="ltr">
+                  <Volume2 className="h-4 w-4 animate-pulse shrink-0" />
+                  <span>
+                    {tr('लगातार बज्दैछ:', 'Playing in sequence:', 'ترتیب سے چل رہا ہے:')} {cur.value} —
+                  </span>
+                  <span dir="rtl" className="text-base">{getDisplayWord(cur)}</span>
+                  <span className="opacity-90">({getDisplayPron(cur)})</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={stopAllPlayback}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-rose-500 px-3.5 text-xs font-bold text-white hover:bg-rose-600"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  <span>{tr('रोक्नुहोस्', 'Stop', 'روکیں')}</span>
+                </button>
+              </div>
+            );
+          })()}
+
           <p className="text-xs font-medium text-[#45645F] dark:text-[#889390]">
             {searchQuery.trim()
               ? tr(
@@ -387,8 +649,8 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
                   `تلاش کے نتائج: ${visibleEntries.length} اعداد ملے`
                 )
               : tr(
-                  `पाठ ${activeLesson.labelNe} (${visibleEntries.length} सङ्ख्याहरू — क्लिक गरेर फोकस कार्ड खोल्नुहोस्)`,
-                  `Lesson ${activeLesson.labelEn} (${visibleEntries.length} numbers — tap any row to study)`,
+                  `पाठ ${activeLesson.labelNe} (${visibleEntries.length} सङ्ख्याहरू — कुनै पनि माइक बटन थिच्दा लगातार १, २, ३... बज्छ, रोक्न "रोक्नुहोस्" थिच्नुहोस्)`,
+                  `Lesson ${activeLesson.labelEn} (${visibleEntries.length} numbers — tap Play on any row to continue 1, 2, 3... until Stop)`,
                   `سبق ${activeLesson.labelUr} (${visibleEntries.length} اعداد)`
                 )}
           </p>
@@ -399,12 +661,21 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-              {visibleEntries.map((entry) => {
+              {visibleEntries.map((entry, idx) => {
                 const isSpeaking = speakingId === `row_${entry.value}`;
+                const isActiveAuto = isAutoPlaying && autoPlayCurrentVal === entry.value;
                 return (
                   <div
                     key={entry.value}
-                    className="group rounded-2xl border border-[#BDC9C6]/75 bg-white p-3.5 transition hover:border-[#005F56] dark:border-[#3E4947] dark:bg-[#181C1B] dark:hover:border-[#7DD6C9]"
+                    ref={(el) => {
+                      if (el) cardRefs.current.set(entry.value, el);
+                      else cardRefs.current.delete(entry.value);
+                    }}
+                    className={`group rounded-2xl border p-3.5 transition ${
+                      isActiveAuto
+                        ? 'border-[#005F56] bg-[#005F56]/10 ring-2 ring-[#005F56]/40 dark:border-[#7DD6C9] dark:bg-[#005F56]/25 dark:ring-[#7DD6C9]/40'
+                        : 'border-[#BDC9C6]/75 bg-white hover:border-[#005F56] dark:border-[#3E4947] dark:bg-[#181C1B] dark:hover:border-[#7DD6C9]'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       {/* Left: Number Badges (LTR + Arabic Numeral RTL) */}
@@ -427,10 +698,10 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
                             dir="rtl"
                             className="text-lg sm:text-xl font-bold text-[#181C1B] dark:text-white leading-tight"
                           >
-                            {entry.arabicWord}
+                            {getDisplayWord(entry)}
                           </span>
                           <span dir="ltr" className="text-xs sm:text-sm font-semibold text-[#005F56] dark:text-[#7DD6C9]">
-                            ({entry.nepaliPronunciation})
+                            ({getDisplayPron(entry)})
                           </span>
                         </div>
 
@@ -467,19 +738,43 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
                         )}
                       </button>
 
-                      {/* Audio Pronunciation Button */}
+                      {/* Audio Pronunciation Button (Starts continuous sequence from this number, or Stops if already playing) */}
                       <button
                         type="button"
-                        onClick={() => speakArabic(entry, 'row')}
-                        aria-label={`Play Arabic pronunciation for ${entry.value}`}
-                        title={tr('अरबी उच्चारण सुन्नुहोस्', 'Listen to Arabic pronunciation', 'عربی تلفظ سنیں')}
+                        onClick={() => {
+                          if (isSpeaking || isActiveAuto) {
+                            stopAllPlayback();
+                          } else if (searchQuery.trim()) {
+                            void startSequentialArabicPlay(visibleEntries, idx, { tag: 'row' });
+                          } else {
+                            void startSequentialArabicPlay(
+                              ARABIC_COUNTING_1_TO_1000,
+                              entry.value - 1,
+                              { tag: 'row' }
+                            );
+                          }
+                        }}
+                        aria-label={
+                          isSpeaking || isActiveAuto
+                            ? `Stop Arabic counting at ${entry.value}`
+                            : `Play Arabic counting from ${entry.value}`
+                        }
+                        title={
+                          isSpeaking || isActiveAuto
+                            ? tr('रोक्नुहोस्', 'Stop', 'روکیں')
+                            : tr('यहाँबाट लगातार बजाउनुहोस्', 'Play continuously from here', 'یہاں سے ترتیب سے سنیں')
+                        }
                         className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition ${
-                          isSpeaking
-                            ? 'border-[#005F56] bg-[#005F56] text-white dark:border-[#7DD6C9] dark:bg-[#7DD6C9] dark:text-[#003732]'
+                          isSpeaking || isActiveAuto
+                            ? 'border-rose-600 bg-rose-600 text-white hover:bg-rose-700'
                             : 'border-[#BDC9C6] bg-[#F6FAF8] text-[#005F56] hover:bg-[#005F56]/10 dark:border-[#3E4947] dark:bg-[#1C201F] dark:text-[#7DD6C9]'
                         }`}
                       >
-                        <Volume2 className={`h-4 w-4 ${isSpeaking ? 'animate-pulse' : ''}`} />
+                        {isSpeaking || isActiveAuto ? (
+                          <Square className="h-3.5 w-3.5 fill-current" />
+                        ) : (
+                          <Volume2 className="h-4 w-4" />
+                        )}
                       </button>
                     </div>
                   </div>
@@ -546,10 +841,10 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
 
           <div className="py-2 space-y-2">
             <p dir="rtl" className="text-4xl sm:text-6xl font-extrabold text-[#181C1B] dark:text-white leading-snug">
-              {focusEntry.arabicWord}
+              {getDisplayWord(focusEntry)}
             </p>
             <p dir="ltr" className="text-lg sm:text-xl font-bold text-[#005F56] dark:text-[#7DD6C9]">
-              ({focusEntry.nepaliPronunciation})
+              ({getDisplayPron(focusEntry)})
             </p>
           </div>
 
@@ -558,18 +853,67 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
             dir="ltr"
             className="rounded-2xl border border-[#005F56]/20 bg-[#F6FAF8] px-4 py-3 text-sm sm:text-base font-semibold text-[#181C1B] dark:border-[#7DD6C9]/20 dark:bg-[#101413] dark:text-[#DFE3E1]"
           >
-            <span dir="rtl">{focusEntry.arabicWord}</span> ({focusEntry.nepaliPronunciation}) | {focusEntry.nepali} | {focusEntry.english} | <span dir="rtl">{focusEntry.urdu}</span>
+            <span dir="rtl">{getDisplayWord(focusEntry)}</span> ({getDisplayPron(focusEntry)}) | {focusEntry.nepali} | {focusEntry.english} | <span dir="rtl">{focusEntry.urdu}</span>
+          </div>
+
+          {/* Continuous Auto-Play / Stop Bar in Focus Card */}
+          <div className="flex justify-center" dir="ltr">
+            {isAutoPlaying ? (
+              <button
+                type="button"
+                onClick={stopAllPlayback}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-2xl bg-rose-600 px-5 text-xs sm:text-sm font-bold text-white hover:bg-rose-700"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                <span>{tr('लगातार बजाउन रोक्नुहोस्', 'Stop Auto Counting', 'ترتیب سے روکیں')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  void startSequentialArabicPlay(ARABIC_COUNTING_1_TO_1000, focusNumber - 1, {
+                    syncFocusCard: true,
+                    tag: 'focus',
+                  })
+                }
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-2xl border border-[#005F56] bg-[#005F56]/10 px-5 text-xs sm:text-sm font-bold text-[#005F56] hover:bg-[#005F56]/20 dark:border-[#7DD6C9] dark:bg-[#7DD6C9]/15 dark:text-[#7DD6C9]"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span>
+                  {tr(
+                    `यहाँबाट लगातार बजाउनुहोस् (${focusNumber} → १०००)`,
+                    `Play Continuously (${focusNumber} → 1000)`,
+                    `یہاں سے مسلسل چلائیں (${focusNumber} → ۱۰۰۰)`
+                  )}
+                </span>
+              </button>
+            )}
           </div>
 
           {/* Language Listen Buttons */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" dir="ltr">
             <button
               type="button"
-              onClick={() => speakArabic(focusEntry, 'focus')}
-              className="flex flex-col items-center gap-1 rounded-2xl bg-[#005F56] p-3 text-white hover:bg-[#004A43] dark:bg-[#7DD6C9] dark:text-[#003732]"
+              onClick={() => {
+                if (isAutoPlaying) {
+                  stopAllPlayback();
+                } else {
+                  void startSequentialArabicPlay(ARABIC_COUNTING_1_TO_1000, focusNumber - 1, {
+                    syncFocusCard: true,
+                    tag: 'focus',
+                  });
+                }
+              }}
+              className={`flex flex-col items-center gap-1 rounded-2xl p-3 text-white ${
+                isAutoPlaying
+                  ? 'bg-rose-600 hover:bg-rose-700'
+                  : 'bg-[#005F56] hover:bg-[#004A43] dark:bg-[#7DD6C9] dark:text-[#003732]'
+              }`}
             >
-              <Volume2 className="h-4 w-4" />
-              <span className="text-[11px] font-bold">العربية (AR)</span>
+              {isAutoPlaying ? <Square className="h-4 w-4 fill-current" /> : <Volume2 className="h-4 w-4" />}
+              <span className="text-[11px] font-bold">
+                {isAutoPlaying ? tr('रोक्नुहोस्', 'Stop', 'روکیں') : 'العربية (AR)'}
+              </span>
             </button>
             <button
               type="button"
@@ -740,7 +1084,7 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
                   {tr('यो अरबी सङ्ख्याको सही मान छान्नुहोस्:', 'Which number matches this Arabic word?', 'اس عربی عدد کا درست معنی منتخب کریں:')}
                 </p>
                 <p dir="rtl" className="text-3xl sm:text-5xl font-extrabold text-[#181C1B] dark:text-white">
-                  {question.target.arabicWord}
+                  {getDisplayWord(question.target)}
                 </p>
                 <button
                   type="button"
@@ -809,9 +1153,9 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
                 >
                   {quizType === 'num-to-ar' ? (
                     <div className="min-w-0 flex-1 text-right" dir="rtl">
-                      <p className="text-lg font-bold text-[#181C1B] dark:text-white">{opt.arabicWord}</p>
+                      <p className="text-lg font-bold text-[#181C1B] dark:text-white">{getDisplayWord(opt)}</p>
                       <p className="text-[11px] font-medium text-[#005F56] dark:text-[#7DD6C9]" dir="ltr">
-                        ({opt.nepaliPronunciation})
+                        ({getDisplayPron(opt)})
                       </p>
                     </div>
                   ) : (
@@ -835,7 +1179,7 @@ export const ArabicCounting1000View: React.FC<ArabicCounting1000ViewProps> = ({ 
             <div className="flex flex-col gap-3 rounded-2xl border border-[#005F56]/25 bg-[#F6FAF8] p-4 sm:flex-row sm:items-center sm:justify-between dark:border-[#7DD6C9]/25 dark:bg-[#101413]">
               <div className="text-xs sm:text-sm" dir="ltr">
                 <span className="font-bold text-[#005F56] dark:text-[#7DD6C9]">{question.target.value}: </span>
-                <span dir="rtl" className="font-bold">{question.target.arabicWord}</span> ({question.target.nepaliPronunciation}) | {question.target.nepali} | {question.target.english} | <span dir="rtl">{question.target.urdu}</span>
+                <span dir="rtl" className="font-bold">{getDisplayWord(question.target)}</span> ({getDisplayPron(question.target)}) | {question.target.nepali} | {question.target.english} | <span dir="rtl">{question.target.urdu}</span>
               </div>
               <button
                 type="button"

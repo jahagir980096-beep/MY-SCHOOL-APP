@@ -1758,6 +1758,13 @@ function WorkspaceShell() {
                   className="font-mono-num text-[11px] text-slate-500 select-none dark:text-slate-400"
                 >
                   v{APP_INFO.version}
+                  {APP_INFO.buildNumber
+                    ? ` (${
+                        APP_INFO.buildNumber.includes('-b')
+                          ? `b${APP_INFO.buildNumber.split('-b').pop()}`
+                          : APP_INFO.buildNumber
+                      })`
+                    : ''}
                 </span>
                 {adminSessionVerified && (adminRole === 'super_admin' || adminRole === 'admin') && (
                   <button
