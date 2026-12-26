@@ -1902,23 +1902,24 @@ export const QuranNepaliBookView: React.FC<QuranNepaliBookViewProps> = ({ onExit
                                 ﴿{toArabicIndicDigits(item.ayah.n)}﴾
                               </span>
                             </p>
-                            {showNepaliPron && (
-                              <p
-                                lang="ne"
-                                dir="ltr"
-                                style={{
-                                  fontSize: `calc(${effectiveNepaliPx.toFixed(1)}px * var(--q-fit, 1))`,
-                                  lineHeight: 'var(--q-tr-lh, 1.4)',
-                                }}
-                                className="mt-1 rounded-lg border border-amber-300/60 bg-amber-50/90 px-2.5 py-1 text-left font-semibold text-[#5C2D0C] dark:border-amber-700/50 dark:bg-amber-950/35 dark:text-amber-100"
-                              >
-                                <span className="mr-1 text-[10px] font-bold uppercase text-[#844229] dark:text-amber-300">
-                                  उच्चारण:
-                                </span>
-                                {arabicToNepaliPronunciation(item.ayah.a)}
-                              </p>
-                            )}
                           </div>
+
+                          {showNepaliPron && (
+                            <p
+                              lang="ne"
+                              dir="ltr"
+                              style={{
+                                fontSize: `calc(${effectiveNepaliPx.toFixed(1)}px * var(--q-fit, 1))`,
+                                lineHeight: 'var(--q-tr-lh, 1.4)',
+                              }}
+                              className="mt-1.5 w-full rounded-lg border border-amber-300/60 bg-amber-50/90 px-2.5 py-1.5 text-left font-semibold text-[#5C2D0C] break-words dark:border-amber-700/50 dark:bg-amber-950/35 dark:text-amber-100"
+                            >
+                              <span className="mr-1 text-[10px] font-bold uppercase text-[#844229] dark:text-amber-300">
+                                उच्चारण:
+                              </span>
+                              {arabicToNepaliPronunciation(item.ayah.a)}
+                            </p>
+                          )}
 
                           {/* BOTTOM: Paired Nepali + English + Urdu Translations */}
                           {(showNepaliTr || showEnglishTr || (showUrduTr && item.ayah.u)) && (
