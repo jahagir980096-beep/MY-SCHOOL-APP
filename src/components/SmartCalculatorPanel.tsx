@@ -298,7 +298,7 @@ export const SmartCalculatorPanel: React.FC<SmartCalculatorPanelProps> = ({
     <aside
       ref={panelRef}
       aria-label={isNe ? 'क्याल्कुलेटर' : 'Smart Calculator'}
-      className={`z-30 flex shrink-0 flex-col border-t border-sky-200/90 bg-slate-50/98 shadow-lg backdrop-blur transition-[width] duration-200 dark:border-slate-800 dark:bg-slate-900/98 w-full max-h-[60dvh] lg:max-h-none lg:h-full lg:border-t-0 lg:border-l pb-16 lg:pb-0 ${
+      className={`z-30 flex shrink-0 flex-col border-t border-sky-200/90 bg-slate-50 shadow-lg transition-[width] duration-200 dark:border-slate-800 dark:bg-slate-900 w-full max-h-[55dvh] lg:max-h-none lg:h-full lg:border-t-0 lg:border-l ${
         isScientific ? 'lg:w-[410px] xl:w-[430px]' : 'lg:w-[330px] xl:w-[350px]'
       }`}
     >

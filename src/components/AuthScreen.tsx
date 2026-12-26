@@ -523,7 +523,7 @@ export const AuthScreen: React.FC = () => {
   // ============================================================================
   if (createdRecoveryCode) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F6FAF8] px-4 py-8 text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
+      <div className="flex h-dvh overflow-y-auto overscroll-y-contain items-center justify-center bg-[#F6FAF8] px-4 py-8 text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
         <div className="mss-glass-card w-full max-w-lg rounded-3xl p-7 animate-fade-slide">
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#C7EAE3] text-[#005F56] dark:bg-[#2F4F4A] dark:text-[#7DD6C9]">
             <ShieldCheck className="h-6 w-6" />
@@ -568,7 +568,7 @@ export const AuthScreen: React.FC = () => {
   // ============================================================================
   if (authView === 'offline-setup') {
     return (
-      <div className="min-h-screen bg-[#F6FAF8] px-4 py-8 text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
+      <div className="h-dvh overflow-y-auto overscroll-y-contain bg-[#F6FAF8] px-4 py-8 text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
         <div className="mx-auto max-w-2xl animate-fade-slide">
           <button
             type="button"
@@ -718,7 +718,7 @@ export const AuthScreen: React.FC = () => {
   // ============================================================================
   if (authView === 'recovery') {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F6FAF8] px-4 py-8 text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
+      <div className="flex h-dvh overflow-y-auto overscroll-y-contain items-center justify-center bg-[#F6FAF8] px-4 py-8 text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
         <div className="mss-glass-card w-full max-w-lg rounded-3xl p-6 sm:p-8 animate-fade-slide">
           <button
             type="button"
@@ -842,21 +842,23 @@ export const AuthScreen: React.FC = () => {
   const isParentLockedOut = lockoutRemainingSeconds > 0;
 
   return (
-    <div className="relative flex min-h-screen flex-col justify-between overflow-hidden bg-[#F6FAF8] text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
-      {/* Subtle Ambient Himalayan Mint & Marigold Atmosphere */}
+    <div className="safe-top-bar relative flex h-dvh max-h-dvh flex-col justify-between overflow-y-auto overflow-x-clip overscroll-y-contain lg:overflow-hidden bg-[#F6FAF8] text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
+      {/* Subtle Ambient Himalayan Mint & Marigold Atmosphere (zero GPU blur cost) */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 overflow-hidden"
-      >
-        <div className="absolute -top-28 -left-24 h-96 w-96 rounded-full bg-[#005F56]/10 blur-3xl dark:bg-[#7DD6C9]/8" />
-        <div className="absolute -bottom-32 -right-24 h-96 w-96 rounded-full bg-[#844229]/10 blur-3xl dark:bg-[#FFB59C]/8" />
-      </div>
+        style={{
+          backgroundImage:
+            'radial-gradient(circle at 8% 8%, rgba(0, 95, 86, 0.11) 0%, transparent 42%), radial-gradient(circle at 92% 92%, rgba(132, 66, 41, 0.10) 0%, transparent 42%)',
+        }}
+      />
 
       {/* Top Clean Navigation Bar (Stitch 3-Zone) */}
-      <header className="relative z-10 mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-4 sm:px-6">
-        <div className="flex items-center gap-3 min-w-0">
-          <BrandLogo size="md" framed />
-          <span className="font-display text-lg font-bold tracking-tight text-[#005F56] dark:text-[#7DD6C9] whitespace-nowrap truncate">
+      <header className="relative z-10 mx-auto flex w-full max-w-6xl shrink-0 items-center justify-between gap-2 sm:gap-4 px-3 py-2 sm:px-6 lg:py-2.5">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+          <BrandLogo size="sm" framed className="sm:hidden" />
+          <BrandLogo size="md" framed className="hidden sm:block" />
+          <span className="font-display text-sm sm:text-lg font-bold tracking-tight text-[#005F56] dark:text-[#7DD6C9] whitespace-nowrap truncate">
             {tr('माई स्मार्ट स्कुल नेपाल', 'My Smart School Nepal', 'مائی سمارٹ اسکول نیپال')}
           </span>
         </div>
@@ -887,25 +889,25 @@ export const AuthScreen: React.FC = () => {
       </header>
 
       {/* Main Split Desktop / Centered Mobile Canvas */}
-      <main className="relative z-10 mx-auto my-auto grid w-full max-w-6xl items-stretch gap-8 px-4 py-6 sm:px-6 lg:grid-cols-12 lg:py-10">
+      <main className="relative z-10 mx-auto my-auto grid w-full max-w-6xl items-center gap-4 px-3 py-2 sm:px-6 sm:py-3 lg:flex-1 lg:min-h-0 lg:overflow-hidden lg:grid-cols-12 lg:items-stretch lg:gap-6 lg:py-2">
         {/* Left Editorial Brand Hero (Desktop Showcase) */}
-        <section className="hidden lg:col-span-6 lg:flex lg:flex-col lg:justify-between rounded-3xl mss-emerald-hero p-9 text-white shadow-lg">
-          <div className="space-y-6">
+        <section className="hidden lg:col-span-6 lg:flex lg:min-h-0 lg:max-h-full lg:flex-col lg:justify-between lg:overflow-hidden rounded-3xl mss-emerald-hero p-6 xl:p-7 text-white shadow-lg">
+          <div className="space-y-4">
             <div className="flex items-center gap-3">
               <div onClick={handleSecretOwnerTap} className="select-none">
-                <BrandLogo size="lg" framed className="ring-white/30" />
+                <BrandLogo size="md" framed className="ring-white/30" />
               </div>
               <div>
-                <p className="text-xs font-medium text-[#ACFFF2]">
+                <p className="text-[11px] font-medium text-[#ACFFF2]">
                   {tr('नेपाल CDC कक्षा १–१० · एकीकृत स्मार्ट विद्यालय', 'Nepal CDC Grades 1–10 · Unified Smart Learning', 'نیپال سی ڈی سی کلاس ۱–۱۰')}
                 </p>
-                <h1 className="font-display text-3xl font-bold leading-tight tracking-tight text-white">
+                <h1 className="font-display text-2xl xl:text-3xl font-bold leading-tight tracking-tight text-white">
                   {tr('माई स्मार्ट स्कुल नेपाल', 'My Smart School Nepal', 'مائی سمارٹ اسکول نیپال')}
                 </h1>
               </div>
             </div>
 
-            <p className="max-w-lg text-base leading-relaxed text-[#E6F7F4]">
+            <p className="max-w-lg text-sm leading-relaxed text-[#E6F7F4]">
               {tr(
                 'कक्षा १ देखि १० सम्मका आधिकारिक पाठ्यपुस्तक, पवित्र कुरआन र इस्लामिक शिक्षा, विज्ञान प्रयोगशाला, कम्प्युटर एकेडेमी र डिजिटल शिक्षक — अब एउटै Gmail खाताबाट अनलाइन र १००% अफलाइन।',
                 'Official Nepal CDC Grades 1–10 textbooks, Holy Quran & Islamic studies, Science Knowledge lab, Computer Academy, and Digital Teacher — synced with Gmail and ready 100% offline.',
@@ -914,7 +916,7 @@ export const AuthScreen: React.FC = () => {
             </p>
 
             {/* Clean Feature Highlights Grid (Unboxed / Single-Elevation Glass Tiles) */}
-            <div className="grid grid-cols-2 gap-3 pt-2">
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
               {[
                 {
                   icon: BookOpen,
@@ -939,34 +941,34 @@ export const AuthScreen: React.FC = () => {
               ].map((item) => (
                 <div
                   key={item.title}
-                  className="rounded-2xl border border-white/15 bg-white/10 p-4 backdrop-blur-sm"
+                  className="rounded-2xl border border-white/15 bg-white/12 p-3"
                 >
-                  <item.icon className="h-5 w-5 text-[#ACFFF2]" />
-                  <p className="mt-2.5 font-display text-base font-semibold text-white">{item.title}</p>
-                  <p className="mt-0.5 text-xs text-[#C7EAE3]">{item.sub}</p>
+                  <item.icon className="h-4.5 w-4.5 text-[#ACFFF2]" />
+                  <p className="mt-1.5 font-display text-sm font-semibold text-white">{item.title}</p>
+                  <p className="mt-0.5 text-[11px] text-[#C7EAE3]">{item.sub}</p>
                 </div>
               ))}
             </div>
           </div>
 
-          <div className="mt-8 flex items-center justify-between border-t border-white/15 pt-4 text-xs text-[#C7EAE3]">
+          <div className="mt-4 flex items-center justify-between border-t border-white/15 pt-3 text-xs text-[#C7EAE3]">
             <span>{APP_INFO.developerCredit}</span>
             <span className="font-mono-num">v{APP_INFO.version}</span>
           </div>
         </section>
 
         {/* Right Primary Liquid Glass Login Card */}
-        <section className="flex flex-col justify-center lg:col-span-6">
-          <div className="mss-glass-card mx-auto w-full max-w-md rounded-3xl p-6 sm:p-8 animate-fade-slide">
+        <section className="flex flex-col justify-center lg:col-span-6 lg:min-h-0 lg:max-h-full">
+          <div className="mss-glass-card mss-scroll-area mx-auto w-full max-w-md rounded-3xl p-4 sm:p-5 lg:max-h-full lg:overflow-y-auto animate-fade-slide">
             {/* Mobile Brand Mark */}
             <div className="flex flex-col items-center text-center lg:items-start lg:text-left">
-              <div onClick={handleSecretOwnerTap} className="lg:hidden mb-3 select-none">
-                <BrandLogo size="xl" framed />
+              <div onClick={handleSecretOwnerTap} className="lg:hidden mb-2 select-none">
+                <BrandLogo size="lg" framed />
               </div>
-              <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#181C1B] dark:text-white">
+              <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#181C1B] dark:text-white">
                 {tr('नमस्ते! स्वागत छ', 'Namaste! Welcome back', 'خوش آمدید! لاگ ان کریں')}
               </h2>
-              <p className="mt-1 text-sm text-[#3E4947] dark:text-[#BDC9C6]">
+              <p className="mt-0.5 text-xs leading-snug text-[#3E4947] dark:text-[#BDC9C6]">
                 {portalTab === 'parent'
                   ? tr(
                       'अभिभावक, विद्यार्थी वा अन्य जो कोही व्यक्ति आफ्नो User ID वा Gmail बाट खाता बनाई एप चलाउन सक्नुहुन्छ',
@@ -982,7 +984,7 @@ export const AuthScreen: React.FC = () => {
             </div>
 
             {/* Role Selector: Child/Student vs Account / Parent (also for General Users) */}
-            <div className="mt-6 grid grid-cols-2 gap-1.5 rounded-2xl bg-[#EBEFED] p-1.5 dark:bg-[#262B2A]">
+            <div className="mt-3.5 grid grid-cols-2 gap-1.5 rounded-2xl bg-[#EBEFED] p-1 dark:bg-[#262B2A]">
               <button
                 type="button"
                 onClick={() => {
@@ -1023,7 +1025,7 @@ export const AuthScreen: React.FC = () => {
             {/* STUDENT PORTAL TAB — CHILD IDs + INDIVIDUAL PASSWORD (NO GMAIL) */}
             {/* ============================================================== */}
             {portalTab === 'child' ? (
-              <div className="mt-6 space-y-4">
+              <div className="mt-3.5 space-y-3">
                 {studentProfiles.length === 0 ? (
                   <div className="rounded-2xl border border-[#BDC9C6]/80 bg-[#F1F4F2] p-5 text-center dark:border-[#3E4947] dark:bg-[#1C201F]">
                     <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[#C7EAE3] text-[#005F56] dark:bg-[#2F4F4A] dark:text-[#7DD6C9]">
@@ -1231,7 +1233,7 @@ export const AuthScreen: React.FC = () => {
               /* ============================================================== */
               /* PARENT / ACCOUNT PORTAL — USER ID LOGIN, CREATE ACCOUNT, GMAIL */
               /* ============================================================== */
-              <div className="mt-6 space-y-4">
+              <div className="mt-3.5 space-y-2.5">
                 {/* 2-Tab Switch: User ID Login / Create Account (No Gmail Required) */}
                 <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#BDC9C6]/80 bg-[#F1F4F2] p-1 dark:border-[#3E4947] dark:bg-[#1C201F]">
                   <button
@@ -1267,7 +1269,7 @@ export const AuthScreen: React.FC = () => {
                 </div>
 
                 {accountMode === 'login' ? (
-                  <form onSubmit={(e) => void handleUserIdLoginSubmit(e)} autoComplete="on" className="space-y-3">
+                  <form onSubmit={(e) => void handleUserIdLoginSubmit(e)} autoComplete="on" className="space-y-2.5">
                     <div className="relative">
                       <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E7977]" />
                       <input
@@ -1317,7 +1319,7 @@ export const AuthScreen: React.FC = () => {
                     <button
                       type="submit"
                       disabled={accountSubmitting}
-                      className="flex w-full min-h-[50px] items-center justify-center gap-2 rounded-2xl bg-[#005F56] px-5 py-3 text-sm sm:text-base font-bold text-white shadow-sm transition hover:bg-[#004E47] active:scale-[0.99] disabled:opacity-60 dark:bg-[#7DD6C9] dark:text-[#003732]"
+                      className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-[#005F56] px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-[#004E47] active:scale-[0.99] disabled:opacity-60 dark:bg-[#7DD6C9] dark:text-[#003732]"
                     >
                       {accountSubmitting ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -1470,7 +1472,7 @@ export const AuthScreen: React.FC = () => {
                   type="button"
                   disabled={gmailLoading}
                   onClick={() => void handleParentGmailSignIn()}
-                  className="flex w-full min-h-[48px] items-center justify-center gap-3 rounded-2xl border border-[#BDC9C6] bg-white px-5 py-2.5 text-sm font-bold text-[#181C1B] shadow-sm transition hover:border-[#844229] hover:bg-[#F1F4F2] active:scale-[0.99] disabled:opacity-60 dark:border-[#3E4947] dark:bg-[#262B2A] dark:text-white dark:hover:border-[#FFB59C]"
+                  className="flex w-full min-h-[42px] items-center justify-center gap-2.5 rounded-2xl border border-[#BDC9C6] bg-white px-4 py-2 text-xs sm:text-sm font-bold text-[#181C1B] shadow-sm transition hover:border-[#844229] hover:bg-[#F1F4F2] active:scale-[0.99] disabled:opacity-60 dark:border-[#3E4947] dark:bg-[#262B2A] dark:text-white dark:hover:border-[#FFB59C]"
                 >
                   {gmailLoading ? (
                     <Loader2 className="h-5 w-5 animate-spin text-[#844229] dark:text-[#FFB59C]" />
@@ -1493,7 +1495,7 @@ export const AuthScreen: React.FC = () => {
                   </div>
                 )}
 
-                <p className="rounded-xl border border-[#005F56]/20 bg-[#005F56]/5 px-3 py-2 text-[11px] leading-relaxed text-[#3E4947] dark:border-[#7DD6C9]/20 dark:bg-[#005F56]/15 dark:text-[#BDC9C6]">
+                <p className="rounded-xl border border-[#005F56]/20 bg-[#005F56]/5 px-3 py-1.5 text-[10.5px] leading-snug text-[#3E4947] dark:border-[#7DD6C9]/20 dark:bg-[#005F56]/15 dark:text-[#BDC9C6]">
                   {tr(
                     'हरेक प्रयोगकर्ताले आफ्नो अलग User ID वा Gmail बाट खाता बनाउन सक्छन् — सबैको बच्चा ID, कक्षा र पढाइ डाटा १००% अलग र सुरक्षित रहन्छ।',
                     'Every user can sign in with their own User ID or Gmail — each account’s Child IDs, classes, and study data stay 100% private and separate.',
@@ -1610,7 +1612,7 @@ export const AuthScreen: React.FC = () => {
             )}
 
             {/* Restore Backup Footer Utility */}
-            <div className="mt-5 flex items-center justify-between border-t border-[#BDC9C6]/50 pt-4 text-xs text-[#3E4947] dark:border-[#3E4947] dark:text-[#BDC9C6]">
+            <div className="mt-3 flex items-center justify-between border-t border-[#BDC9C6]/50 pt-2.5 text-[11px] text-[#3E4947] dark:border-[#3E4947] dark:text-[#BDC9C6]">
               <span>
                 {studentProfiles.length > 0
                   ? `${studentProfiles.length} Child ID${studentProfiles.length > 1 ? 's' : ''} · Offline Ready`
@@ -1639,8 +1641,8 @@ export const AuthScreen: React.FC = () => {
       </main>
 
       {/* Quiet Footer (Super Admin & Admin Portal completely hidden from public view) */}
-      <footer className="relative z-10 px-4 py-4 text-center text-xs text-[#6E7977] dark:text-[#889390]">
-        <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5">
+      <footer className="relative z-10 shrink-0 px-3 py-2 text-center text-[11px] text-[#6E7977] dark:text-[#889390]">
+        <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 leading-tight">
           <span>{APP_INFO.appName}</span>
           <span aria-hidden="true">·</span>
           <span>{APP_INFO.developerCredit}</span>

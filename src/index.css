@@ -78,20 +78,13 @@
   html,
   body,
   #root {
-    min-height: 100dvh;
+    height: 100dvh;
+    max-height: 100dvh;
     width: 100%;
     max-width: 100%;
-    overflow-x: clip;
+    overflow: hidden;
+    overscroll-behavior: none;
     -webkit-text-size-adjust: 100%;
-  }
-
-  @media (min-width: 1024px) {
-    html,
-    body,
-    #root {
-      height: 100dvh;
-      max-height: 100dvh;
-    }
   }
 
   body {
@@ -120,7 +113,7 @@
   }
 
   .safe-mobile-footer-pb {
-    padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+    padding-bottom: 0.5rem;
   }
 
   .safe-toast-bottom {
@@ -156,29 +149,30 @@
   letter-spacing: 0.008em;
 }
 
-/* Liquid Glass Tonal Surfaces (Stitch My Smart School Nepal) */
+/* Liquid Glass Tonal Surfaces (GPU-friendly: crisp translucency without heavy per-card blur lag) */
 .mss-glass-card {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(189, 201, 198, 0.72);
-  box-shadow: 0 4px 20px -8px rgba(0, 95, 86, 0.08);
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(189, 201, 198, 0.78);
+  box-shadow: 0 3px 14px -8px rgba(0, 95, 86, 0.12);
 }
 
 .dark .mss-glass-card {
-  background: rgba(24, 28, 27, 0.86);
-  border: 1px solid rgba(62, 73, 71, 0.72);
-  box-shadow: 0 6px 24px -10px rgba(0, 0, 0, 0.45);
+  background: rgba(24, 28, 27, 0.94);
+  border: 1px solid rgba(62, 73, 71, 0.78);
+  box-shadow: 0 4px 18px -10px rgba(0, 0, 0, 0.5);
 }
 
 .mss-glass-bar {
-  background: rgba(246, 250, 248, 0.88);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: rgba(246, 250, 248, 0.98);
 }
 
 .dark .mss-glass-bar {
-  background: rgba(16, 20, 19, 0.90);
+  background: rgba(16, 20, 19, 0.98);
+}
+
+.mss-scroll-area {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
 }
 
 .mss-emerald-hero {
@@ -221,6 +215,14 @@
   @page {
     size: A4 portrait;
     margin: 12mm;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
   }
 
   body {

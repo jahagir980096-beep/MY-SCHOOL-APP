@@ -7,7 +7,10 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Copy,
   Cpu,
+  Eye,
+  EyeOff,
   GraduationCap,
   KeyRound,
   Layers,
@@ -26,20 +29,27 @@ import {
   Unlock,
   UserCheck,
   UserCog,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
 import {
   appendCloudSecurityAuditLog,
+  createManagedUserIdAccountByAdmin,
   deleteCloudAdminRecord,
+  fetchAllCloudAdminsForAdmin,
   fetchAllCloudUsersForAdmin,
   formatAccountIdentifier,
   getFirebaseIdToken,
   isUserIdAuthEmail,
+  isValidUserIdFormat,
+  normalizeUserId,
   saveCloudPlatformSettings,
   syncAdminRecordToFirestore,
   syncBlockedAccountToFirestore,
+  userIdToAuthEmail,
+  type CloudAccountType,
   type CloudUserDirectoryEntry,
 } from '../firebase';
 import {
@@ -108,10 +118,29 @@ export const SuperAdminDashboard: React.FC = () => {
 
   const [overview, setOverview] = useState<SuperAdminOverviewPayload | null>(null);
   const [cloudUsers, setCloudUsers] = useState<CloudUserDirectoryEntry[]>([]);
+  const [cloudUsersError, setCloudUsersError] = useState<string | null>(null);
+  const [cloudUsersLoading, setCloudUsersLoading] = useState(false);
   const [cloudTotals, setCloudTotals] = useState<{ totalParents: number; totalStudents: number }>({
     totalParents: 0,
     totalStudents: 0,
   });
+
+  // Manual User ID Account Creator State (no Gmail required)
+  const [newUserFullName, setNewUserFullName] = useState('');
+  const [newUserLoginId, setNewUserLoginId] = useState('');
+  const [newUserPassword, setNewUserPassword] = useState('');
+  const [showNewUserPass, setShowNewUserPass] = useState(false);
+  const [newUserAccountType, setNewUserAccountType] = useState<CloudAccountType>('student');
+  const [newUserGrade, setNewUserGrade] = useState<number>(1);
+  const [userCreating, setUserCreating] = useState(false);
+  const [userCreateError, setUserCreateError] = useState<string | null>(null);
+  const [lastCreatedUser, setLastCreatedUser] = useState<{
+    displayName: string;
+    userId: string;
+    accountType: CloudAccountType;
+    grade: number;
+    profileSaved: boolean;
+  } | null>(null);
 
   // Create Admin Form State (Super Admin only)
   const [newAdminEmail, setNewAdminEmail] = useState('');
@@ -141,6 +170,29 @@ export const SuperAdminDashboard: React.FC = () => {
   const [settingsDraft, setSettingsDraft] = useState<PlatformSecurityAndModuleSettings | null>(null);
   const [settingsSaving, setSettingsSaving] = useState(false);
 
+  const loadCloudUsersDirectory = useCallback(async () => {
+    if (!can('manageUsers')) return;
+    setCloudUsersLoading(true);
+    setCloudUsersError(null);
+    try {
+      const dir = await fetchAllCloudUsersForAdmin();
+      setCloudUsers(dir.users);
+      setCloudTotals({
+        totalParents: dir.totalParents,
+        totalStudents: dir.totalStudents,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCloudUsersError(
+        msg.toLowerCase().includes('permission')
+          ? 'Firestore permission denied while reading Users directory. Make sure you are signed in with the verified Super Admin Gmail and latest Firestore rules are deployed.'
+          : `Could not load cloud users directory: ${msg.slice(0, 180)}`
+      );
+    } finally {
+      setCloudUsersLoading(false);
+    }
+  }, [can]);
+
   const loadAllLiveData = useCallback(
     async (silent = false) => {
       if (silent) setRefreshing(true);
@@ -154,35 +206,82 @@ export const SuperAdminDashboard: React.FC = () => {
           return;
         }
 
-        const res = await fetch('/api/super-admin/overview', {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const data = (await res.json().catch(() => ({}))) as {
-          ok?: boolean;
-          overview?: SuperAdminOverviewPayload;
-          error?: string;
-        };
-        if (!res.ok || !data.ok || !data.overview) {
-          setErrorMsg(data.error || 'Unable to load dashboard data from server.');
-          return;
-        }
-
-        setOverview(data.overview);
-        setSettingsDraft(data.overview.settings);
-
-        // Fetch real live Parents & Students directory from Firestore if authorized
-        if (can('manageUsers')) {
-          try {
-            const dir = await fetchAllCloudUsersForAdmin();
-            setCloudUsers(dir.users);
-            setCloudTotals({
-              totalParents: dir.totalParents,
-              totalStudents: dir.totalStudents,
+        const [overviewResult] = await Promise.allSettled([
+          (async () => {
+            const res = await fetch('/api/super-admin/overview', {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${token}` },
             });
-          } catch {
-            // Firestore offline or restricted; keep server stats intact
+            const data = (await res.json().catch(() => ({}))) as {
+              ok?: boolean;
+              overview?: SuperAdminOverviewPayload;
+              error?: string;
+            };
+            if (!res.ok || !data.ok || !data.overview) {
+              throw new Error(data.error || 'Unable to load dashboard data from server.');
+            }
+            return data.overview;
+          })(),
+          loadCloudUsersDirectory(),
+        ]);
+
+        if (overviewResult.status === 'fulfilled') {
+          let nextOverview = overviewResult.value;
+          // Merge Normal Admin records stored in Firestore so admins always appear on Cloudflare static hosting too
+          if (isSuperAdmin) {
+            try {
+              const cloudAdmins = await fetchAllCloudAdminsForAdmin();
+              if (cloudAdmins.length > 0) {
+                const byEmail = new Map<string, AdminAccountRecord>();
+                for (const adm of nextOverview.admins) {
+                  byEmail.set(adm.email.toLowerCase(), adm);
+                }
+                for (const ca of cloudAdmins) {
+                  const key = ca.email.toLowerCase();
+                  if (!byEmail.has(key)) {
+                    byEmail.set(key, {
+                      id: ca.id,
+                      uid: ca.uid,
+                      email: ca.email,
+                      name: ca.name,
+                      role: 'admin',
+                      status: ca.status,
+                      permissions: ca.permissions,
+                      createdAt: ca.createdAt,
+                      updatedAt: ca.updatedAt,
+                      createdBy: ca.createdBy,
+                      lastLoginAt: ca.lastLoginAt,
+                      loginCount: ca.loginCount,
+                      loginHistory: [],
+                    });
+                  }
+                }
+                const mergedAdmins = Array.from(byEmail.values());
+                nextOverview = {
+                  ...nextOverview,
+                  admins: mergedAdmins,
+                  stats: {
+                    ...nextOverview.stats,
+                    totalAdmins: mergedAdmins.length,
+                    activeAdmins: mergedAdmins.filter((a) => a.status === 'active').length,
+                    pendingAdmins: mergedAdmins.filter((a) => a.status === 'pending').length,
+                    suspendedAdmins: mergedAdmins.filter((a) => a.status === 'suspended').length,
+                    blockedAdmins: mergedAdmins.filter((a) => a.status === 'blocked').length,
+                  },
+                };
+              }
+            } catch {
+              // keep server overview admins if Firestore admins read is unavailable
+            }
           }
+          setOverview(nextOverview);
+          setSettingsDraft(nextOverview.settings);
+        } else {
+          setErrorMsg(
+            overviewResult.reason instanceof Error
+              ? overviewResult.reason.message
+              : 'Network error while loading live dashboard telemetry.'
+          );
         }
       } catch {
         setErrorMsg('Network error while loading live dashboard telemetry.');
@@ -191,12 +290,111 @@ export const SuperAdminDashboard: React.FC = () => {
         setRefreshing(false);
       }
     },
-    [can]
+    [isSuperAdmin, loadCloudUsersDirectory]
   );
 
   useEffect(() => {
     void loadAllLiveData(false);
   }, [loadAllLiveData]);
+
+  // --- Manual User ID Account Creation (No Gmail Required) ---
+  const handleCreateUserIdAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!can('manageUsers') || userCreating) return;
+    setUserCreateError(null);
+    setLastCreatedUser(null);
+
+    const cleanName = newUserFullName.trim();
+    const cleanId = normalizeUserId(newUserLoginId);
+    if (cleanName.length < 2) {
+      setUserCreateError('Please enter full name (at least 2 characters).');
+      return;
+    }
+    if (!isValidUserIdFormat(cleanId)) {
+      setUserCreateError('User ID must be 3–40 characters using lowercase letters (a-z), numbers (0-9), ., _, or -.');
+      return;
+    }
+    if (!newUserPassword || newUserPassword.length < 6) {
+      setUserCreateError('Password must be at least 6 characters.');
+      return;
+    }
+
+    setUserCreating(true);
+    try {
+      const outcome = await createManagedUserIdAccountByAdmin({
+        fullName: cleanName,
+        userId: cleanId,
+        password: newUserPassword,
+        accountType: newUserAccountType,
+        activeGrade: newUserGrade,
+      });
+
+      await appendCloudSecurityAuditLog({
+        actorRole: isSuperAdmin ? 'super_admin' : 'admin',
+        eventType: 'admin_created_user_id',
+        action: `Created User ID account @${outcome.userId} (${newUserAccountType})`,
+        outcome: 'success',
+        targetEmail: outcome.email,
+        details: outcome.profileSaved
+          ? `Created by admin with Firestore profile synced (Class ${newUserGrade}).`
+          : `Auth account created; Firestore profile sync warning: ${(outcome.profileError || '').slice(0, 120)}`,
+      }).catch(() => {});
+
+      const newEntry: CloudUserDirectoryEntry = {
+        uid: outcome.user.uid,
+        email: outcome.email,
+        displayName: outcome.displayName,
+        studentName: outcome.displayName,
+        activeGrade: newUserGrade,
+        accountType: newUserAccountType,
+        stars: 0,
+        streakDays: 0,
+        childrenCount: 0,
+        children: [],
+      };
+      setCloudUsers((prev) => [newEntry, ...prev.filter((u) => u.uid !== newEntry.uid)]);
+      setLastCreatedUser({
+        displayName: outcome.displayName,
+        userId: outcome.userId,
+        accountType: newUserAccountType,
+        grade: newUserGrade,
+        profileSaved: outcome.profileSaved,
+      });
+
+      setNewUserFullName('');
+      setNewUserLoginId('');
+      setNewUserPassword('');
+      if (!outcome.profileSaved) {
+        setUserCreateError(
+          `Login account @${outcome.userId} was created, but its directory profile failed to save (${outcome.profileError || 'Firestore error'}). The user can still log in once to auto-sync it.`
+        );
+      } else {
+        showToast(`User ID @${outcome.userId} created and ready for login!`);
+      }
+      await loadCloudUsersDirectory();
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      const msg = err instanceof Error ? err.message : String(err);
+      if (code === 'auth/email-already-in-use') {
+        setUserCreateError(
+          `User ID "@${cleanId}" already exists in Firebase Auth. Choose a different ID, or if it isn't listed below, have the user sign in once to auto-sync their profile.`
+        );
+      } else if (code === 'auth/weak-password') {
+        setUserCreateError('Password must be at least 6 characters.');
+      } else if (code === 'auth/operation-not-allowed') {
+        setUserCreateError('Email/Password provider is disabled in Firebase Authentication Console.');
+      } else if (code === 'auth/network-request-failed') {
+        setUserCreateError('Network error. Please check internet connection and try again.');
+      } else {
+        setUserCreateError(`Could not create User ID account (${code || msg.slice(0, 120)}).`);
+      }
+    } finally {
+      setUserCreating(false);
+    }
+  };
 
   // --- Super Admin Actions ---
   const handleCreateAdmin = async (e: React.FormEvent) => {
@@ -206,6 +404,8 @@ export const SuperAdminDashboard: React.FC = () => {
     try {
       const token = await getFirebaseIdToken(true);
       if (!token) throw new Error('Authentication expired.');
+      const cleanEmail = newAdminEmail.trim().toLowerCase();
+      const cleanName = newAdminName.trim();
       const res = await fetch('/api/super-admin/admins', {
         method: 'POST',
         headers: {
@@ -213,8 +413,8 @@ export const SuperAdminDashboard: React.FC = () => {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          email: newAdminEmail.trim().toLowerCase(),
-          name: newAdminName.trim(),
+          email: cleanEmail,
+          name: cleanName,
           status: newAdminStatus,
           permissions: newAdminPerms,
         }),
@@ -224,29 +424,57 @@ export const SuperAdminDashboard: React.FC = () => {
         admin?: AdminAccountRecord;
         error?: string;
       };
-      if (!res.ok || !data.ok || !data.admin) {
+
+      let targetAdmin: AdminAccountRecord | null = data.ok && data.admin ? data.admin : null;
+
+      // On static Cloudflare Workers hosting (501), persist directly to Firestore (strictly Super Admin only rule)
+      if (!targetAdmin && res.status === 501) {
+        const localId = `adm_${cleanEmail.replace(/[^a-z0-9]/g, '_').slice(0, 48)}`;
+        const nowTs = Date.now();
+        await syncAdminRecordToFirestore({
+          id: localId,
+          email: cleanEmail,
+          name: cleanName,
+          status: newAdminStatus,
+          permissions: newAdminPerms,
+          createdBy: adminVerifiedEmail || 'owner',
+          loginCount: 0,
+        });
+        targetAdmin = {
+          id: localId,
+          email: cleanEmail,
+          name: cleanName,
+          role: 'admin',
+          status: newAdminStatus,
+          permissions: { ...newAdminPerms },
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          createdBy: adminVerifiedEmail || 'owner',
+          loginCount: 0,
+          loginHistory: [],
+        };
+      } else if (!targetAdmin) {
         showToast(data.error || 'Unable to create Admin.');
         return;
+      } else {
+        await syncAdminRecordToFirestore({
+          id: targetAdmin.id,
+          uid: targetAdmin.uid,
+          email: targetAdmin.email,
+          name: targetAdmin.name,
+          status: targetAdmin.status,
+          permissions: targetAdmin.permissions,
+          createdBy: targetAdmin.createdBy,
+          loginCount: targetAdmin.loginCount,
+        }).catch(() => {});
       }
-
-      // Mirror to Firestore /admins/{id} so Firestore Security Rules stay synchronized
-      await syncAdminRecordToFirestore({
-        id: data.admin.id,
-        uid: data.admin.uid,
-        email: data.admin.email,
-        name: data.admin.name,
-        status: data.admin.status,
-        permissions: data.admin.permissions,
-        createdBy: data.admin.createdBy,
-        loginCount: data.admin.loginCount,
-      }).catch(() => {});
 
       await appendCloudSecurityAuditLog({
         actorRole: 'super_admin',
         eventType: 'admin_created',
-        action: `Created Admin ${data.admin.email} (${data.admin.status})`,
+        action: `Created Admin ${targetAdmin.email} (${targetAdmin.status})`,
         outcome: 'success',
-        targetEmail: data.admin.email,
+        targetEmail: targetAdmin.email,
         details: `Approved/created by App Owner with role=admin.`,
       }).catch(() => {});
 
@@ -254,8 +482,10 @@ export const SuperAdminDashboard: React.FC = () => {
       setNewAdminName('');
       setNewAdminStatus('active');
       setNewAdminPerms({ ...DEFAULT_NORMAL_ADMIN_PERMISSIONS });
-      showToast(`Admin ${data.admin.email} added securely.`);
+      showToast(`Admin ${targetAdmin.email} saved securely.`);
       await loadAllLiveData(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to create Admin.');
     } finally {
       setAdminSaving(false);
     }
@@ -263,39 +493,54 @@ export const SuperAdminDashboard: React.FC = () => {
 
   const handleUpdateAdminStatus = async (admin: AdminAccountRecord, status: AdminAccountStatus) => {
     if (!isSuperAdmin || admin.role === 'super_admin') return;
-    const token = await getFirebaseIdToken(true);
-    if (!token) return;
-    const res = await fetch(`/api/super-admin/admins/${encodeURIComponent(admin.id)}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ status }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      admin?: AdminAccountRecord;
-      error?: string;
-    };
-    if (!res.ok || !data.ok || !data.admin) {
-      showToast(data.error || 'Unable to update Admin status.');
-      return;
+    try {
+      const token = await getFirebaseIdToken(true);
+      if (!token) return;
+      const res = await fetch(`/api/super-admin/admins/${encodeURIComponent(admin.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ status }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        admin?: AdminAccountRecord;
+        error?: string;
+      };
+      if (res.status === 501) {
+        await syncAdminRecordToFirestore({
+          id: admin.id,
+          uid: admin.uid,
+          email: admin.email,
+          name: admin.name,
+          status,
+          permissions: admin.permissions,
+          createdBy: admin.createdBy,
+          loginCount: admin.loginCount,
+        });
+      } else if (!res.ok || !data.ok || !data.admin) {
+        showToast(data.error || 'Unable to update Admin status.');
+        return;
+      } else {
+        await syncAdminRecordToFirestore({
+          id: data.admin.id,
+          uid: data.admin.uid,
+          email: data.admin.email,
+          name: data.admin.name,
+          status: data.admin.status,
+          permissions: data.admin.permissions,
+          createdBy: data.admin.createdBy,
+          loginCount: data.admin.loginCount,
+        }).catch(() => {});
+      }
+
+      showToast(`Admin status updated to ${status}.`);
+      await loadAllLiveData(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to update Admin status.');
     }
-
-    await syncAdminRecordToFirestore({
-      id: data.admin.id,
-      uid: data.admin.uid,
-      email: data.admin.email,
-      name: data.admin.name,
-      status: data.admin.status,
-      permissions: data.admin.permissions,
-      createdBy: data.admin.createdBy,
-      loginCount: data.admin.loginCount,
-    }).catch(() => {});
-
-    showToast(`Admin status updated to ${status}.`);
-    await loadAllLiveData(true);
   };
 
   const handleSaveAdminPermissions = async () => {
@@ -317,25 +562,39 @@ export const SuperAdminDashboard: React.FC = () => {
         admin?: AdminAccountRecord;
         error?: string;
       };
-      if (!res.ok || !data.ok || !data.admin) {
+      if (res.status === 501) {
+        await syncAdminRecordToFirestore({
+          id: editingAdmin.id,
+          uid: editingAdmin.uid,
+          email: editingAdmin.email,
+          name: editingAdmin.name,
+          status: editingAdmin.status,
+          permissions: editingPerms,
+          createdBy: editingAdmin.createdBy,
+          loginCount: editingAdmin.loginCount,
+        });
+      } else if (!res.ok || !data.ok || !data.admin) {
         showToast(data.error || 'Unable to save permissions.');
         return;
+      } else {
+        await syncAdminRecordToFirestore({
+          id: data.admin.id,
+          uid: data.admin.uid,
+          email: data.admin.email,
+          name: data.admin.name,
+          status: data.admin.status,
+          permissions: data.admin.permissions,
+          createdBy: data.admin.createdBy,
+          loginCount: data.admin.loginCount,
+        }).catch(() => {});
       }
 
-      await syncAdminRecordToFirestore({
-        id: data.admin.id,
-        uid: data.admin.uid,
-        email: data.admin.email,
-        name: data.admin.name,
-        status: data.admin.status,
-        permissions: data.admin.permissions,
-        createdBy: data.admin.createdBy,
-        loginCount: data.admin.loginCount,
-      }).catch(() => {});
-
+      const savedName = data.admin?.name || editingAdmin.name;
       setEditingAdmin(null);
-      showToast(`Permissions saved for ${data.admin.name}.`);
+      showToast(`Permissions saved for ${savedName}.`);
       await loadAllLiveData(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to save permissions.');
     } finally {
       setAdminSaving(false);
     }
@@ -343,21 +602,28 @@ export const SuperAdminDashboard: React.FC = () => {
 
   const handleDeleteAdmin = async (admin: AdminAccountRecord) => {
     if (!isSuperAdmin || admin.role === 'super_admin') return;
-    const token = await getFirebaseIdToken(true);
-    if (!token) return;
-    const res = await fetch(`/api/super-admin/admins/${encodeURIComponent(admin.id)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-    if (!res.ok || !data.ok) {
-      showToast(data.error || 'Unable to delete Admin.');
-      return;
-    }
+    try {
+      const token = await getFirebaseIdToken(true);
+      if (!token) return;
+      const res = await fetch(`/api/super-admin/admins/${encodeURIComponent(admin.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (res.status === 501) {
+        await deleteCloudAdminRecord(admin.uid || admin.id);
+      } else if (!res.ok || !data.ok) {
+        showToast(data.error || 'Unable to delete Admin.');
+        return;
+      } else {
+        await deleteCloudAdminRecord(admin.uid || admin.id).catch(() => {});
+      }
 
-    await deleteCloudAdminRecord(admin.uid || admin.id).catch(() => {});
-    showToast(`Admin ${admin.email} removed.`);
-    await loadAllLiveData(true);
+      showToast(`Admin ${admin.email} removed.`);
+      await loadAllLiveData(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to delete Admin.');
+    }
   };
 
   const handleBlockAccount = async (email: string, reason: string, uid?: string, displayName?: string) => {
@@ -1094,33 +1360,221 @@ export const SuperAdminDashboard: React.FC = () => {
           {/* ================================================================= */}
           {activeTab === 'users' && can('manageUsers') && (
             <div className="space-y-6">
+              {/* Manual Non-Gmail User ID Account Creator */}
+              <form
+                onSubmit={(e) => void handleCreateUserIdAccount(e)}
+                className="mss-glass-card rounded-3xl border border-[#BDC9C6]/70 p-5 sm:p-6 dark:border-[#3E4947]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="flex items-center gap-2 font-display text-base font-bold text-[#171D1C] dark:text-white">
+                      <UserPlus className="h-4.5 w-4.5 text-[#005F56] dark:text-[#7DD6C9]" />
+                      <span>Create User ID Account (No Gmail Required)</span>
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#45645F] dark:text-[#889390]">
+                      Creates a real loginable User ID & password directly in Firebase Auth & Firestore. The user can
+                      log in unlimited times from PC, Mobile, Web, APK, or EXE.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#3E4947] dark:text-[#BDC9C6]">
+                      Full Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={120}
+                      value={newUserFullName}
+                      onChange={(e) => {
+                        setNewUserFullName(e.target.value);
+                        setUserCreateError(null);
+                      }}
+                      placeholder="e.g., Rahul Yadav"
+                      className="mt-1 min-h-[42px] w-full rounded-xl border border-[#BDC9C6] bg-white px-3 py-2 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#3E4947] dark:text-[#BDC9C6]">
+                      User ID (a-z, 0-9, . _ -)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      value={newUserLoginId}
+                      onChange={(e) => {
+                        setNewUserLoginId(e.target.value.toLowerCase().replace(/^@+/, '').replace(/\s+/g, ''));
+                        setUserCreateError(null);
+                      }}
+                      placeholder="e.g., rahul01"
+                      className="mt-1 min-h-[42px] w-full rounded-xl border border-[#BDC9C6] bg-white px-3 py-2 text-sm font-mono-num outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#3E4947] dark:text-[#BDC9C6]">
+                      Password (min 6)
+                    </label>
+                    <div className="relative mt-1">
+                      <input
+                        type={showNewUserPass ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        autoComplete="new-password"
+                        value={newUserPassword}
+                        onChange={(e) => {
+                          setNewUserPassword(e.target.value);
+                          setUserCreateError(null);
+                        }}
+                        placeholder="Min 6 characters"
+                        className="min-h-[42px] w-full rounded-xl border border-[#BDC9C6] bg-white py-2 pl-3 pr-9 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                      />
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => setShowNewUserPass((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6E7977]"
+                      >
+                        {showNewUserPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#3E4947] dark:text-[#BDC9C6]">
+                      Account Type
+                    </label>
+                    <select
+                      value={newUserAccountType}
+                      onChange={(e) => setNewUserAccountType(e.target.value as CloudAccountType)}
+                      className="mt-1 min-h-[42px] w-full rounded-xl border border-[#BDC9C6] bg-white px-3 py-2 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                    >
+                      <option value="student">Student</option>
+                      <option value="parent">Parent</option>
+                      <option value="general">General / Personal</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#3E4947] dark:text-[#BDC9C6]">
+                      Class / Grade
+                    </label>
+                    <select
+                      value={newUserGrade}
+                      onChange={(e) => setNewUserGrade(Number(e.target.value))}
+                      className="mt-1 min-h-[42px] w-full rounded-xl border border-[#BDC9C6] bg-white px-3 py-2 text-sm outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                    >
+                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((g) => (
+                        <option key={g} value={g}>
+                          Class {g}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {userCreateError && (
+                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{userCreateError}</span>
+                  </div>
+                )}
+
+                {lastCreatedUser && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span>
+                        Created <strong>{lastCreatedUser.displayName}</strong> · User ID:{' '}
+                        <strong className="font-mono-num">@{lastCreatedUser.userId}</strong> ({lastCreatedUser.accountType}, Class {lastCreatedUser.grade}).
+                        Share the User ID & password with the user to sign in under &quot;User ID Login&quot;.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(lastCreatedUser.userId);
+                        showToast(`Copied User ID: ${lastCreatedUser.userId}`);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-400 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 dark:bg-[#1C201F] dark:text-emerald-300"
+                    >
+                      <Copy className="h-3 w-3" /> Copy ID
+                    </button>
+                  </div>
+                )}
+
+                <div className="mt-4 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={userCreating}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#005F56] px-5 py-2 text-xs font-bold text-white transition hover:bg-[#004A43] disabled:opacity-60 dark:bg-[#7DD6C9] dark:text-[#003732]"
+                  >
+                    {userCreating ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
+                    <span>Create User ID Account</span>
+                  </button>
+                </div>
+              </form>
+
               <div className="mss-glass-card rounded-3xl border border-[#BDC9C6]/70 p-5 sm:p-6 dark:border-[#3E4947]">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <h2 className="font-display text-base font-bold text-[#171D1C] dark:text-white">
-                      Registered Cloud Families & Students
+                      Registered Cloud Families & Students ({cloudUsers.length})
                     </h2>
                     <p className="mt-0.5 text-xs text-[#45645F] dark:text-[#889390]">
-                      Private, encrypted family & student directory. Parents & students remain
-                      strictly isolated from each other.
+                      Live directory from Firestore. User ID & Gmail accounts remain strictly isolated from each other.
                     </p>
                   </div>
-                  <div className="relative w-full sm:w-72">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E7977]" />
-                    <input
-                      type="text"
-                      value={userSearch}
-                      onChange={(e) => setUserSearch(e.target.value)}
-                      placeholder="Search name, User ID, Gmail, Child ID..."
-                      className="min-h-[40px] w-full rounded-xl border border-[#BDC9C6] bg-white py-2 pl-9 pr-3 text-xs outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
-                    />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative w-full sm:w-64">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6E7977]" />
+                      <input
+                        type="text"
+                        value={userSearch}
+                        onChange={(e) => setUserSearch(e.target.value)}
+                        placeholder="Search name, User ID, Gmail, Child ID..."
+                        className="min-h-[40px] w-full rounded-xl border border-[#BDC9C6] bg-white py-2 pl-9 pr-3 text-xs outline-none focus:border-[#005F56] dark:border-[#3E4947] dark:bg-[#1C201F]"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cloudUsersLoading}
+                      onClick={() => void loadCloudUsersDirectory()}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#BDC9C6] bg-white px-3 py-2 text-xs font-semibold text-[#171D1C] hover:bg-[#EBEFED] disabled:opacity-60 dark:border-[#3E4947] dark:bg-[#1C201F] dark:text-[#DFE3E1]"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${cloudUsersLoading ? 'animate-spin' : ''}`} />
+                      <span>Refresh</span>
+                    </button>
                   </div>
                 </div>
 
-                {filteredCloudUsers.length === 0 ? (
+                {cloudUsersError && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>{cloudUsersError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadCloudUsersDirectory()}
+                      className="rounded-lg border border-amber-400 px-2.5 py-1 text-[11px] font-bold hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {cloudUsersLoading && cloudUsers.length === 0 ? (
+                  <div className="mt-5 flex items-center gap-2 text-xs font-medium text-[#45645F] dark:text-[#889390]">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Loading registered User ID & Gmail accounts from Firestore...</span>
+                  </div>
+                ) : filteredCloudUsers.length === 0 ? (
                   <p className="mt-5 text-xs text-[#6E7977] dark:text-[#889390]">
-                    No cloud-synced parent/student profiles matched yet. Accounts created via User ID or Gmail will
-                    appear here automatically.
+                    No cloud-synced parent/student profiles matched yet. Create a User ID above or have users sign up
+                    with User ID / Gmail and they will appear here automatically.
                   </p>
                 ) : (
                   <div className="mt-4 overflow-x-auto">
@@ -1131,7 +1585,7 @@ export const SuperAdminDashboard: React.FC = () => {
                           <th className="py-2.5 pr-3">Type · Method</th>
                           <th className="py-2.5 pr-3">Children / Students</th>
                           <th className="py-2.5 pr-3">Grade · Stars</th>
-                          {can('manageSecurity') && <th className="py-2.5 text-right">Security</th>}
+                          {can('manageSecurity') && <th className="py-2.5 text-right">Actions</th>}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#BDC9C6]/45 dark:divide-[#3E4947]">
@@ -1146,9 +1600,22 @@ export const SuperAdminDashboard: React.FC = () => {
                             <tr key={u.uid}>
                               <td className="py-3 pr-3">
                                 <p className="font-bold text-[#171D1C] dark:text-white">{u.displayName}</p>
-                                <p className="font-mono-num text-[11px] text-[#45645F] dark:text-[#889390]">
-                                  {isUserIdAcc ? `@${displayIdentifier}` : displayIdentifier}
-                                </p>
+                                <div className="flex items-center gap-1.5">
+                                  <p className="font-mono-num text-[11px] text-[#45645F] dark:text-[#889390]">
+                                    {isUserIdAcc ? `@${displayIdentifier}` : displayIdentifier}
+                                  </p>
+                                  <button
+                                    type="button"
+                                    title="Copy ID"
+                                    onClick={() => {
+                                      void navigator.clipboard?.writeText(displayIdentifier);
+                                      showToast(`Copied: ${displayIdentifier}`);
+                                    }}
+                                    className="text-[#6E7977] hover:text-[#005F56] dark:hover:text-[#7DD6C9]"
+                                  >
+                                    <Copy className="h-3 w-3" />
+                                  </button>
+                                </div>
                               </td>
                               <td className="py-3 pr-3">
                                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1352,17 +1819,27 @@ export const SuperAdminDashboard: React.FC = () => {
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      if (!blockEmailInput.trim()) return;
-                      void handleBlockAccount(blockEmailInput, blockReasonInput);
+                      const raw = blockEmailInput.trim().toLowerCase();
+                      if (!raw) return;
+                      let targetEmail = raw;
+                      if (!raw.includes('@')) {
+                        try {
+                          targetEmail = userIdToAuthEmail(raw);
+                        } catch {
+                          showToast('Enter a valid Gmail address or User ID (3–40 chars).');
+                          return;
+                        }
+                      }
+                      void handleBlockAccount(targetEmail, blockReasonInput);
                     }}
                     className="mt-3 grid gap-2.5 sm:grid-cols-12"
                   >
                     <input
-                      type="email"
+                      type="text"
                       required
                       value={blockEmailInput}
                       onChange={(e) => setBlockEmailInput(e.target.value)}
-                      placeholder="Gmail to block (e.g., user@gmail.com)"
+                      placeholder="User ID or Gmail to block (e.g., rahul01 or user@gmail.com)"
                       className="min-h-[40px] rounded-xl border border-[#BDC9C6] bg-white px-3 py-2 text-xs outline-none focus:border-[#005F56] sm:col-span-5 dark:border-[#3E4947] dark:bg-[#1C201F]"
                     />
                     <input

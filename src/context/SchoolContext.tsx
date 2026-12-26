@@ -2554,9 +2554,10 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         await autoRegisterCachedCdcBooks(fbUser.uid).catch(() => 0);
 
-        // Atomically sync or create Firestore parent profile strictly at /users/{fbUser.uid} (non-fatal if offline/restricted)
+        // Atomically sync or create Firestore profile strictly at /users/{fbUser.uid}.
+        // Retry once with a refreshed token so newly created User ID accounts never silently miss their Firestore doc.
         const firstChild = Array.from(mergedById.values())[0];
-        const cloud = await syncOrCreateCloudUserProfile(fbUser, {
+        const profileDefaults = {
           displayName,
           studentName: firstChild?.name || displayName,
           activeGrade: firstChild ? extractGradeFromStudent(firstChild) : 1,
@@ -2566,10 +2567,27 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           stars: switchedAccount ? 0 : cdcState.stars || 0,
           streakDays: 1,
           accountType: resolvedAccountType,
-        }).catch((syncErr) => {
-          console.warn('Non-fatal Firestore parent profile sync error:', syncErr);
-          return null;
-        });
+        };
+        let cloud: CloudUserProfile | null = null;
+        let lastSyncErr: unknown = null;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            cloud = await syncOrCreateCloudUserProfile(fbUser, profileDefaults);
+            if (cloud || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+              lastSyncErr = null;
+              break;
+            }
+          } catch (syncErr) {
+            lastSyncErr = syncErr;
+          }
+          if (attempt === 0) {
+            await fbUser.getIdToken(true).catch(() => {});
+            await new Promise((r) => setTimeout(r, 350));
+          }
+        }
+        if (lastSyncErr) {
+          console.warn('Firestore profile sync error after retry:', lastSyncErr);
+        }
         if (cloud) {
           setCloudProfile(cloud);
         }
@@ -2705,43 +2723,62 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [completeParentGoogleSignIn]);
 
-  const mapUserIdAuthError = (err: unknown): string => {
+  const mapUserIdAuthError = useCallback((err: unknown): string => {
     const code =
       typeof err === 'object' && err !== null && 'code' in err
         ? String((err as { code?: unknown }).code || '')
         : '';
     const msg = err instanceof Error ? err.message : String(err);
+    const isEn = preferredLanguage === 'en';
 
     if (msg === 'INVALID_USER_ID' || code === 'auth/invalid-email') {
-      return 'User ID में केवल छोटे अंग्रेज़ी अक्षर (a-z), अंक (0-9), डॉट (.), अंडरस्कोर (_) या डैश (-) रखें (3 से 40 अक्षर)।';
+      return isEn
+        ? 'Use 3–40 characters: lowercase letters (a-z), numbers (0-9), dot (.), underscore (_), or dash (-).'
+        : 'User ID मा सानो अङ्ग्रेजी अक्षर (a-z), अंक (0-9), डट (.), अन्डरस्कोर (_) वा ड्यास (-) मात्र राख्नुहोस् (३–४० अक्षर)।';
     }
     if (code === 'auth/operation-not-allowed') {
-      return 'Firebase में Email/Password लॉगिन अभी चालू नहीं है। Firebase Console → Authentication → Sign-in method → Email/Password → Enable → Save करें।';
+      return isEn
+        ? 'Email/Password login is disabled in Firebase Console. Enable it under Authentication → Sign-in method.'
+        : 'Firebase मा Email/Password लगइन चालू छैन। Firebase Console → Authentication → Sign-in method → Email/Password → Enable गर्नुहोस्।';
     }
     if (code === 'auth/email-already-in-use') {
-      return 'यह User ID पहले से बना हुआ है। कृपया दूसरा User ID चुनें या "Login" टैब से साइन इन करें।';
+      return isEn
+        ? 'This User ID already exists. Please choose another ID or switch to the "User ID Login" tab.'
+        : 'यो User ID पहिले नै बनिसकेको छ। कृपया अर्को User ID छान्नुहोस् वा "User ID लगइन" ट्याबबाट लगइन गर्नुहोस्।';
     }
     if (code === 'auth/weak-password') {
-      return 'पासवर्ड कम से कम 6 अक्षर या अंकों का रखें।';
+      return isEn
+        ? 'Password must be at least 6 characters.'
+        : 'पासवर्ड कम्तीमा ६ अक्षर वा अंकको हुनुपर्छ।';
     }
     if (
       code === 'auth/invalid-credential' ||
       code === 'auth/wrong-password' ||
       code === 'auth/user-not-found'
     ) {
-      return 'User ID या पासवर्ड गलत है। कृपया दोबारा जांचें।';
+      return isEn
+        ? 'Incorrect User ID or password. Please check and try again.'
+        : 'User ID वा पासवर्ड मिलेन। कृपया User ID र पासवर्ड पुनः जाँच गर्नुहोस्।';
     }
     if (code === 'auth/user-disabled') {
-      return 'यह खाता एडमिन द्वारा बंद किया गया है।';
+      return isEn
+        ? 'This account has been disabled by the administrator.'
+        : 'यो खाता एडमिनद्वारा बन्द गरिएको छ।';
     }
     if (code === 'auth/too-many-requests') {
-      return 'बहुत बार गलत प्रयास हुए हैं। कृपया कुछ मिनट बाद दोबारा कोशिश करें।';
+      return isEn
+        ? 'Too many failed attempts. Please wait a few minutes and try again.'
+        : 'धेरै पटक गलत प्रयास भयो। कृपया केही मिनेटपछि फेरि प्रयास गर्नुहोस्।';
     }
     if (code === 'auth/network-request-failed' || msg.toLowerCase().includes('network')) {
-      return 'इंटरनेट कनेक्शन नहीं है। कृपया इंटरनेट चालू करें और दोबारा कोशिश करें।';
+      return isEn
+        ? 'No internet connection. Please connect to the internet and try again.'
+        : 'इन्टरनेट जडान छैन। कृपया इन्टरनेट चालू गरेर पुनः प्रयास गर्नुहोस्।';
     }
-    return `लॉगिन / अकाउंट प्रक्रिया पूरी नहीं हो सकी (${code || msg.slice(0, 80)})।`;
-  };
+    return isEn
+      ? `Sign-in / account action failed (${code || msg.slice(0, 80)}).`
+      : `लगइन / खाता प्रक्रिया पूरा हुन सकेन (${code || msg.slice(0, 80)})।`;
+  }, [preferredLanguage]);
 
   const registerWithUserId = useCallback(
     async (params: {
@@ -2753,16 +2790,31 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const cleanName = params.fullName.trim();
       const cleanUserId = normalizeUserId(params.userId);
       if (cleanName.length < 2) {
-        return { ok: false, error: 'कृपया पूरा नाम लिखें (कम से कम 2 अक्षर)।' };
+        return {
+          ok: false,
+          error:
+            preferredLanguage === 'en'
+              ? 'Please enter your full name (at least 2 characters).'
+              : 'कृपया पूरा नाम लेख्नुहोस् (कम्तीमा २ अक्षर)।',
+        };
       }
       if (!isValidUserIdFormat(cleanUserId)) {
         return {
           ok: false,
-          error: 'User ID में केवल अंग्रेज़ी अक्षर (a-z), अंक (0-9), ., _, - रखें (3–40 अक्षर)।',
+          error:
+            preferredLanguage === 'en'
+              ? 'Use lowercase letters (a-z), numbers (0-9), ., _, - (3–40 chars).'
+              : 'User ID मा सानो अङ्ग्रेजी अक्षर (a-z), अंक (0-9), ., _, - मात्र राख्नुहोस् (३–४० अक्षर)।',
         };
       }
       if (!params.password || params.password.length < 6) {
-        return { ok: false, error: 'पासवर्ड कम से कम 6 अक्षर या अंकों का होना चाहिए।' };
+        return {
+          ok: false,
+          error:
+            preferredLanguage === 'en'
+              ? 'Password must be at least 6 characters.'
+              : 'पासवर्ड कम्तीमा ६ अक्षर वा अंकको हुनुपर्छ।',
+        };
       }
       gmailLoginInProgressRef.current = true;
       try {
@@ -2783,7 +2835,7 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         gmailLoginInProgressRef.current = false;
       }
     },
-    [completeParentGoogleSignIn]
+    [completeParentGoogleSignIn, mapUserIdAuthError, preferredLanguage]
   );
 
   const loginWithUserId = useCallback(
@@ -2791,15 +2843,56 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       userId: string;
       password: string;
     }): Promise<{ ok: boolean; error?: string }> => {
-      const cleanUserId = normalizeUserId(params.userId);
-      if (!isValidUserIdFormat(cleanUserId)) {
-        return { ok: false, error: 'कृपया सही User ID दर्ज करें।' };
+      const strippedRaw = (params.userId || '')
+        .trim()
+        .toLowerCase()
+        .replace(/@accounts\.mysmartschool\.app$/i, '');
+      const cleanUserId = normalizeUserId(strippedRaw);
+      if (!cleanUserId) {
+        return {
+          ok: false,
+          error:
+            preferredLanguage === 'en'
+              ? 'Please enter your User ID.'
+              : 'कृपया सही User ID लेख्नुहोस्।',
+        };
       }
       if (!params.password) {
-        return { ok: false, error: 'कृपया पासवर्ड दर्ज करें।' };
+        return {
+          ok: false,
+          error:
+            preferredLanguage === 'en'
+              ? 'Please enter your password.'
+              : 'कृपया पासवर्ड लेख्नुहोस्।',
+        };
       }
       gmailLoginInProgressRef.current = true;
       try {
+        if (!isValidUserIdFormat(cleanUserId)) {
+          // Check if it is a shorter local Child ID created by a parent
+          const localStuds = await dbGetAll<StudentProfile>('studentProfiles');
+          const matchedChild = localStuds.find(
+            (s) =>
+              isRealParentCreatedChild(s) &&
+              ((s.loginId || '').trim().toLowerCase() === cleanUserId ||
+                s.name.trim().toLowerCase() === cleanUserId)
+          );
+          if (matchedChild) {
+            const childRes = await loginAsStudent({
+              studentId: matchedChild.id,
+              password: params.password,
+            });
+            return childRes.ok ? { ok: true } : { ok: false, error: childRes.error };
+          }
+          return {
+            ok: false,
+            error:
+              preferredLanguage === 'en'
+                ? 'Please enter a valid User ID (3–40 chars).'
+                : 'कृपया सही User ID लेख्नुहोस् (३–४० अक्षर)।',
+          };
+        }
+
         const outcome = await signInWithUserId({
           userId: cleanUserId,
           password: params.password,
@@ -2811,12 +2904,42 @@ export const SchoolProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
         return { ok: true };
       } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        // If Firebase User ID wasn't found/matched, also check if user entered a parent-created Child ID
+        if (
+          code === 'auth/invalid-credential' ||
+          code === 'auth/wrong-password' ||
+          code === 'auth/user-not-found'
+        ) {
+          try {
+            const localStuds = await dbGetAll<StudentProfile>('studentProfiles');
+            const matchedChild = localStuds.find(
+              (s) =>
+                isRealParentCreatedChild(s) &&
+                ((s.loginId || '').trim().toLowerCase() === cleanUserId ||
+                  s.name.trim().toLowerCase() === cleanUserId)
+            );
+            if (matchedChild) {
+              const childRes = await loginAsStudent({
+                studentId: matchedChild.id,
+                password: params.password,
+              });
+              if (childRes.ok) return { ok: true };
+              return { ok: false, error: childRes.error };
+            }
+          } catch {
+            // fall through to standard User ID error message
+          }
+        }
         return { ok: false, error: mapUserIdAuthError(err) };
       } finally {
         gmailLoginInProgressRef.current = false;
       }
     },
-    [completeParentGoogleSignIn]
+    [completeParentGoogleSignIn, loginAsStudent, mapUserIdAuthError, preferredLanguage]
   );
 
   const unlockParentWithGmail = useCallback(async (): Promise<{

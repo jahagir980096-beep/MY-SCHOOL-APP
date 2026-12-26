@@ -85,7 +85,7 @@ jobs:
               const repo = process.env.REPO;
               const token = process.env.GH_TOKEN;
               try {
-                const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=30`, {
+                const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=100`, {
                   headers: {
                     Accept: "application/vnd.github+json",
                     Authorization: `Bearer ${token}`,
@@ -102,7 +102,23 @@ jobs:
                     }
                   }
                 } else {
-                  console.log(`Releases API returned HTTP ${res.status}; falling back to package.json version.`);
+                  console.log(`Releases API returned HTTP ${res.status}; checking tags fallback.`);
+                }
+                const tagRes = await fetch(`https://api.github.com/repos/${repo}/tags?per_page=100`, {
+                  headers: {
+                    Accept: "application/vnd.github+json",
+                    Authorization: `Bearer ${token}`,
+                    "User-Agent": "my-smart-school-ci",
+                  },
+                });
+                if (tagRes.ok) {
+                  const tags = await tagRes.json();
+                  for (const t of Array.isArray(tags) ? tags : []) {
+                    const parsed = parseSemver(t.name);
+                    if (parsed && (!highestRelease || cmpSemver(parsed, highestRelease) > 0)) {
+                      highestRelease = parsed;
+                    }
+                  }
                 }
               } catch (err) {
                 console.log(`Could not query releases (${err.message}); falling back to package.json version.`);
@@ -396,7 +412,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          persist-credentials: true
 
       - name: Resolve unique release tag & title
         id: release_meta
@@ -456,3 +472,24 @@ jobs:
           files: release-assets/*
           generate_release_notes: true
           make_latest: 'true'
+
+      - name: Commit bumped version back to main (for website & future builds)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          node scripts/bump-version.mjs "${VERSION}"
+          if git diff --quiet -- package.json src/lib/appInfo.ts src/server/updateEngine.ts; then
+            echo "Version files are already at v${VERSION}; nothing to commit."
+            exit 0
+          fi
+          git add package.json src/lib/appInfo.ts src/server/updateEngine.ts
+          git commit -m "chore(release): auto-bump version to v${VERSION} [skip ci]"
+          if ! git push origin HEAD:main; then
+            echo "::warning::Could not push version bump commit back to main (check repository branch protection or Actions write permission)."
+          fi

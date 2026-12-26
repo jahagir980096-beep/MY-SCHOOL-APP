@@ -1,4 +1,4 @@
-import { initializeApp, type FirebaseApp } from 'firebase/app';
+import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
@@ -372,6 +372,9 @@ export async function createAccountWithUserId(params: {
   if (cleanName) {
     await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
   }
+  // Ensure the newly minted ID token (including synthetic email claim) is attached
+  // before the very first Firestore transaction checks isUserIdAccount().
+  await cred.user.getIdToken(true).catch(() => {});
   return {
     user: cred.user,
     userId: cleanUserId,
@@ -389,12 +392,97 @@ export async function signInWithUserId(params: {
   const email = userIdToAuthEmail(cleanUserId);
 
   const cred = await signInWithEmailAndPassword(auth, email, params.password);
+  await cred.user.getIdToken(false).catch(() => {});
   return {
     user: cred.user,
     userId: cleanUserId,
     email,
     displayName: cred.user.displayName || cleanUserId,
   };
+}
+
+/**
+ * Creates a real, loginable non-Gmail User ID + Password account from the Admin Portal
+ * using a short-lived secondary Firebase App so the currently logged-in Admin is NEVER signed out.
+ * Writes `/users/{newUid}` under the new user's own auth context (strictly satisfying `isOwner(userId)`).
+ */
+export async function createManagedUserIdAccountByAdmin(params: {
+  fullName: string;
+  userId: string;
+  password: string;
+  accountType: CloudAccountType;
+  activeGrade?: number;
+  preferredLanguage?: 'ne' | 'en' | 'ur';
+}): Promise<UserIdAuthOutcome & { profileSaved: boolean; profileError?: string }> {
+  const cleanName = clampString(params.fullName, 120, '');
+  if (cleanName.length < 2) {
+    throw new Error('INVALID_FULL_NAME');
+  }
+  const cleanUserId = normalizeUserId(params.userId);
+  const email = userIdToAuthEmail(cleanUserId);
+  if (!params.password || params.password.length < 6) {
+    throw new Error('WEAK_PASSWORD');
+  }
+
+  const appName = `admin_user_creator_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const secondaryApp = initializeApp(firebaseConfig, appName);
+  const secondaryAuth = getAuth(secondaryApp);
+  const secondaryDb = getFirestore(secondaryApp, firebaseConfig.firestoreDatabaseId);
+
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, email, params.password);
+    await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+    await cred.user.getIdToken(true).catch(() => {});
+
+    const uid = cred.user.uid;
+    const safeGrade = clampInt(params.activeGrade ?? 1, 1, 10);
+    const safeLang = sanitizeLanguage(params.preferredLanguage);
+    const safeType = sanitizeAccountType(params.accountType);
+
+    let profileSaved = false;
+    let profileError: string | undefined;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await setDoc(doc(secondaryDb, 'users', uid), {
+          ownerId: uid,
+          email: clampString(email, 254),
+          displayName: cleanName,
+          studentName: cleanName,
+          activeGrade: safeGrade,
+          preferredLanguage: safeLang,
+          themeMode: 'system',
+          dailyGoalMinutes: 45,
+          stars: 0,
+          streakDays: 0,
+          accountType: safeType,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        profileSaved = true;
+        profileError = undefined;
+        break;
+      } catch (err) {
+        profileError = err instanceof Error ? err.message : String(err);
+        if (attempt === 0) {
+          await cred.user.getIdToken(true).catch(() => {});
+          await new Promise((r) => setTimeout(r, 350));
+        }
+      }
+    }
+
+    return {
+      user: cred.user,
+      userId: cleanUserId,
+      email,
+      displayName: cleanName,
+      profileSaved,
+      profileError,
+    };
+  } finally {
+    await signOut(secondaryAuth).catch(() => {});
+    await deleteApp(secondaryApp).catch(() => {});
+  }
 }
 
 export async function signOutFirebase(): Promise<void> {
@@ -1016,6 +1104,97 @@ export async function fetchAllCloudUsersForAdmin(): Promise<{
       return { users: [], totalParents: 0, totalStudents: 0 };
     }
     handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+}
+
+export interface CloudAdminRecord {
+  id: string;
+  uid?: string;
+  email: string;
+  name: string;
+  role: 'admin';
+  status: 'pending' | 'active' | 'suspended' | 'blocked';
+  permissions: {
+    manageUsers: boolean;
+    manageBooks: boolean;
+    manageClasses: boolean;
+    manageIslamic: boolean;
+    manageComputer: boolean;
+    manageDigitalTeacher: boolean;
+    viewAuditLogs: boolean;
+    manageSecurity: boolean;
+    manageSettings: boolean;
+  };
+  createdBy: string;
+  loginCount: number;
+  createdAt: number;
+  updatedAt: number;
+  lastLoginAt?: number;
+}
+
+function toMillis(val: unknown): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as { toMillis?: unknown }).toMillis === 'function') {
+    try {
+      return Number((val as { toMillis: () => number }).toMillis());
+    } catch {
+      return Date.now();
+    }
+  }
+  return Date.now();
+}
+
+/**
+ * Loads Normal Admin records stored in Firestore `/admins` for the verified Super Admin.
+ * Strictly guarded by Firestore Rules (`allow list: if isSuperAdmin()`).
+ */
+export async function fetchAllCloudAdminsForAdmin(): Promise<CloudAdminRecord[]> {
+  const fbUser = auth.currentUser;
+  if (!canUseCloudSync(fbUser)) return [];
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
+
+  try {
+    const snap = await getDocs(query(collection(db, 'admins'), limit(100)));
+    const list: CloudAdminRecord[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      const email = String(data.email || '').trim().toLowerCase();
+      if (!email) return;
+      const perms = (data.permissions || {}) as Record<string, unknown>;
+      list.push({
+        id: docSnap.id,
+        uid: typeof data.uid === 'string' ? data.uid : undefined,
+        email,
+        name: String(data.name || 'Admin'),
+        role: 'admin',
+        status:
+          data.status === 'pending' || data.status === 'suspended' || data.status === 'blocked'
+            ? data.status
+            : 'active',
+        permissions: {
+          manageUsers: Boolean(perms.manageUsers),
+          manageBooks: Boolean(perms.manageBooks),
+          manageClasses: Boolean(perms.manageClasses),
+          manageIslamic: Boolean(perms.manageIslamic),
+          manageComputer: Boolean(perms.manageComputer),
+          manageDigitalTeacher: Boolean(perms.manageDigitalTeacher),
+          viewAuditLogs: Boolean(perms.viewAuditLogs),
+          manageSecurity: Boolean(perms.manageSecurity),
+          manageSettings: Boolean(perms.manageSettings),
+        },
+        createdBy: String(data.createdBy || 'owner'),
+        loginCount: typeof data.loginCount === 'number' ? data.loginCount : 0,
+        createdAt: toMillis(data.createdAt),
+        updatedAt: toMillis(data.updatedAt),
+        lastLoginAt: data.lastLoginAt ? toMillis(data.lastLoginAt) : undefined,
+      });
+    });
+    return list;
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes('offline')) {
+      return [];
+    }
+    handleFirestoreError(error, OperationType.LIST, 'admins');
   }
 }
 

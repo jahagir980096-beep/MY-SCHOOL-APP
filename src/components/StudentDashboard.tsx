@@ -222,32 +222,32 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   };
 
   return (
-    <div className="space-y-6 w-full min-w-0 animate-fade-slide">
+    <div className="space-y-4 sm:space-y-6 w-full min-w-0 animate-fade-slide">
       {/* ===================================================================== */}
       {/* 1. STITCH LIQUID GLASS GREETING + HERO RESUME SPLIT                   */}
       {/* ===================================================================== */}
-      <section className="grid gap-4 lg:grid-cols-12 items-stretch">
+      <section className="grid gap-3 sm:gap-4 lg:grid-cols-12 items-stretch">
         {/* Left Greeting + Date + Streak + Class Selector */}
-        <div className="mss-glass-card flex flex-col justify-between rounded-3xl p-5 sm:p-6 lg:col-span-7">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-3.5 min-w-0">
+        <div className="mss-glass-card flex flex-col justify-between rounded-2xl sm:rounded-3xl p-3.5 sm:p-6 lg:col-span-7">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               {isParentView && firebaseUser?.photoURL ? (
                 <img
                   src={firebaseUser.photoURL}
                   alt={displayName}
                   referrerPolicy="no-referrer"
-                  className="h-14 w-14 shrink-0 rounded-2xl object-cover ring-2 ring-[#005F56]/25 dark:ring-[#7DD6C9]/30"
+                  className="h-11 w-11 sm:h-14 sm:w-14 shrink-0 rounded-xl sm:rounded-2xl object-cover ring-2 ring-[#005F56]/25 dark:ring-[#7DD6C9]/30"
                 />
               ) : (
-                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-[#005F56] font-display text-2xl font-bold text-white shadow-xs dark:bg-[#7DD6C9] dark:text-[#003732]">
+                <div className="flex h-11 w-11 sm:h-14 sm:w-14 shrink-0 items-center justify-center rounded-xl sm:rounded-2xl bg-[#005F56] font-display text-xl sm:text-2xl font-bold text-white shadow-xs dark:bg-[#7DD6C9] dark:text-[#003732]">
                   {displayName.trim().charAt(0).toUpperCase() || <BrandLogo size="md" />}
                 </div>
               )}
               <div className="min-w-0">
-                <p className="text-xs font-semibold text-[#005F56] dark:text-[#7DD6C9]">
+                <p className="text-[11px] sm:text-xs font-semibold text-[#005F56] dark:text-[#7DD6C9] truncate">
                   {tr('माई स्मार्ट स्कुल नेपाल', 'My Smart School Nepal', 'مائی سمارٹ اسکول نیپال')} · {gradeLabel}
                 </p>
-                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#181C1B] dark:text-white truncate">
+                <h1 className="font-display text-xl sm:text-3xl font-bold tracking-tight text-[#181C1B] dark:text-white truncate">
                   {tr(`नमस्ते, ${displayName}`, `Namaste, ${displayName}`, `السلام علیکم، ${displayName}`)}
                 </h1>
                 <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#3E4947] dark:text-[#BDC9C6]">
@@ -269,7 +269,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           </div>
 
           {/* 3 Clean Numeric Metrics (Tabular Nums) */}
-          <div className="mt-5 grid grid-cols-3 gap-3 border-t border-[#BDC9C6]/50 pt-4 dark:border-[#3E4947]">
+          <div className="mt-3.5 grid grid-cols-3 gap-2 border-t border-[#BDC9C6]/50 pt-3 sm:mt-5 sm:gap-3 sm:pt-4 dark:border-[#3E4947]">
             <div>
               <p className="text-[11px] font-medium text-[#3E4947] dark:text-[#BDC9C6]">
                 {tr('लोड किताबहरू', 'Loaded Books', 'کتابیں')}
@@ -324,7 +324,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         </div>
 
         {/* Right Primary Continue Studying Emerald Hero Card */}
-        <div className="mss-emerald-hero flex flex-col justify-between rounded-3xl p-5 sm:p-6 text-white shadow-sm lg:col-span-5">
+        <div className="mss-emerald-hero flex flex-col justify-between rounded-2xl sm:rounded-3xl p-4 sm:p-6 text-white shadow-sm lg:col-span-5">
           <div>
             <div className="flex items-center justify-between gap-2 text-xs font-medium text-[#ACFFF2]">
               <span>{tr('पढाइ जारी राख्नुहोस्', 'Continue Studying', 'مطالعہ جاری رکھیں')}</span>
@@ -403,7 +403,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       {/* ===================================================================== */}
       {/* 1.5 QUICK SEARCH + UNIFIED QURAN & ALL TOOLS HUB (NOTHING HIDDEN)     */}
       {/* ===================================================================== */}
-      <section className="mss-glass-card rounded-3xl p-4 sm:p-5 space-y-4">
+      <section className="mss-glass-card rounded-2xl sm:rounded-3xl p-3.5 sm:p-5 space-y-3 sm:space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-lg sm:text-xl font-bold text-[#181C1B] dark:text-white">
@@ -1126,7 +1126,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
       {/* ===================================================================== */}
       {/* 5. TODAY'S STUDY PLAN (STITCH DAILY GOAL CHECKLIST)                   */}
       {/* ===================================================================== */}
-      <section className="mss-glass-card rounded-3xl p-5 sm:p-6">
+      <section className="mss-glass-card rounded-2xl sm:rounded-3xl p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#BDC9C6]/50 dark:border-[#3E4947]">
           <div>
             <h2 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">

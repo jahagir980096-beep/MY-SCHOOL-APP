@@ -163,6 +163,13 @@ function WorkspaceShell() {
     count: 0,
     lastTapAt: 0,
   });
+  const workspaceScrollRef = React.useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (workspaceScrollRef.current) {
+      workspaceScrollRef.current.scrollTop = 0;
+    }
+  }, [activeView]);
 
   const handleSecretFooterTap = () => {
     const now = Date.now();
@@ -287,7 +294,7 @@ function WorkspaceShell() {
 
   if (authLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F6FAF8] dark:bg-[#101413]">
+      <div className="flex h-dvh overflow-y-auto overscroll-y-contain items-center justify-center bg-[#F6FAF8] dark:bg-[#101413]">
         <div className="text-center">
           <div className="mx-auto flex justify-center">
             <BrandLogo size="xl" framed />
@@ -313,7 +320,7 @@ function WorkspaceShell() {
     (activeView === 'super-admin' || activeView === 'admin-portal')
   ) {
     return (
-      <div className="min-h-screen bg-[#F6FAF8] p-4 sm:p-6 dark:bg-[#101413]">
+      <div className="h-dvh overflow-y-auto overscroll-y-contain bg-[#F6FAF8] p-4 sm:p-6 dark:bg-[#101413]">
         <Suspense
           fallback={
             <div className="flex min-h-[60vh] items-center justify-center text-sm font-semibold text-[#005F56] dark:text-[#7DD6C9]">
@@ -782,8 +789,8 @@ function WorkspaceShell() {
         : `${nepalDate.bsFormattedNe} · ${nepalDate.adFormatted}`;
 
   return (
-    <div className="min-h-dvh lg:h-dvh lg:overflow-hidden w-full max-w-full overflow-x-clip bg-[#F6FAF8] text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
-      <div className="flex min-h-dvh lg:h-full w-full max-w-full min-w-0">
+    <div className="h-dvh max-h-dvh overflow-hidden overscroll-none w-full max-w-full overflow-x-clip bg-[#F6FAF8] text-[#181C1B] dark:bg-[#101413] dark:text-[#DFE3E1]">
+      <div className="flex h-full w-full max-w-full min-w-0">
         {/* Desktop Sidebar (Stitch Himalayan Emerald Liquid Glass) */}
         <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:h-full border-r border-[#BDC9C6]/65 bg-white/95 dark:border-[#3E4947]/70 dark:bg-[#181C1B]/95">
           <div className="flex h-16 items-center gap-2.5 border-b border-[#BDC9C6]/55 px-4 dark:border-[#3E4947]/70">
@@ -1261,11 +1268,11 @@ function WorkspaceShell() {
           </div>
         )}
 
-        {/* Main Content Area (Desktop Full-Screen Shell: Pinned Header + Single Scrollable Workspace) */}
-        <div className="flex min-w-0 w-full max-w-full flex-1 flex-col lg:h-full lg:overflow-hidden">
-          {/* Top Header Bar (Stitch Liquid Glass Bar) */}
-          <header className="safe-top-bar mss-glass-bar sticky top-0 lg:static z-30 shrink-0 w-full border-b border-[#BDC9C6]/65 dark:border-[#3E4947]/70">
-            <div className="flex h-13 sm:h-14 items-center justify-between gap-2 px-2.5 sm:px-3.5 xl:px-4 min-w-0">
+        {/* Main Content Area (Mobile & Desktop Full-Screen Shell: Pinned Header + Single Scrollable Workspace) */}
+        <div className="flex min-w-0 w-full max-w-full flex-1 flex-col h-full overflow-hidden">
+          {/* Top Header Bar (Pinned cleanly above scroll area — never shifts or lags on scroll) */}
+          <header className="safe-top-bar mss-glass-bar relative z-30 shrink-0 w-full border-b border-[#BDC9C6]/65 dark:border-[#3E4947]/70">
+            <div className="flex h-12 sm:h-14 items-center justify-between gap-2 px-2.5 sm:px-3.5 xl:px-4 min-w-0">
               <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
@@ -1547,7 +1554,7 @@ function WorkspaceShell() {
             />
 
             {/* Mobile Utility Row (< md): Language + Kids Eye Care + Parent/Child switcher aligned cleanly without overflow */}
-            <div className="flex md:hidden items-center justify-between gap-1.5 border-t border-[#BDC9C6]/50 bg-[#F0F4F2]/85 px-2.5 py-1.5 dark:border-[#3E4947]/70 dark:bg-[#161B1A]/90">
+            <div className="flex md:hidden items-center justify-between gap-1.5 border-t border-[#BDC9C6]/50 bg-[#F0F4F2] px-2.5 py-1 dark:border-[#3E4947]/70 dark:bg-[#161B1A]">
               <div className="flex items-center gap-1.5">
                 <div className="flex items-center gap-0.5 rounded-lg bg-[#E5EBE8] p-0.5 dark:bg-[#1C2120]">
                   <button
@@ -1634,9 +1641,12 @@ function WorkspaceShell() {
           </header>
 
           {/* Responsive Auto-Adjusting Split Workspace: Dashboard shrinks smoothly when Calculator is ON and restores 100% Full Screen when OFF */}
-          <div className="flex flex-1 min-h-0 min-w-0 flex-col lg:flex-row lg:overflow-hidden">
-          <div className="flex flex-1 min-h-0 min-w-0 flex-col lg:overflow-y-auto lg:overscroll-contain">
-          <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-3 py-3.5 pb-6 sm:px-6 sm:py-5 lg:pb-6">
+          <div className="flex flex-1 min-h-0 min-w-0 flex-col lg:flex-row overflow-hidden">
+          <div
+            ref={workspaceScrollRef}
+            className="mss-scroll-area flex flex-1 min-h-0 min-w-0 flex-col overflow-y-auto"
+          >
+          <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-2.5 py-3 pb-4 sm:px-6 sm:py-5 lg:pb-6">
             <Suspense
               fallback={
                 <div className="mss-glass-card flex min-h-[260px] flex-col items-center justify-center rounded-2xl p-8 text-center">
@@ -1746,10 +1756,10 @@ function WorkspaceShell() {
             </Suspense>
           </main>
 
-          {/* Permanent App Footer with Developer Credit */}
-          <footer className="safe-mobile-footer-pb mt-auto border-t border-sky-200/70 bg-white/85 px-3 py-2.5 sm:px-6 dark:border-slate-800 dark:bg-slate-900/85">
-            <div className="mx-auto flex max-w-[1440px] flex-col gap-1.5 text-center sm:flex-row sm:items-center sm:justify-between sm:text-left">
-              <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs text-slate-600 sm:justify-start dark:text-slate-400">
+          {/* Permanent App Footer with Developer Credit (compact on mobile) */}
+          <footer className="safe-mobile-footer-pb mt-auto border-t border-sky-200/70 bg-white/95 px-3 py-2 sm:px-6 sm:py-2.5 dark:border-slate-800 dark:bg-slate-900/95">
+            <div className="mx-auto flex max-w-[1440px] flex-col gap-1 text-center sm:flex-row sm:items-center sm:justify-between sm:text-left">
+              <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[10.5px] sm:text-xs leading-tight text-slate-600 sm:justify-start dark:text-slate-400">
                 <span className="font-display font-bold text-slate-800 dark:text-slate-200">
                   {APP_INFO.appName}
                 </span>
@@ -1757,9 +1767,9 @@ function WorkspaceShell() {
                 <span className="font-medium text-slate-700 dark:text-slate-300">
                   {APP_INFO.developerCredit}
                 </span>
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true" className="hidden sm:inline">·</span>
                 <span>
-                  Developer Contact:{' '}
+                  <span className="hidden sm:inline">Developer Contact: </span>
                   <a
                     href={APP_INFO.developerPhoneHref}
                     className="font-mono-num font-semibold text-blue-700 hover:underline dark:text-blue-400"
@@ -1768,7 +1778,7 @@ function WorkspaceShell() {
                   </a>
                 </span>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-3 text-xs sm:justify-end">
+              <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 text-[10.5px] sm:text-xs sm:justify-end">
                 <span
                   onClick={handleSecretFooterTap}
                   className="font-mono-num text-[11px] text-slate-500 select-none dark:text-slate-400"
@@ -1817,8 +1827,8 @@ function WorkspaceShell() {
           />
           </div>
 
-          {/* Mobile Bottom Navigation (Stitch 5-Tab Liquid Glass Dock: Home · Books · Quran · Computer · Teacher) */}
-          <nav className="safe-bottom-nav mss-glass-bar fixed bottom-0 inset-x-0 z-30 grid w-full grid-cols-5 border-t border-[#BDC9C6]/70 lg:hidden dark:border-[#3E4947]/70">
+          {/* Mobile Bottom Navigation (Pinned inside flex shell — zero bounce/overlap while scrolling) */}
+          <nav className="safe-bottom-nav mss-glass-bar relative z-30 grid shrink-0 w-full grid-cols-5 border-t border-[#BDC9C6]/70 lg:hidden dark:border-[#3E4947]/70">
             <button
               type="button"
               onClick={() => setActiveView('dashboard')}

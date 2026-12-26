@@ -55,7 +55,7 @@ export const SuperAdminLoginPortal: React.FC<SuperAdminLoginPortalProps> = ({
   const isSuperAdminTab = portalTab === 'super_admin';
 
   return (
-    <div className="relative flex min-h-screen flex-col bg-[#F6FAF8] text-[#171D1C] dark:bg-[#101413] dark:text-[#DFE3E1]">
+    <div className="relative flex h-dvh overflow-y-auto overscroll-y-contain flex-col bg-[#F6FAF8] text-[#171D1C] dark:bg-[#101413] dark:text-[#DFE3E1]">
       {/* Subtle Top Bar */}
       <header className="relative z-10 border-b border-[#BDC9C6]/60 bg-white/80 backdrop-blur-md dark:border-[#3E4947]/70 dark:bg-[#181C1B]/85">
         <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6">
