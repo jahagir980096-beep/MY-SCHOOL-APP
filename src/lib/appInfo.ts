@@ -11,7 +11,7 @@ declare global {
 }
 
 const injectedVersion =
-  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '1.1.7';
+  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '1.1.9';
 
 const injectedBuildNumber =
   typeof __APP_BUILD_NUMBER__ !== 'undefined' && __APP_BUILD_NUMBER__
