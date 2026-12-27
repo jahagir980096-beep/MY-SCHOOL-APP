@@ -30,6 +30,7 @@ import {
   Minimize2,
   Monitor,
   Moon,
+  NotebookPen,
   Scale,
   Search,
   ShieldCheck,
@@ -91,6 +92,7 @@ import { BookLibrary } from './components/BookLibrary';
 import { PdfLoaderView } from './components/PdfLoaderView';
 import { PdfReaderView } from './components/PdfReaderView';
 import { AiTeacherView } from './components/AiTeacherView';
+import { StudyNotebookView } from './components/StudyNotebookView';
 import { QuestionAnswerView } from './components/QuestionAnswerView';
 import { PracticeExamView } from './components/PracticeExamView';
 import { HomeworkView } from './components/HomeworkView';
@@ -447,6 +449,13 @@ function WorkspaceShell() {
       keywords: 'teacher help study q&a शिक्षक',
     },
     {
+      id: 'study-notebook',
+      label: tr('स्मार्ट नोटबुक (NotebookLM)', 'Smart Notebook (NotebookLM)', 'اسمارٹ نوٹ بک (NotebookLM)'),
+      icon: NotebookPen,
+      group: 'study',
+      keywords: 'notebook notebooklm study guide podcast audio overview flashcards quiz नोटबुक',
+    },
+    {
       id: 'homework',
       label: tr('गृहकार्य (Homework)', 'Homework', 'ہوم ورک'),
       icon: ClipboardCheck,
@@ -769,6 +778,11 @@ function WorkspaceShell() {
       `${currentClassLabel} डिजिटल शिक्षक`,
       `${currentClassLabel} Digital Teacher`,
       `${currentClassLabel} ڈیجیٹل استاد`
+    ),
+    'study-notebook': tr(
+      'स्मार्ट नोटबुक स्टुडियो (NotebookLM)',
+      'Smart Notebook Studio (NotebookLM)',
+      'اسمارٹ نوٹ بک اسٹوڈیو (NotebookLM)'
     ),
     qa: tr('प्रश्न र उत्तर', 'Question & Answers', 'سوال اور جواب'),
     exams: tr('क्विज र अभ्यास परीक्षा', 'Practice & Quiz', 'کوئز اور مشقی امتحان'),
@@ -1737,6 +1751,7 @@ function WorkspaceShell() {
               )}
               {activeView === 'reader' && <PdfReaderView />}
               {activeView === 'ai-teacher' && <AiTeacherView />}
+              {activeView === 'study-notebook' && <StudyNotebookView />}
               {activeView === 'qa' && <QuestionAnswerView />}
               {activeView === 'exams' && <PracticeExamView />}
               {activeView === 'homework' && <HomeworkView />}

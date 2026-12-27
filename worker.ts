@@ -1437,6 +1437,352 @@ async function handleEdgeAiTranslate(request: Request, env: WorkerEnv): Promise<
   }
 }
 
+async function handleEdgeNotebookAsk(request: Request, env: WorkerEnv): Promise<Response> {
+  try {
+    const limit = checkEdgeRateLimit(edgeAiRateBuckets, EDGE_AI_RATE_MAX, request);
+    if (!limit.allowed) {
+      return jsonResponse(
+        { error: `Please pause briefly (${limit.retryAfterSec}s) before asking another question.` },
+        429
+      );
+    }
+    const apiKey = getEdgeGeminiKey(env);
+    if (!apiKey) {
+      return jsonResponse({ error: 'Online study service is not configured on Cloudflare.' }, 503);
+    }
+
+    const body = (await request.json().catch(() => ({}))) as {
+      question?: unknown;
+      language?: unknown;
+      sources?: unknown;
+      history?: unknown;
+    };
+
+    const question = typeof body.question === 'string' ? body.question.trim().slice(0, 1200) : '';
+    if (!question) return jsonResponse({ error: 'Question is required.' }, 400);
+
+    const language =
+      body.language === 'ne' || body.language === 'ur' || body.language === 'en' ? body.language : 'ne';
+
+    const sourcesRaw = Array.isArray(body.sources) ? body.sources : [];
+    const sanitizedSources = sourcesRaw
+      .slice(0, 12)
+      .map((item, idx) => {
+        if (!item || typeof item !== 'object') return null;
+        const s = item as Record<string, unknown>;
+        const title = typeof s.title === 'string' ? s.title.trim().slice(0, 140) : `Source ${idx + 1}`;
+        const content = typeof s.content === 'string' ? s.content.trim().slice(0, 4500) : '';
+        return content ? { index: idx + 1, title, content } : null;
+      })
+      .filter((x): x is { index: number; title: string; content: string } => x !== null);
+
+    if (sanitizedSources.length === 0) {
+      return jsonResponse({ error: 'Please select at least one source with content.' }, 400);
+    }
+
+    const historyRaw = Array.isArray(body.history) ? body.history : [];
+    const historyBlock = historyRaw
+      .slice(-6)
+      .map((h) => {
+        if (!h || typeof h !== 'object') return '';
+        const rec = h as Record<string, unknown>;
+        const role = rec.role === 'assistant' ? 'Assistant' : 'User';
+        const text = typeof rec.text === 'string' ? rec.text.trim().slice(0, 500) : '';
+        return text ? `${role}: ${text}` : '';
+      })
+      .filter(Boolean)
+      .join('\n');
+
+    const langLabel =
+      language === 'ne'
+        ? 'clear, natural, student-friendly Nepali (Devanagari script)'
+        : language === 'ur'
+          ? 'clear, natural Urdu'
+          : 'clear, simple, student-friendly English';
+
+    const sourceBlock = sanitizedSources
+      .map((s) => `[Source ${s.index}] ${s.title}\n${s.content}`)
+      .join('\n\n---\n\n');
+
+    const rawJson = await generateEdgeJsonWithFallback({
+      apiKey,
+      input: [
+        `NUMBERED SOURCES:\n${sourceBlock}`,
+        historyBlock ? `RECENT CONVERSATION:\n${historyBlock}` : '',
+        `STUDENT QUESTION: ${question}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      systemInstruction: `You are MY SMART SCHOOL's grounded Study Notebook Assistant (like NotebookLM). Respond in ${langLabel}. Answer STRICTLY using facts present in the numbered sources. Cite supporting sources inline using [1], [2]. Return short supporting quotes and 3 follow-up questions.`,
+      timeoutMs: 22_000,
+      schema: {
+        type: 'object',
+        properties: {
+          answer: { type: 'string' },
+          citations: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                sourceIndex: { type: 'integer' },
+                quote: { type: 'string' },
+              },
+              required: ['sourceIndex', 'quote'],
+            },
+          },
+          followUpQuestions: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['answer', 'citations', 'followUpQuestions'],
+      },
+    });
+
+    const parsed = JSON.parse(rawJson) as {
+      answer?: string;
+      citations?: Array<{ sourceIndex?: number; quote?: string }>;
+      followUpQuestions?: string[];
+    };
+    const titleByIndex = new Map(sanitizedSources.map((s) => [s.index, s.title]));
+    const safeCitations = (Array.isArray(parsed.citations) ? parsed.citations : [])
+      .map((c) => {
+        const idx = Math.floor(Number(c.sourceIndex || 1));
+        const safeIdx = titleByIndex.has(idx) ? idx : sanitizedSources[0].index;
+        return {
+          sourceIndex: safeIdx,
+          sourceTitle: titleByIndex.get(safeIdx) || `Source ${safeIdx}`,
+          quote: typeof c.quote === 'string' ? c.quote.trim().slice(0, 260) : '',
+        };
+      })
+      .filter((c) => c.quote.length > 0)
+      .slice(0, 8);
+
+    return jsonResponse({
+      ok: true,
+      answer: typeof parsed.answer === 'string' ? parsed.answer.trim() : '',
+      citations: safeCitations,
+      followUpQuestions: (Array.isArray(parsed.followUpQuestions) ? parsed.followUpQuestions : [])
+        .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+        .slice(0, 3),
+      source: 'online_ai',
+    });
+  } catch (err) {
+    return jsonResponse({ error: err instanceof Error ? err.message : 'Notebook request failed.' }, 500);
+  }
+}
+
+async function handleEdgeNotebookStudio(request: Request, env: WorkerEnv): Promise<Response> {
+  try {
+    const limit = checkEdgeRateLimit(edgeAiRateBuckets, EDGE_AI_RATE_MAX, request);
+    if (!limit.allowed) {
+      return jsonResponse(
+        { error: `Please pause briefly (${limit.retryAfterSec}s) before generating again.` },
+        429
+      );
+    }
+    const apiKey = getEdgeGeminiKey(env);
+    if (!apiKey) {
+      return jsonResponse({ error: 'Online study service is not configured on Cloudflare.' }, 503);
+    }
+
+    const body = (await request.json().catch(() => ({}))) as {
+      mode?: unknown;
+      language?: unknown;
+      sources?: unknown;
+    };
+
+    const mode = typeof body.mode === 'string' ? body.mode.trim() : 'summary';
+    const allowedModes = new Set(['study_guide', 'summary', 'faq', 'flashcards', 'quiz', 'podcast']);
+    if (!allowedModes.has(mode)) return jsonResponse({ error: 'Unsupported studio mode.' }, 400);
+
+    const language =
+      body.language === 'ne' || body.language === 'ur' || body.language === 'en' ? body.language : 'ne';
+
+    const sourcesRaw = Array.isArray(body.sources) ? body.sources : [];
+    const sanitizedSources = sourcesRaw
+      .slice(0, 12)
+      .map((item, idx) => {
+        if (!item || typeof item !== 'object') return null;
+        const s = item as Record<string, unknown>;
+        const title = typeof s.title === 'string' ? s.title.trim().slice(0, 140) : `Source ${idx + 1}`;
+        const content = typeof s.content === 'string' ? s.content.trim().slice(0, 4000) : '';
+        return content ? { index: idx + 1, title, content } : null;
+      })
+      .filter((x): x is { index: number; title: string; content: string } => x !== null);
+
+    if (sanitizedSources.length === 0) {
+      return jsonResponse({ error: 'Please select at least one source first.' }, 400);
+    }
+
+    const langLabel =
+      language === 'ne'
+        ? 'clear, natural Nepali (Devanagari script)'
+        : language === 'ur'
+          ? 'clear, natural Urdu'
+          : 'clear, simple English';
+
+    const sourceBlock = sanitizedSources
+      .map((s) => `[Source ${s.index}] ${s.title}\n${s.content}`)
+      .join('\n\n---\n\n');
+
+    const systemInstruction = `You are MY SMART SCHOOL Studio Generator (inspired by NotebookLM). Write strictly in ${langLabel} based ONLY on the provided sources.`;
+
+    if (mode === 'summary' || mode === 'study_guide') {
+      const rawJson = await generateEdgeJsonWithFallback({
+        apiKey,
+        input:
+          mode === 'study_guide'
+            ? `Create a structured exam-ready Study Guide from these sources:\n\n${sourceBlock}`
+            : `Create a crisp Executive Summary and key bullet points from these sources:\n\n${sourceBlock}`,
+        systemInstruction,
+        timeoutMs: 24_000,
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            overview: { type: 'string' },
+            keyPoints: { type: 'array', items: { type: 'string' } },
+            keyTerms: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { term: { type: 'string' }, definition: { type: 'string' } },
+                required: ['term', 'definition'],
+              },
+            },
+            examTips: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['title', 'overview', 'keyPoints', 'keyTerms', 'examTips'],
+        },
+      });
+      return jsonResponse({ ok: true, mode, data: JSON.parse(rawJson), source: 'online_ai' });
+    }
+
+    if (mode === 'faq') {
+      const rawJson = await generateEdgeJsonWithFallback({
+        apiKey,
+        input: `Generate 6 helpful Frequently Asked Questions (FAQ) and clear answers grounded strictly in these sources:\n\n${sourceBlock}`,
+        systemInstruction,
+        timeoutMs: 24_000,
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  question: { type: 'string' },
+                  answer: { type: 'string' },
+                  sourceIndex: { type: 'integer' },
+                },
+                required: ['question', 'answer', 'sourceIndex'],
+              },
+            },
+          },
+          required: ['title', 'items'],
+        },
+      });
+      return jsonResponse({ ok: true, mode, data: JSON.parse(rawJson), source: 'online_ai' });
+    }
+
+    if (mode === 'flashcards') {
+      const rawJson = await generateEdgeJsonWithFallback({
+        apiKey,
+        input: `Generate 8 crisp study flashcards strictly from these sources:\n\n${sourceBlock}`,
+        systemInstruction,
+        timeoutMs: 24_000,
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            cards: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  front: { type: 'string' },
+                  back: { type: 'string' },
+                  sourceIndex: { type: 'integer' },
+                },
+                required: ['front', 'back', 'sourceIndex'],
+              },
+            },
+          },
+          required: ['title', 'cards'],
+        },
+      });
+      return jsonResponse({ ok: true, mode, data: JSON.parse(rawJson), source: 'online_ai' });
+    }
+
+    if (mode === 'quiz') {
+      const rawJson = await generateEdgeJsonWithFallback({
+        apiKey,
+        input: `Generate 5 multiple-choice quiz questions with exactly 4 options each, 0-based correctIndex, and explanation strictly from these sources:\n\n${sourceBlock}`,
+        systemInstruction,
+        timeoutMs: 24_000,
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            questions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  question: { type: 'string' },
+                  options: { type: 'array', items: { type: 'string' } },
+                  correctIndex: { type: 'integer' },
+                  explanation: { type: 'string' },
+                  sourceIndex: { type: 'integer' },
+                },
+                required: ['question', 'options', 'correctIndex', 'explanation', 'sourceIndex'],
+              },
+            },
+          },
+          required: ['title', 'questions'],
+        },
+      });
+      return jsonResponse({ ok: true, mode, data: JSON.parse(rawJson), source: 'online_ai' });
+    }
+
+    const speakerAName = language === 'ne' ? 'सीता दिदी (शिक्षक)' : language === 'ur' ? 'استانی' : 'Host Maya';
+    const speakerBName = language === 'ne' ? 'आरभ (जिज्ञासु)' : language === 'ur' ? 'طالب علم' : 'Host Aarav';
+    const rawJson = await generateEdgeJsonWithFallback({
+      apiKey,
+      input: [
+        `Write an engaging 2-speaker Audio Overview podcast dialogue (8 to 10 short turns, each 1–3 sentences) explaining the key ideas from these sources.`,
+        `Speaker A is "${speakerAName}" and Speaker B is "${speakerBName}". No markdown symbols, brackets, or asterisks.`,
+        `SOURCES:\n${sourceBlock}`,
+      ].join('\n\n'),
+      systemInstruction,
+      timeoutMs: 26_000,
+      schema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          summary: { type: 'string' },
+          turns: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                speaker: { type: 'string' },
+                speakerName: { type: 'string' },
+                text: { type: 'string' },
+              },
+              required: ['speaker', 'speakerName', 'text'],
+            },
+          },
+        },
+        required: ['title', 'summary', 'turns'],
+      },
+    });
+    return jsonResponse({ ok: true, mode, data: JSON.parse(rawJson), source: 'online_ai' });
+  } catch (err) {
+    return jsonResponse({ error: err instanceof Error ? err.message : 'Studio generation failed.' }, 500);
+  }
+}
+
 async function handleEdgeAiExtractPageText(request: Request, env: WorkerEnv): Promise<Response> {
   try {
     const limit = checkEdgeRateLimit(edgeAiRateBuckets, EDGE_AI_RATE_MAX, request);
@@ -1602,6 +1948,14 @@ export default {
 
       if (url.pathname === '/api/ai/translate' && request.method === 'POST') {
         return handleEdgeAiTranslate(request, env);
+      }
+
+      if (url.pathname === '/api/notebook/ask' && request.method === 'POST') {
+        return handleEdgeNotebookAsk(request, env);
+      }
+
+      if (url.pathname === '/api/notebook/studio' && request.method === 'POST') {
+        return handleEdgeNotebookStudio(request, env);
       }
 
       if (url.pathname === '/api/cdc-books/cached' && request.method === 'GET') {

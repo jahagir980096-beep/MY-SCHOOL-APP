@@ -457,6 +457,390 @@ export async function startServer(options?: { port?: number; host?: string }) {
     }
   });
 
+  // 3B. NotebookLM-Style Multi-Source Grounded Q&A with Citations
+  app.post('/api/notebook/ask', async (req: Request, res: Response) => {
+    try {
+      const limit = checkAiRateLimit(req);
+      if (!limit.allowed) {
+        res.status(429).json({
+          error: `Please pause briefly (${limit.retryAfterSec}s) before asking another question.`,
+        });
+        return;
+      }
+      if (!getGeminiKey()) {
+        res.status(503).json({ error: 'Online study service is not configured on server.' });
+        return;
+      }
+
+      const body = req.body as {
+        question?: unknown;
+        language?: unknown;
+        sources?: unknown;
+        history?: unknown;
+      };
+
+      const question = typeof body.question === 'string' ? body.question.trim().slice(0, 1200) : '';
+      if (!question) {
+        res.status(400).json({ error: 'Question is required.' });
+        return;
+      }
+
+      const language =
+        body.language === 'ne' || body.language === 'ur' || body.language === 'en'
+          ? body.language
+          : 'ne';
+
+      const sourcesRaw = Array.isArray(body.sources) ? body.sources : [];
+      const sanitizedSources = sourcesRaw
+        .slice(0, 12)
+        .map((item, idx) => {
+          if (!item || typeof item !== 'object') return null;
+          const s = item as Record<string, unknown>;
+          const title = typeof s.title === 'string' ? s.title.trim().slice(0, 140) : `Source ${idx + 1}`;
+          const content = typeof s.content === 'string' ? s.content.trim().slice(0, 4500) : '';
+          if (!content) return null;
+          return { index: idx + 1, title, content };
+        })
+        .filter((x): x is { index: number; title: string; content: string } => x !== null);
+
+      if (sanitizedSources.length === 0) {
+        res.status(400).json({ error: 'Please select at least one source with content.' });
+        return;
+      }
+
+      const historyRaw = Array.isArray(body.history) ? body.history : [];
+      const historyBlock = historyRaw
+        .slice(-6)
+        .map((h) => {
+          if (!h || typeof h !== 'object') return '';
+          const rec = h as Record<string, unknown>;
+          const role = rec.role === 'assistant' ? 'Assistant' : 'User';
+          const text = typeof rec.text === 'string' ? rec.text.trim().slice(0, 500) : '';
+          return text ? `${role}: ${text}` : '';
+        })
+        .filter(Boolean)
+        .join('\n');
+
+      const langLabel =
+        language === 'ne'
+          ? 'clear, natural, student-friendly Nepali (Devanagari script)'
+          : language === 'ur'
+            ? 'clear, natural Urdu'
+            : 'clear, simple, student-friendly English';
+
+      const sourceBlock = sanitizedSources
+        .map((s) => `[Source ${s.index}] ${s.title}\n${s.content}`)
+        .join('\n\n---\n\n');
+
+      const systemInstruction = [
+        `You are MY SMART SCHOOL's grounded Study Notebook Assistant (like NotebookLM).`,
+        `Respond in ${langLabel}.`,
+        `Answer STRICTLY using facts present in the numbered sources provided below.`,
+        `Cite supporting sources inline in your answer using bracketed numbers like [1] or [2].`,
+        `If the answer is not supported by the selected sources, clearly say it is not found in the current sources and suggest what source to add.`,
+        `Also return exact short supporting quotes and 3 helpful follow-up questions the student can ask next.`,
+      ].join(' ');
+
+      const prompt = [
+        `NUMBERED SOURCES:\n${sourceBlock}`,
+        historyBlock ? `RECENT CONVERSATION:\n${historyBlock}` : '',
+        `STUDENT QUESTION: ${question}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const rawJson = await generateJsonWithFallback({
+        contents: prompt,
+        systemInstruction,
+        timeoutMs: 22_000,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            answer: {
+              type: Type.STRING,
+              description: 'Grounded answer in the requested language with inline citations like [1], [2].',
+            },
+            citations: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  sourceIndex: { type: Type.INTEGER, description: '1-based source number cited.' },
+                  quote: { type: Type.STRING, description: 'Short exact snippet from that source.' },
+                },
+                required: ['sourceIndex', 'quote'],
+              },
+            },
+            followUpQuestions: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: '3 concise follow-up study questions in the requested language.',
+            },
+          },
+          required: ['answer', 'citations', 'followUpQuestions'],
+        },
+      });
+
+      const parsed = JSON.parse(rawJson) as {
+        answer?: string;
+        citations?: Array<{ sourceIndex?: number; quote?: string }>;
+        followUpQuestions?: string[];
+      };
+
+      const titleByIndex = new Map(sanitizedSources.map((s) => [s.index, s.title]));
+      const safeCitations = (Array.isArray(parsed.citations) ? parsed.citations : [])
+        .map((c) => {
+          const idx = Math.floor(Number(c.sourceIndex || 1));
+          const safeIdx = titleByIndex.has(idx) ? idx : sanitizedSources[0].index;
+          return {
+            sourceIndex: safeIdx,
+            sourceTitle: titleByIndex.get(safeIdx) || `Source ${safeIdx}`,
+            quote: typeof c.quote === 'string' ? c.quote.trim().slice(0, 260) : '',
+          };
+        })
+        .filter((c) => c.quote.length > 0)
+        .slice(0, 8);
+
+      res.json({
+        ok: true,
+        answer: typeof parsed.answer === 'string' ? parsed.answer.trim() : '',
+        citations: safeCitations,
+        followUpQuestions: (Array.isArray(parsed.followUpQuestions) ? parsed.followUpQuestions : [])
+          .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+          .slice(0, 3),
+        source: 'online_ai',
+      });
+    } catch (err) {
+      res.status(500).json({ error: safeErrorMessage(err) });
+    }
+  });
+
+  // 3C. NotebookLM-Style Studio Outputs (Study Guide, Summary, FAQ, Flashcards, Quiz, Podcast)
+  app.post('/api/notebook/studio', async (req: Request, res: Response) => {
+    try {
+      const limit = checkAiRateLimit(req);
+      if (!limit.allowed) {
+        res.status(429).json({
+          error: `Please pause briefly (${limit.retryAfterSec}s) before generating again.`,
+        });
+        return;
+      }
+      if (!getGeminiKey()) {
+        res.status(503).json({ error: 'Online study service is not configured on server.' });
+        return;
+      }
+
+      const body = req.body as {
+        mode?: unknown;
+        language?: unknown;
+        sources?: unknown;
+      };
+
+      const mode = typeof body.mode === 'string' ? body.mode.trim() : 'summary';
+      const allowedModes = new Set(['study_guide', 'summary', 'faq', 'flashcards', 'quiz', 'podcast']);
+      if (!allowedModes.has(mode)) {
+        res.status(400).json({ error: 'Unsupported studio output mode.' });
+        return;
+      }
+
+      const language =
+        body.language === 'ne' || body.language === 'ur' || body.language === 'en'
+          ? body.language
+          : 'ne';
+
+      const sourcesRaw = Array.isArray(body.sources) ? body.sources : [];
+      const sanitizedSources = sourcesRaw
+        .slice(0, 12)
+        .map((item, idx) => {
+          if (!item || typeof item !== 'object') return null;
+          const s = item as Record<string, unknown>;
+          const title = typeof s.title === 'string' ? s.title.trim().slice(0, 140) : `Source ${idx + 1}`;
+          const content = typeof s.content === 'string' ? s.content.trim().slice(0, 4000) : '';
+          if (!content) return null;
+          return { index: idx + 1, title, content };
+        })
+        .filter((x): x is { index: number; title: string; content: string } => x !== null);
+
+      if (sanitizedSources.length === 0) {
+        res.status(400).json({ error: 'Please select at least one source first.' });
+        return;
+      }
+
+      const langLabel =
+        language === 'ne'
+          ? 'clear, natural Nepali (Devanagari script)'
+          : language === 'ur'
+            ? 'clear, natural Urdu'
+            : 'clear, simple English';
+
+      const sourceBlock = sanitizedSources
+        .map((s) => `[Source ${s.index}] ${s.title}\n${s.content}`)
+        .join('\n\n---\n\n');
+
+      const baseSys = `You are MY SMART SCHOOL Studio Generator (inspired by NotebookLM). Write strictly in ${langLabel} based ONLY on the provided sources.`;
+
+      if (mode === 'summary' || mode === 'study_guide') {
+        const rawJson = await generateJsonWithFallback({
+          contents:
+            mode === 'study_guide'
+              ? `Create a structured exam-ready Study Guide from these sources:\n\n${sourceBlock}`
+              : `Create a crisp Executive Summary and key bullet points from these sources:\n\n${sourceBlock}`,
+          systemInstruction: baseSys,
+          timeoutMs: 24_000,
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              overview: { type: Type.STRING },
+              keyPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+              keyTerms: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    term: { type: Type.STRING },
+                    definition: { type: Type.STRING },
+                  },
+                  required: ['term', 'definition'],
+                },
+              },
+              examTips: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: ['title', 'overview', 'keyPoints', 'keyTerms', 'examTips'],
+          },
+        });
+        res.json({ ok: true, mode, data: JSON.parse(rawJson), source: 'online_ai' });
+        return;
+      }
+
+      if (mode === 'faq') {
+        const rawJson = await generateJsonWithFallback({
+          contents: `Generate 6 helpful Frequently Asked Questions (FAQ) and clear answers grounded strictly in these sources:\n\n${sourceBlock}`,
+          systemInstruction: baseSys,
+          timeoutMs: 24_000,
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              items: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    question: { type: Type.STRING },
+                    answer: { type: Type.STRING },
+                    sourceIndex: { type: Type.INTEGER },
+                  },
+                  required: ['question', 'answer', 'sourceIndex'],
+                },
+              },
+            },
+            required: ['title', 'items'],
+          },
+        });
+        res.json({ ok: true, mode, data: JSON.parse(rawJson), source: 'online_ai' });
+        return;
+      }
+
+      if (mode === 'flashcards') {
+        const rawJson = await generateJsonWithFallback({
+          contents: `Generate 8 crisp study flashcards (front = question/term, back = concise answer/meaning) strictly from these sources:\n\n${sourceBlock}`,
+          systemInstruction: baseSys,
+          timeoutMs: 24_000,
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              cards: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    front: { type: Type.STRING },
+                    back: { type: Type.STRING },
+                    sourceIndex: { type: Type.INTEGER },
+                  },
+                  required: ['front', 'back', 'sourceIndex'],
+                },
+              },
+            },
+            required: ['title', 'cards'],
+          },
+        });
+        res.json({ ok: true, mode, data: JSON.parse(rawJson), source: 'online_ai' });
+        return;
+      }
+
+      if (mode === 'quiz') {
+        const rawJson = await generateJsonWithFallback({
+          contents: `Generate 5 multiple-choice quiz questions with exactly 4 options each, the 0-based correctIndex, and a short explanation grounded strictly in these sources:\n\n${sourceBlock}`,
+          systemInstruction: baseSys,
+          timeoutMs: 24_000,
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    question: { type: Type.STRING },
+                    options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    correctIndex: { type: Type.INTEGER },
+                    explanation: { type: Type.STRING },
+                    sourceIndex: { type: Type.INTEGER },
+                  },
+                  required: ['question', 'options', 'correctIndex', 'explanation', 'sourceIndex'],
+                },
+              },
+            },
+            required: ['title', 'questions'],
+          },
+        });
+        res.json({ ok: true, mode, data: JSON.parse(rawJson), source: 'online_ai' });
+        return;
+      }
+
+      // Audio Overview Podcast script (2 warm, engaging hosts discussing the sources)
+      const speakerAName = language === 'ne' ? 'सीता दिदी (शिक्षक)' : language === 'ur' ? 'استانی' : 'Host Maya';
+      const speakerBName = language === 'ne' ? 'आरभ (जिज्ञासु)' : language === 'ur' ? 'طالب علم' : 'Host Aarav';
+      const rawJson = await generateJsonWithFallback({
+        contents: [
+          `Write an engaging, natural 2-speaker Audio Overview podcast dialogue (8 to 10 short turns, each 1–3 sentences) explaining the key ideas from these sources.`,
+          `Speaker A is "${speakerAName}" (knowledgeable, warm teacher) and Speaker B is "${speakerBName}" (curious co-host who asks great clarifying questions and summarizes points).`,
+          `Make every line easy to speak aloud cleanly (no markdown symbols, no brackets, no asterisks).`,
+          `SOURCES:\n${sourceBlock}`,
+        ].join('\n\n'),
+        systemInstruction: baseSys,
+        timeoutMs: 26_000,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            summary: { type: Type.STRING },
+            turns: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  speaker: { type: Type.STRING, description: 'Either A or B' },
+                  speakerName: { type: Type.STRING },
+                  text: { type: Type.STRING },
+                },
+                required: ['speaker', 'speakerName', 'text'],
+              },
+            },
+          },
+          required: ['title', 'summary', 'turns'],
+        },
+      });
+      res.json({ ok: true, mode, data: JSON.parse(rawJson), source: 'online_ai' });
+    } catch (err) {
+      res.status(500).json({ error: safeErrorMessage(err) });
+    }
+  });
+
   // 4. Professional Google Gemini Voice TTS (Nepali, English, Urdu, Arabic)
   app.post('/api/ai/tts', async (req: Request, res: Response) => {
     try {

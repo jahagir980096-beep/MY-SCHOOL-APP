@@ -544,6 +544,7 @@ export type ActiveView =
   | 'pdf-loader'
   | 'reader'
   | 'ai-teacher'
+  | 'study-notebook'
   | 'qa'
   | 'exams'
   | 'homework'

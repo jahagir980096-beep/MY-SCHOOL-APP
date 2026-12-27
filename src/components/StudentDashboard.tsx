@@ -22,6 +22,7 @@ import {
   MessageSquareText,
   Mic,
   Monitor,
+  NotebookPen,
   Play,
   Scale,
   Search,
@@ -395,6 +396,14 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             >
               <MessageSquareText className="h-4 w-4 shrink-0" />
               <span>{tr('डिजिटल शिक्षक', 'Digital Teacher', 'ڈیجیٹل استاد')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('study-notebook')}
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-amber-200/40 bg-amber-400/20 px-4 py-2.5 text-xs sm:text-sm font-bold text-white transition hover:bg-amber-400/30 whitespace-nowrap"
+            >
+              <NotebookPen className="h-4 w-4 shrink-0" />
+              <span>{tr('स्मार्ट नोटबुक', 'Smart Notebook', 'اسمارٹ نوٹ بک')}</span>
             </button>
           </div>
         </div>
