@@ -8,6 +8,7 @@
  *   node scripts/bump-version.mjs major                  # increments major (1.1.5 -> 2.0.0)
  *   node scripts/bump-version.mjs 1.2.5                  # sets explicit semver version
  *   node scripts/bump-version.mjs --ensure-above 1.1.6   # bumps only if current <= 1.1.6 (sets 1.1.7)
+ *   node scripts/bump-version.mjs --next-above 1.1.6     # ALWAYS bumps +1 above max(current, 1.1.6)
  *   node scripts/bump-version.mjs --dry-run ...          # prints target version without editing files
  *
  * Automatically keeps package.json and fallback version constants in sync.
@@ -41,6 +42,20 @@ function compareSemver(a, b) {
 
 function computeNextVersion(current, args) {
   const [maj, min, pat] = parseSemver(current);
+  const nextAboveIdx = args.indexOf('--next-above');
+  if (nextAboveIdx !== -1) {
+    const floor = args[nextAboveIdx + 1];
+    if (!floor) {
+      return `${maj}.${min}.${pat + 1}`;
+    }
+    const [fMaj, fMin, fPat] = parseSemver(floor);
+    const floorNorm = `${fMaj}.${fMin}.${fPat}`;
+    if (compareSemver(current, floorNorm) >= 0) {
+      return `${maj}.${min}.${pat + 1}`;
+    }
+    return `${fMaj}.${fMin}.${fPat + 1}`;
+  }
+
   const ensureIdx = args.indexOf('--ensure-above');
   if (ensureIdx !== -1) {
     const floor = args[ensureIdx + 1];

@@ -124,17 +124,22 @@ jobs:
                 console.log(`Could not query releases (${err.message}); falling back to package.json version.`);
               }
 
-              let resolved = pkgVer;
+              let resolved;
               if (highestRelease) {
                 const floor = highestRelease.join(".");
                 resolved = execFileSync(
                   "node",
-                  ["scripts/bump-version.mjs", "--dry-run", "--ensure-above", floor],
+                  ["scripts/bump-version.mjs", "--dry-run", "--next-above", floor],
                   { encoding: "utf8" }
                 ).trim();
-                console.log(`package.json=${pkgVer}, highest release=${floor} -> resolved=${resolved}`);
+                console.log(`package.json=${pkgVer}, highest release=${floor} -> auto-bumped=${resolved}`);
               } else {
-                console.log(`No previous release found -> using package.json version ${resolved}`);
+                resolved = execFileSync(
+                  "node",
+                  ["scripts/bump-version.mjs", "--dry-run", "patch"],
+                  { encoding: "utf8" }
+                ).trim();
+                console.log(`No previous release found; package.json=${pkgVer} -> auto-bumped=${resolved}`);
               }
 
               fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${resolved}\n`);
@@ -145,6 +150,47 @@ jobs:
               process.exit(1);
             });
           '
+
+  bump-version:
+    name: Auto-Bump Version on Push
+    needs: [resolve-version]
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      !contains(github.event.head_commit.message, 'chore(release): auto-bump version')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: true
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Bump version files and push back to main
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main || true
+          node scripts/bump-version.mjs "${VERSION}"
+          if git diff --quiet -- package.json src/lib/appInfo.ts src/server/updateEngine.ts; then
+            echo "Version files are already at v${VERSION}; nothing to commit."
+            exit 0
+          fi
+          git add package.json src/lib/appInfo.ts src/server/updateEngine.ts
+          git commit -m "chore(release): auto-bump version to v${VERSION} [skip ci]"
+          if ! git push origin HEAD:main; then
+            echo "::warning::Could not push version bump commit back to main (check Actions write permission or branch protection)."
+          fi
 
   build-android-apk:
     name: Build Android APK
@@ -472,24 +518,3 @@ jobs:
           files: release-assets/*
           generate_release_notes: true
           make_latest: 'true'
-
-      - name: Commit bumped version back to main (for website & future builds)
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        env:
-          VERSION: ${{ needs.resolve-version.outputs.version }}
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin main
-          git checkout -B main origin/main
-          node scripts/bump-version.mjs "${VERSION}"
-          if git diff --quiet -- package.json src/lib/appInfo.ts src/server/updateEngine.ts; then
-            echo "Version files are already at v${VERSION}; nothing to commit."
-            exit 0
-          fi
-          git add package.json src/lib/appInfo.ts src/server/updateEngine.ts
-          git commit -m "chore(release): auto-bump version to v${VERSION} [skip ci]"
-          if ! git push origin HEAD:main; then
-            echo "::warning::Could not push version bump commit back to main (check repository branch protection or Actions write permission)."
-          fi

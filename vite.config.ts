@@ -26,10 +26,14 @@ async function ensureVersionAboveLatestGithubRelease(
 ): Promise<string> {
   const cur = parseSemverTuple(currentVersion) || [1, 0, 0];
   let highest: [number, number, number] | null = null;
-  const headers = {
+  const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
     'User-Agent': 'my-smart-school-web-build',
   };
+  const ghToken = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
+  if (ghToken) {
+    headers.Authorization = `Bearer ${ghToken}`;
+  }
 
   for (const endpoint of [
     `https://api.github.com/repos/${repo}/releases?per_page=100`,

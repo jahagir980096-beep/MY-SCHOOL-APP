@@ -44,6 +44,10 @@ import {
   type VoiceMicSession,
   type VoicePlaybackState,
 } from '../lib/voiceAndAi';
+import {
+  answerNotebookLocally,
+  generateNotebookStudioLocally,
+} from '../lib/localNotebookEngine';
 import type { Book, TextChunk } from '../types';
 
 type NotebookLang = 'ne' | 'en' | 'ur';
@@ -71,6 +75,7 @@ interface NotebookMessage {
   text: string;
   citations?: CitationRef[];
   followUps?: string[];
+  mode?: 'online_ai' | 'local_offline';
   createdAt: number;
 }
 
@@ -234,14 +239,13 @@ export const StudyNotebookView: React.FC = () => {
     [preferredLanguage]
   );
 
-  const [notebooks, setNotebooks] = useState<StudyNotebook[]>(() => {
+  const [initialState] = useState<{ list: StudyNotebook[]; firstId: string }>(() => {
     const existing = loadNotebooks();
-    return existing.length > 0 ? existing : [buildStarterNotebook(initialLang)];
+    const list = existing.length > 0 ? existing : [buildStarterNotebook(initialLang)];
+    return { list, firstId: list[0]?.id || '' };
   });
-  const [activeNotebookId, setActiveNotebookId] = useState<string>(() => {
-    const existing = loadNotebooks();
-    return existing[0]?.id || '';
-  });
+  const [notebooks, setNotebooks] = useState<StudyNotebook[]>(initialState.list);
+  const [activeNotebookId, setActiveNotebookId] = useState<string>(initialState.firstId);
   const [outputLang, setOutputLang] = useState<NotebookLang>(initialLang);
   const [mobilePane, setMobilePane] = useState<MobilePane>('chat');
 
@@ -257,7 +261,8 @@ export const StudyNotebookView: React.FC = () => {
   }, [activeNotebook, activeNotebookId]);
 
   useEffect(() => {
-    saveNotebooks(notebooks);
+    const timer = window.setTimeout(() => saveNotebooks(notebooks), 220);
+    return () => window.clearTimeout(timer);
   }, [notebooks]);
 
   // Reload isolated notebooks if user account scope changes
@@ -350,9 +355,9 @@ export const StudyNotebookView: React.FC = () => {
   }, [selectedSources]);
 
   const apiSourcesPayload = useMemo(() => {
-    return selectedSources.slice(0, 12).map((s) => ({
+    return selectedSources.slice(0, 8).map((s) => ({
       title: s.title,
-      content: s.content.slice(0, 4200),
+      content: s.content.slice(0, 2600),
     }));
   }, [selectedSources]);
 
@@ -505,7 +510,7 @@ export const StudyNotebookView: React.FC = () => {
     showToast(tr('पाठ स्रोत थपियो!', 'Chapter added as source!'));
   };
 
-  // Grounded Q&A
+  // Grounded Q&A (Online fast AI with 10s timeout -> instant Offline Smart fallback)
   const handleAskQuestion = async (overrideQuestion?: string) => {
     const q = (overrideQuestion ?? questionInput).trim();
     if (!q || asking) return;
@@ -532,45 +537,80 @@ export const StudyNotebookView: React.FC = () => {
     };
     const historyPayload = (activeNotebook?.messages || []).slice(-6).map((m) => ({
       role: m.role,
-      text: m.text.slice(0, 450),
+      text: m.text.slice(0, 400),
     }));
 
     updateActiveNotebook((nb) => ({ ...nb, messages: [...nb.messages, userMsg] }));
     setAsking(true);
 
-    try {
-      const res = await fetch('/api/notebook/ask', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          question: q,
-          language: outputLang,
-          sources: apiSourcesPayload,
-          history: historyPayload,
-        }),
+    const runLocalFallback = () => {
+      const local = answerNotebookLocally({
+        question: q,
+        language: outputLang,
+        sources: apiSourcesPayload,
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        answer?: string;
-        citations?: CitationRef[];
-        followUpQuestions?: string[];
-        error?: string;
-      };
-      if (!res.ok || !data.answer) {
-        throw new Error(data.error || 'Could not generate grounded answer.');
-      }
-
       const aiMsg: NotebookMessage = {
         id: `m_a_${Date.now()}`,
         role: 'assistant',
-        text: data.answer,
-        citations: Array.isArray(data.citations) ? data.citations : [],
-        followUps: Array.isArray(data.followUpQuestions) ? data.followUpQuestions : [],
+        text: local.answer,
+        citations: local.citations,
+        followUps: local.followUpQuestions,
+        mode: 'local_offline',
         createdAt: Date.now(),
       };
       updateActiveNotebook((nb) => ({ ...nb, messages: [...nb.messages, aiMsg] }));
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : 'Unable to reach AI Notebook service.');
+    };
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        runLocalFallback();
+        return;
+      }
+
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 10_000);
+      try {
+        const res = await fetch('/api/notebook/ask', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            question: q,
+            language: outputLang,
+            sources: apiSourcesPayload,
+            history: historyPayload,
+          }),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json')
+          ? ((await res.json().catch(() => ({}))) as {
+              ok?: boolean;
+              answer?: string;
+              citations?: CitationRef[];
+              followUpQuestions?: string[];
+              error?: string;
+            })
+          : {};
+        if (!res.ok || !data.answer) {
+          runLocalFallback();
+          return;
+        }
+
+        const aiMsg: NotebookMessage = {
+          id: `m_a_${Date.now()}`,
+          role: 'assistant',
+          text: data.answer,
+          citations: Array.isArray(data.citations) ? data.citations : [],
+          followUps: Array.isArray(data.followUpQuestions) ? data.followUpQuestions : [],
+          mode: 'online_ai',
+          createdAt: Date.now(),
+        };
+        updateActiveNotebook((nb) => ({ ...nb, messages: [...nb.messages, aiMsg] }));
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+    } catch {
+      runLocalFallback();
     } finally {
       setAsking(false);
     }
@@ -605,7 +645,7 @@ export const StudyNotebookView: React.FC = () => {
     }
   };
 
-  // Studio generator
+  // Studio generator (Online fast AI with 11s timeout -> instant Offline Smart fallback)
   const handleGenerateStudio = async (mode: Exclude<StudioMode, 'notes'>) => {
     if (selectedSources.length === 0) {
       setStudioError(
@@ -631,39 +671,71 @@ export const StudyNotebookView: React.FC = () => {
       setQuizSubmitted(false);
     }
 
-    try {
-      const res = await fetch('/api/notebook/studio', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode,
-          language: outputLang,
-          sources: apiSourcesPayload,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        data?: unknown;
-        error?: string;
-      };
-      if (!res.ok || !data.ok || !data.data) {
-        throw new Error(data.error || 'Could not generate studio output.');
-      }
-
+    const applyStudioResult = (payload: unknown, isOffline: boolean) => {
       updateActiveNotebook((nb) => ({
         ...nb,
         studio: {
           ...nb.studio,
-          [mode]: data.data,
+          [mode]: payload,
         },
       }));
       showToast(
         mode === 'podcast'
-          ? tr('अडियो पोडकास्ट तयार भयो! प्ले थिच्नुहोस्।', 'Audio Overview ready! Press Play.')
-          : tr('स्टुडियो सामग्री तयार भयो!', 'Studio output ready!')
+          ? isOffline
+            ? tr('पोडकास्ट (अफलाइन स्मार्ट) तयार भयो!', 'Audio Overview ready (Offline Smart Mode)!')
+            : tr('अडियो पोडकास्ट तयार भयो! प्ले थिच्नुहोस्।', 'Audio Overview ready! Press Play.')
+          : isOffline
+            ? tr('स्टुडियो सामग्री (अफलाइन स्मार्ट) तयार भयो!', 'Studio ready (Offline Smart Mode)!')
+            : tr('स्टुडियो सामग्री तयार भयो!', 'Studio output ready!')
       );
-    } catch (err) {
-      setStudioError(err instanceof Error ? err.message : 'Unable to generate output.');
+    };
+
+    const runLocalStudio = () => {
+      const localData = generateNotebookStudioLocally({
+        mode,
+        language: outputLang,
+        sources: apiSourcesPayload,
+      });
+      applyStudioResult(localData, true);
+    };
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        runLocalStudio();
+        return;
+      }
+
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 11_000);
+      try {
+        const res = await fetch('/api/notebook/studio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            mode,
+            language: outputLang,
+            sources: apiSourcesPayload,
+          }),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json')
+          ? ((await res.json().catch(() => ({}))) as {
+              ok?: boolean;
+              data?: unknown;
+              error?: string;
+            })
+          : {};
+        if (!res.ok || !data.ok || !data.data) {
+          runLocalStudio();
+          return;
+        }
+        applyStudioResult(data.data, false);
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+    } catch {
+      runLocalStudio();
     } finally {
       setStudioLoadingMode(null);
     }
@@ -775,6 +847,19 @@ export const StudyNotebookView: React.FC = () => {
         )}
 
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          {msg.mode && (
+            <span
+              className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                msg.mode === 'online_ai'
+                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                  : 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+              }`}
+            >
+              {msg.mode === 'online_ai'
+                ? tr('अनलाइन AI', 'Online AI', 'آن لائن AI')
+                : tr('अफलाइन स्मार्ट', 'Offline Smart', 'آف لائن سمارٹ')}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => {

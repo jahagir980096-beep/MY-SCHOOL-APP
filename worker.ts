@@ -832,17 +832,35 @@ async function callGeminiInteractions(
   }
 }
 
+function stripEdgeJsonFences(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('```')) {
+    return trimmed
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+  }
+  return trimmed;
+}
+
 async function generateEdgeJsonWithFallback(params: {
   apiKey: string;
   input: string;
   systemInstruction: string;
   schema: Record<string, unknown>;
   timeoutMs?: number;
+  preferFast?: boolean;
 }): Promise<string> {
-  const attempts: Array<{ model: string; thinking_level: 'low' | 'minimal' }> = [
-    { model: 'gemini-4-hydrogen', thinking_level: 'low' },
-    { model: 'gemini-3.5-flash-lite', thinking_level: 'minimal' },
-  ];
+  const attempts: Array<{ model: string; thinking_level: 'low' | 'minimal'; timeoutMs: number }> =
+    params.preferFast
+      ? [
+          { model: 'gemini-3.5-flash-lite', thinking_level: 'minimal', timeoutMs: params.timeoutMs ?? 9_000 },
+          { model: 'gemini-helium', thinking_level: 'minimal', timeoutMs: params.timeoutMs ?? 10_000 },
+        ]
+      : [
+          { model: 'gemini-4-hydrogen', thinking_level: 'low', timeoutMs: params.timeoutMs ?? 18_000 },
+          { model: 'gemini-3.5-flash-lite', thinking_level: 'minimal', timeoutMs: params.timeoutMs ?? 18_000 },
+        ];
   let lastErr: unknown;
   for (let i = 0; i < attempts.length; i++) {
     const attempt = attempts[i];
@@ -861,10 +879,10 @@ async function generateEdgeJsonWithFallback(params: {
           },
           store: false,
         },
-        params.timeoutMs ?? 18_000
+        attempt.timeoutMs
       );
       const out = extractInteractionText(res).trim();
-      if (out) return out;
+      if (out) return stripEdgeJsonFences(out);
     } catch (err) {
       lastErr = err;
       const msg = err instanceof Error ? err.message : '';
@@ -1514,7 +1532,8 @@ async function handleEdgeNotebookAsk(request: Request, env: WorkerEnv): Promise<
         .filter(Boolean)
         .join('\n\n'),
       systemInstruction: `You are MY SMART SCHOOL's grounded Study Notebook Assistant (like NotebookLM). Respond in ${langLabel}. Answer STRICTLY using facts present in the numbered sources. Cite supporting sources inline using [1], [2]. Return short supporting quotes and 3 follow-up questions.`,
-      timeoutMs: 22_000,
+      timeoutMs: 9_000,
+      preferFast: true,
       schema: {
         type: 'object',
         properties: {
@@ -1633,7 +1652,8 @@ async function handleEdgeNotebookStudio(request: Request, env: WorkerEnv): Promi
             ? `Create a structured exam-ready Study Guide from these sources:\n\n${sourceBlock}`
             : `Create a crisp Executive Summary and key bullet points from these sources:\n\n${sourceBlock}`,
         systemInstruction,
-        timeoutMs: 24_000,
+        timeoutMs: 10_000,
+        preferFast: true,
         schema: {
           type: 'object',
           properties: {
@@ -1661,7 +1681,8 @@ async function handleEdgeNotebookStudio(request: Request, env: WorkerEnv): Promi
         apiKey,
         input: `Generate 6 helpful Frequently Asked Questions (FAQ) and clear answers grounded strictly in these sources:\n\n${sourceBlock}`,
         systemInstruction,
-        timeoutMs: 24_000,
+        timeoutMs: 10_000,
+        preferFast: true,
         schema: {
           type: 'object',
           properties: {
@@ -1690,7 +1711,8 @@ async function handleEdgeNotebookStudio(request: Request, env: WorkerEnv): Promi
         apiKey,
         input: `Generate 8 crisp study flashcards strictly from these sources:\n\n${sourceBlock}`,
         systemInstruction,
-        timeoutMs: 24_000,
+        timeoutMs: 10_000,
+        preferFast: true,
         schema: {
           type: 'object',
           properties: {
@@ -1719,7 +1741,8 @@ async function handleEdgeNotebookStudio(request: Request, env: WorkerEnv): Promi
         apiKey,
         input: `Generate 5 multiple-choice quiz questions with exactly 4 options each, 0-based correctIndex, and explanation strictly from these sources:\n\n${sourceBlock}`,
         systemInstruction,
-        timeoutMs: 24_000,
+        timeoutMs: 10_000,
+        preferFast: true,
         schema: {
           type: 'object',
           properties: {
@@ -1755,7 +1778,8 @@ async function handleEdgeNotebookStudio(request: Request, env: WorkerEnv): Promi
         `SOURCES:\n${sourceBlock}`,
       ].join('\n\n'),
       systemInstruction,
-      timeoutMs: 26_000,
+      timeoutMs: 11_000,
+      preferFast: true,
       schema: {
         type: 'object',
         properties: {

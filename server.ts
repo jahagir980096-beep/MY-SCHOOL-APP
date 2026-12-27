@@ -171,20 +171,54 @@ function safeErrorMessage(err: unknown): string {
   return 'Study request failed.';
 }
 
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('```')) {
+    return trimmed
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+  }
+  return trimmed;
+}
+
 async function generateJsonWithFallback(params: {
   contents: string;
   systemInstruction: string;
   responseSchema: Record<string, unknown>;
   timeoutMs?: number;
+  preferFast?: boolean;
 }): Promise<string> {
-  const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
-    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
-  ];
+  const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; timeoutMs: number }> =
+    params.preferFast
+      ? [
+          {
+            model: 'gemini-3.5-flash-lite',
+            thinkingLevel: ThinkingLevel.MINIMAL,
+            timeoutMs: params.timeoutMs ?? 9_000,
+          },
+          {
+            model: 'gemini-helium',
+            thinkingLevel: ThinkingLevel.MINIMAL,
+            timeoutMs: params.timeoutMs ?? 10_000,
+          },
+        ]
+      : [
+          {
+            model: 'gemini-4-hydrogen',
+            thinkingLevel: ThinkingLevel.LOW,
+            timeoutMs: params.timeoutMs ?? 18_000,
+          },
+          {
+            model: 'gemini-3.5-flash-lite',
+            thinkingLevel: ThinkingLevel.MINIMAL,
+            timeoutMs: params.timeoutMs ?? 18_000,
+          },
+        ];
 
   let lastErr: unknown;
   for (let i = 0; i < attempts.length; i++) {
-    const { model, thinkingLevel } = attempts[i];
+    const { model, thinkingLevel, timeoutMs } = attempts[i];
     try {
       const response = await withTimeout(
         ai.models.generateContent({
@@ -197,11 +231,11 @@ async function generateJsonWithFallback(params: {
             responseSchema: params.responseSchema,
           },
         }),
-        params.timeoutMs ?? 18_000,
+        timeoutMs,
         'Gemini response'
       );
       if (response.text && response.text.trim()) {
-        return response.text.trim();
+        return stripJsonCodeFences(response.text);
       }
     } catch (err) {
       lastErr = err;
@@ -209,7 +243,7 @@ async function generateJsonWithFallback(params: {
       const isTransient =
         msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('429') || msg.includes('timed out');
       if (!isTransient && i === attempts.length - 1) throw err;
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 200));
     }
   }
   throw lastErr ?? new Error('Online study generation unavailable.');
@@ -552,7 +586,8 @@ export async function startServer(options?: { port?: number; host?: string }) {
       const rawJson = await generateJsonWithFallback({
         contents: prompt,
         systemInstruction,
-        timeoutMs: 22_000,
+        timeoutMs: 9_000,
+        preferFast: true,
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -686,7 +721,8 @@ export async function startServer(options?: { port?: number; host?: string }) {
               ? `Create a structured exam-ready Study Guide from these sources:\n\n${sourceBlock}`
               : `Create a crisp Executive Summary and key bullet points from these sources:\n\n${sourceBlock}`,
           systemInstruction: baseSys,
-          timeoutMs: 24_000,
+          timeoutMs: 10_000,
+          preferFast: true,
           responseSchema: {
             type: Type.OBJECT,
             properties: {
@@ -717,7 +753,8 @@ export async function startServer(options?: { port?: number; host?: string }) {
         const rawJson = await generateJsonWithFallback({
           contents: `Generate 6 helpful Frequently Asked Questions (FAQ) and clear answers grounded strictly in these sources:\n\n${sourceBlock}`,
           systemInstruction: baseSys,
-          timeoutMs: 24_000,
+          timeoutMs: 10_000,
+          preferFast: true,
           responseSchema: {
             type: Type.OBJECT,
             properties: {
@@ -746,7 +783,8 @@ export async function startServer(options?: { port?: number; host?: string }) {
         const rawJson = await generateJsonWithFallback({
           contents: `Generate 8 crisp study flashcards (front = question/term, back = concise answer/meaning) strictly from these sources:\n\n${sourceBlock}`,
           systemInstruction: baseSys,
-          timeoutMs: 24_000,
+          timeoutMs: 10_000,
+          preferFast: true,
           responseSchema: {
             type: Type.OBJECT,
             properties: {
@@ -775,7 +813,8 @@ export async function startServer(options?: { port?: number; host?: string }) {
         const rawJson = await generateJsonWithFallback({
           contents: `Generate 5 multiple-choice quiz questions with exactly 4 options each, the 0-based correctIndex, and a short explanation grounded strictly in these sources:\n\n${sourceBlock}`,
           systemInstruction: baseSys,
-          timeoutMs: 24_000,
+          timeoutMs: 10_000,
+          preferFast: true,
           responseSchema: {
             type: Type.OBJECT,
             properties: {
@@ -813,7 +852,8 @@ export async function startServer(options?: { port?: number; host?: string }) {
           `SOURCES:\n${sourceBlock}`,
         ].join('\n\n'),
         systemInstruction: baseSys,
-        timeoutMs: 26_000,
+        timeoutMs: 11_000,
+        preferFast: true,
         responseSchema: {
           type: Type.OBJECT,
           properties: {
