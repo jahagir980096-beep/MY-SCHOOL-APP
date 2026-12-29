@@ -7,6 +7,8 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FlaskConical,
@@ -15,6 +17,7 @@ import {
   Loader2,
   Lock,
   Monitor,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Upload,
@@ -22,6 +25,7 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { extractGradeFromStudent, useSchool } from '../context/SchoolContext';
 import { BrandLogo } from './BrandLogo';
@@ -31,6 +35,15 @@ import {
 } from '../lib/securityEngine';
 import { APP_INFO } from '../lib/appInfo';
 import { toNepaliClassLabel } from '../lib/classroomLogic';
+import {
+  applyPendingAppUpdate,
+  checkForAppUpdateNow,
+  getAppUpdateCheckState,
+  getDesktopUpdaterBridge,
+  runDesktopExeAutoUpdate,
+  subscribeAppUpdateState,
+  type AppUpdateCheckState,
+} from '../lib/autoVersionUpdater';
 import type { OfflineBackupPayload } from '../types';
 
 type LoginPortalTab = 'child' | 'parent';
@@ -204,6 +217,100 @@ export const AuthScreen: React.FC = () => {
   const [recoverySubmitting, setRecoverySubmitting] = useState(false);
 
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Login-page App Update state (supports Windows EXE, Android APK, and Web)
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateState, setUpdateState] = useState<AppUpdateCheckState>(() =>
+    getAppUpdateCheckState()
+  );
+  const [installingExeUpdate, setInstallingExeUpdate] = useState(false);
+  const [applyingWebUpdate, setApplyingWebUpdate] = useState(false);
+  const [updateActionError, setUpdateActionError] = useState<string | null>(null);
+
+  const desktopBridge = useMemo(() => getDesktopUpdaterBridge(), []);
+  const isDesktopElectron = Boolean(desktopBridge?.isElectron);
+  const isAndroidRuntime = useMemo(() => {
+    if (typeof navigator === 'undefined') return false;
+    return /android/i.test(navigator.userAgent || '');
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = subscribeAppUpdateState((next) => {
+      setUpdateState(next);
+    });
+    // Quietly check once in background when online (never reloads automatically on login page)
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      void checkForAppUpdateNow({ autoApply: false, respectReloadGuard: true });
+    }
+    return unsubscribe;
+  }, []);
+
+  const handleOpenUpdateModal = () => {
+    setUpdateActionError(null);
+    setUpdateModalOpen(true);
+    if (updateState.status !== 'checking') {
+      void checkForAppUpdateNow({ autoApply: false, respectReloadGuard: false });
+    }
+  };
+
+  const handleManualUpdateCheck = async () => {
+    setUpdateActionError(null);
+    await checkForAppUpdateNow({ autoApply: false, respectReloadGuard: false });
+  };
+
+  const handleRunExeUpdate = async () => {
+    if (installingExeUpdate) return;
+    setUpdateActionError(null);
+    setInstallingExeUpdate(true);
+    try {
+      const res = await runDesktopExeAutoUpdate(updateState.exeUrl);
+      if (!res.ok) {
+        setUpdateActionError(
+          res.error ||
+            tr(
+              'EXE अपडेट इन्स्टल गर्न सकिएन।',
+              'Could not install EXE update.',
+              'EXE اپ ڈیٹ انسٹال نہیں ہو سکا۔'
+            )
+        );
+      }
+    } catch (err) {
+      setUpdateActionError(
+        err instanceof Error
+          ? err.message
+          : tr('EXE अपडेट त्रुटि भयो।', 'EXE update error.', 'EXE اپ ڈیٹ میں خرابی۔')
+      );
+    } finally {
+      setInstallingExeUpdate(false);
+    }
+  };
+
+  const handleRunWebUpdate = async () => {
+    if (applyingWebUpdate) return;
+    setUpdateActionError(null);
+    setApplyingWebUpdate(true);
+    try {
+      await applyPendingAppUpdate();
+    } catch {
+      setApplyingWebUpdate(false);
+      setUpdateActionError(
+        tr(
+          'वेब अपडेट गर्न सकिएन। कृपया पेज रिफ्रेस गर्नुहोस्।',
+          'Could not apply web update. Please refresh the page.',
+          'ویب اپ ڈیٹ نہیں ہو سکا۔ براہ کرم صفحہ ریفریش کریں۔'
+        )
+      );
+    }
+  };
+
+  const handleOpenExternalUpdateLink = async (url?: string) => {
+    if (!url) return;
+    if (desktopBridge?.openExternalSafe) {
+      await desktopBridge.openExternalSafe(url);
+      return;
+    }
+    window.location.assign(url);
+  };
 
   const passwordEval = useMemo(
     () => validateStrongPassword(setupPassword, setupParentName),
@@ -863,28 +970,63 @@ export const AuthScreen: React.FC = () => {
           </span>
         </div>
 
-        {/* Language Segmented Selector */}
-        <div className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#EBEFED] p-1 dark:bg-[#1C201F]">
-          {(
-            [
-              { code: 'ne', label: 'नेपाली' },
-              { code: 'en', label: 'English' },
-              { code: 'ur', label: 'اردو' },
-            ] as const
-          ).map((lang) => (
-            <button
-              key={lang.code}
-              type="button"
-              onClick={() => setPreferredLanguage(lang.code)}
-              className={`min-h-[34px] rounded-lg px-3 text-xs font-semibold transition whitespace-nowrap ${
-                preferredLanguage === lang.code
-                  ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#2F4F4A] dark:text-[#ACFFF2]'
-                  : 'text-[#3E4947] hover:text-[#181C1B] dark:text-[#BDC9C6] dark:hover:text-white'
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {/* Compact App Update Button (available before login on PC, Android & Web) */}
+          <button
+            type="button"
+            onClick={handleOpenUpdateModal}
+            title={tr('एप अपडेट जाँच गर्नुहोस्', 'Check for App Updates', 'ایپ اپ ڈیٹ چیک کریں')}
+            className={`relative inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 sm:px-3 text-xs font-semibold transition whitespace-nowrap ${
+              updateState.status === 'update-available'
+                ? 'border-[#005F56] bg-[#005F56] text-white shadow-xs hover:bg-[#004E47] dark:border-[#7DD6C9] dark:bg-[#7DD6C9] dark:text-[#003732]'
+                : 'border-[#BDC9C6] bg-white/90 text-[#005F56] hover:bg-[#EBEFED] dark:border-[#3E4947] dark:bg-[#1C201F] dark:text-[#7DD6C9] dark:hover:bg-[#262B2A]'
+            }`}
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 shrink-0 ${
+                updateState.status === 'checking' ? 'animate-spin' : ''
               }`}
-            >
-              {lang.label}
-            </button>
-          ))}
+            />
+            <span>
+              {updateState.status === 'update-available'
+                ? tr(
+                    `अपडेट v${updateState.remoteVersion || ''}`,
+                    `Update v${updateState.remoteVersion || ''}`,
+                    `اپ ڈیٹ v${updateState.remoteVersion || ''}`
+                  )
+                : tr('अपडेट', 'Update', 'اپ ڈیٹ')}
+            </span>
+            {updateState.status === 'update-available' && (
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 rounded-full bg-amber-300 dark:bg-[#003732]"
+              />
+            )}
+          </button>
+
+          {/* Language Segmented Selector */}
+          <div className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#EBEFED] p-1 dark:bg-[#1C201F]">
+            {(
+              [
+                { code: 'ne', label: 'नेपाली' },
+                { code: 'en', label: 'English' },
+                { code: 'ur', label: 'اردو' },
+              ] as const
+            ).map((lang) => (
+              <button
+                key={lang.code}
+                type="button"
+                onClick={() => setPreferredLanguage(lang.code)}
+                className={`min-h-[34px] rounded-lg px-2.5 sm:px-3 text-xs font-semibold transition whitespace-nowrap ${
+                  preferredLanguage === lang.code
+                    ? 'bg-white text-[#005F56] shadow-xs dark:bg-[#2F4F4A] dark:text-[#ACFFF2]'
+                    : 'text-[#3E4947] hover:text-[#181C1B] dark:text-[#BDC9C6] dark:hover:text-white'
+                }`}
+              >
+                {lang.label}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
 
@@ -1655,6 +1797,258 @@ export const AuthScreen: React.FC = () => {
           </span>
         </div>
       </footer>
+
+      {/* Login-Screen App Update Modal */}
+      {updateModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={tr('एप अपडेट', 'App Update', 'ایپ اپ ڈیٹ')}
+        >
+          <div className="w-full max-w-md rounded-3xl border border-[#BDC9C6] bg-white p-5 shadow-2xl dark:border-[#3E4947] dark:bg-[#181C1B]">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#C7EAE3] text-[#005F56] dark:bg-[#2F4F4A] dark:text-[#7DD6C9]">
+                  <Download className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-lg font-bold text-[#181C1B] dark:text-white">
+                    {tr('एप अपडेट केन्द्र', 'App Update', 'ایپ اپ ڈیٹ')}
+                  </h3>
+                  <p className="text-xs text-[#3E4947] dark:text-[#BDC9C6]">
+                    {tr(
+                      'लगइन नगरीकनै नयाँ संस्करण जाँच र अपडेट गर्नुहोस्',
+                      'Check and install the latest version right from login',
+                      'لاگ ان کیے بغیر تازہ ترین ورژن چیک اور اپ ڈیٹ کریں'
+                    )}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUpdateModalOpen(false)}
+                className="rounded-xl p-1.5 text-[#3E4947] hover:bg-[#EBEFED] dark:text-[#BDC9C6] dark:hover:bg-[#262B2A]"
+                aria-label={tr('बन्द गर्नुहोस्', 'Close', 'بند کریں')}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Version Summary Grid */}
+            <div className="mt-4 grid grid-cols-2 gap-2.5 rounded-2xl border border-[#BDC9C6]/60 bg-[#F6FAF8] p-3 text-xs dark:border-[#3E4947] dark:bg-[#101413]">
+              <div>
+                <p className="text-[11px] text-[#6E7977] dark:text-[#889390]">
+                  {tr('अहिलेको संस्करण', 'Current Version', 'موجودہ ورژن')}
+                </p>
+                <p className="mt-0.5 font-mono-num text-sm font-bold text-[#181C1B] dark:text-white">
+                  v{updateState.currentVersion || APP_INFO.version}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] text-[#6E7977] dark:text-[#889390]">
+                  {tr('नयाँ संस्करण', 'Latest Version', 'تازہ ترین ورژن')}
+                </p>
+                <p className="mt-0.5 font-mono-num text-sm font-bold text-[#005F56] dark:text-[#7DD6C9]">
+                  {updateState.status === 'checking'
+                    ? tr('जाँच हुँदैछ...', 'Checking...', 'چیک ہو رہا ہے...')
+                    : updateState.remoteVersion
+                      ? `v${updateState.remoteVersion}`
+                      : '—'}
+                </p>
+              </div>
+            </div>
+
+            {/* Status Message */}
+            <div className="mt-3">
+              {updateState.status === 'checking' && (
+                <div className="flex items-center gap-2 rounded-2xl border border-[#BDC9C6]/60 bg-[#F1F4F2] px-3.5 py-2.5 text-xs font-medium text-[#181C1B] dark:border-[#3E4947] dark:bg-[#1C201F] dark:text-[#DFE3E1]">
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#005F56] dark:text-[#7DD6C9]" />
+                  <span>
+                    {tr(
+                      'नयाँ अपडेट उपलब्ध छ कि छैन जाँच गरिँदैछ...',
+                      'Checking GitHub Releases & server for updates...',
+                      'تازہ ترین اپ ڈیٹ چیک کیا جا رہا ہے...'
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {updateState.status === 'up-to-date' && (
+                <div className="flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>
+                    {tr(
+                      `तपाईंको एप पूर्ण रूपमा अपडेट छ (v${updateState.currentVersion || APP_INFO.version})।`,
+                      `Your app is already up to date (v${updateState.currentVersion || APP_INFO.version}).`,
+                      `آپ کی ایپ بالکل اپ ڈیٹ ہے (v${updateState.currentVersion || APP_INFO.version})۔`
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {updateState.status === 'update-available' && (
+                <div className="space-y-2.5 rounded-2xl border border-[#005F56]/30 bg-[#E6F7F4] p-3.5 dark:border-[#7DD6C9]/30 dark:bg-[#003732]/40">
+                  <p className="text-xs font-bold text-[#005F56] dark:text-[#ACFFF2]">
+                    {tr(
+                      `नयाँ संस्करण v${updateState.remoteVersion || ''} उपलब्ध छ! तपाईंको डेटा सुरक्षित रहनेछ।`,
+                      `New version v${updateState.remoteVersion || ''} is ready! Your saved data stays safe.`,
+                      `نیا ورژن v${updateState.remoteVersion || ''} دستیاب ہے! آپ کا ڈیٹا محفوظ رہے گا۔`
+                    )}
+                  </p>
+
+                  {/* Windows Desktop EXE Auto-Install */}
+                  {isDesktopElectron && updateState.exeUrl && (
+                    <button
+                      type="button"
+                      disabled={installingExeUpdate}
+                      onClick={() => void handleRunExeUpdate()}
+                      className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#005F56] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#004E47] disabled:opacity-60 dark:bg-[#7DD6C9] dark:text-[#003732]"
+                    >
+                      {installingExeUpdate ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Download className="h-4 w-4" />
+                      )}
+                      <span>
+                        {installingExeUpdate
+                          ? tr('EXE डाउनलोड र इन्स्टल हुँदैछ...', 'Downloading & installing EXE...', 'EXE ڈاؤن لوڈ اور انسٹال ہو رہا ہے...')
+                          : tr('अहिले नै EXE अपडेट गर्नुहोस्', 'Download & Install EXE Update', 'ابھی EXE اپ ڈیٹ انسٹال کریں')}
+                      </span>
+                    </button>
+                  )}
+
+                  {/* Android APK Download */}
+                  {!isDesktopElectron && isAndroidRuntime && updateState.apkUrl && (
+                    <a
+                      href={updateState.apkUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#005F56] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#004E47] dark:bg-[#7DD6C9] dark:text-[#003732]"
+                    >
+                      <Download className="h-4 w-4" />
+                      <span>
+                        {tr('नयाँ Android APK डाउनलोड गर्नुहोस्', 'Download Latest Android APK', 'تازہ ترین Android APK ڈاؤن لوڈ کریں')}
+                      </span>
+                    </a>
+                  )}
+
+                  {/* Web App One-Click Update */}
+                  {!isDesktopElectron && !isAndroidRuntime && (
+                    <button
+                      type="button"
+                      disabled={applyingWebUpdate}
+                      onClick={() => void handleRunWebUpdate()}
+                      className="flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#005F56] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#004E47] disabled:opacity-60 dark:bg-[#7DD6C9] dark:text-[#003732]"
+                    >
+                      {applyingWebUpdate ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-4 w-4" />
+                      )}
+                      <span>
+                        {tr('अहिले नै वेब एप अपडेट गर्नुहोस्', 'Update Web App Now', 'ابھی ویب ایپ اپ ڈیٹ کریں')}
+                      </span>
+                    </button>
+                  )}
+
+                  {/* Direct Installer Links (APK / EXE / Release Page) */}
+                  <div className="flex flex-wrap gap-2 pt-0.5">
+                    {updateState.exeUrl && !isDesktopElectron && (
+                      <a
+                        href={updateState.exeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-xl border border-[#005F56]/30 bg-white px-3 py-1.5 text-[11px] font-semibold text-[#005F56] hover:bg-[#F6FAF8] dark:border-[#7DD6C9]/30 dark:bg-[#181C1B] dark:text-[#7DD6C9]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Windows EXE</span>
+                      </a>
+                    )}
+                    {updateState.apkUrl && !isAndroidRuntime && (
+                      <a
+                        href={updateState.apkUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-xl border border-[#005F56]/30 bg-white px-3 py-1.5 text-[11px] font-semibold text-[#005F56] hover:bg-[#F6FAF8] dark:border-[#7DD6C9]/30 dark:bg-[#181C1B] dark:text-[#7DD6C9]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Android APK</span>
+                      </a>
+                    )}
+                    {updateState.releaseUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenExternalUpdateLink(updateState.releaseUrl)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-[#BDC9C6] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#3E4947] hover:bg-[#F1F4F2] dark:border-[#3E4947] dark:bg-[#181C1B] dark:text-[#BDC9C6]"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>{tr('Release पेज', 'Release Page', 'ریلیز صفحہ')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {updateState.status === 'offline' && (
+                <div className="flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    {tr(
+                      'तपाईं अहिले अफलाइन हुनुहुन्छ। अपडेट जाँच गर्न इन्टरनेट जडान गर्नुहोस्।',
+                      'You are offline. Connect to the internet to check for updates.',
+                      'آپ اس وقت آف لائن ہیں۔ اپ ڈیٹ چیک کرنے کے لیے انٹرنیٹ سے جڑیں۔'
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {updateState.status === 'error' && (
+                <div className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    {tr(
+                      'अहिले अपडेट सर्भरमा जडान हुन सकेन। कृपया इन्टरनेट जाँच गरी पुनः प्रयास गर्नुहोस्।',
+                      updateState.message || 'Could not reach the update server right now.',
+                      'اس وقت اپ ڈیٹ سرور سے رابطہ نہیں ہو سکا۔ براہ کرم دوبارہ کوشش کریں۔'
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {updateActionError && (
+                <p className="mt-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300">
+                  {updateActionError}
+                </p>
+              )}
+            </div>
+
+            {/* Footer Controls */}
+            <div className="mt-4 flex items-center justify-between gap-2 border-t border-[#BDC9C6]/50 pt-3 dark:border-[#3E4947]">
+              <button
+                type="button"
+                disabled={updateState.status === 'checking'}
+                onClick={() => void handleManualUpdateCheck()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#BDC9C6] bg-[#F1F4F2] px-3.5 py-1.5 text-xs font-semibold text-[#181C1B] hover:bg-[#E5E9E7] disabled:opacity-60 dark:border-[#3E4947] dark:bg-[#262B2A] dark:text-[#DFE3E1]"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${
+                    updateState.status === 'checking' ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>{tr('फेरि जाँच गर्नुहोस्', 'Check Again', 'دوبارہ چیک کریں')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setUpdateModalOpen(false)}
+                className="inline-flex min-h-[38px] items-center rounded-xl bg-[#005F56] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#004E47] dark:bg-[#7DD6C9] dark:text-[#003732]"
+              >
+                {tr('बन्द गर्नुहोस्', 'Close', 'بند کریں')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

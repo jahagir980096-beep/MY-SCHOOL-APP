@@ -334,6 +334,47 @@ async function main() {
 
   await ensureOfficialNsisCache();
 
+  // Fix upstream electron-builder@25.1.8 NSIS crash (0xC0000005 / -1073741819 STATUS_ACCESS_VIOLATION):
+  // multiUser.nsh reads 16 KB (&w${NSIS_MAX_STRLEN}) from the short COM buffer returned by
+  // SHGetKnownFolderPath, crashing whenever the pointer lands near a heap page boundary.
+  // Replace with bounded KERNEL32::lstrcpynW (upstream electron-builder PR #9769).
+  const multiUserNshPath = path.join(
+    projectRoot,
+    'node_modules',
+    'app-builder-lib',
+    'templates',
+    'nsis',
+    'multiUser.nsh'
+  );
+  if (fs.existsSync(multiUserNshPath)) {
+    const rawNsh = fs.readFileSync(multiUserNshPath, 'utf8');
+    const buggyPattern =
+      /([ \t]*)\$\{If\}\s+\$1\s*==\s*0\r?\n\s*System::Call\s+'\*\$2\(&w\$\{NSIS_MAX_STRLEN\}\s+\.s\)'\r?\n\s*StrCpy\s+\$0\s+\$1\r?\n\s*System::Call\s+'OLE32::CoTaskMemFree\(p r2\)'\r?\n\s*\$\{endif\}\r?\n\s*System::Store\s+L/i;
+    if (buggyPattern.test(rawNsh)) {
+      const patchedNsh = rawNsh.replace(buggyPattern, (_match, indent) =>
+        [
+          `${indent}\${If} $1 == 0`,
+          `${indent}  System::Call 'KERNEL32::lstrcpynW(w .s, p r2, i \${NSIS_MAX_STRLEN})p'`,
+          `${indent}  System::Call 'OLE32::CoTaskMemFree(p r2)'`,
+          `${indent}  System::Store L`,
+          `${indent}  Pop $0`,
+          `${indent}  \${If} $0 == ""`,
+          `${indent}    StrCpy $0 "$LocalAppData\\Programs"`,
+          `${indent}  \${EndIf}`,
+          `${indent}\${Else}`,
+          `${indent}  System::Store L`,
+          `${indent}\${endif}`,
+        ].join('\n')
+      );
+      fs.writeFileSync(multiUserNshPath, patchedNsh, 'utf8');
+      console.log(
+        '[PATCHED] Fixed electron-builder multiUser.nsh SHGetKnownFolderPath buffer over-read (prevents 0xC0000005 / -1073741819 silent installer crash).'
+      );
+    } else if (rawNsh.includes('KERNEL32::lstrcpynW')) {
+      console.log('[OK] electron-builder multiUser.nsh already patched with safe lstrcpynW copy.');
+    }
+  }
+
   const outputDir = customOutDir ? path.resolve(customOutDir) : path.join(projectRoot, 'release');
   const expectedExe = path.join(outputDir, `MY-SMART-SCHOOL-Setup-${version}.exe`);
   const hasWine =

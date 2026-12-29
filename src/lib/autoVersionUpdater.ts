@@ -61,9 +61,22 @@ export function isNewerSemver(remote: string, current: string): boolean {
   return false;
 }
 
+export interface DesktopNativeReleaseResult {
+  ok: boolean;
+  currentVersion?: string;
+  latestVersion?: string;
+  buildNumber?: string | null;
+  updateAvailable?: boolean;
+  exeUrl?: string | null;
+  apkUrl?: string | null;
+  releaseUrl?: string | null;
+  error?: string;
+}
+
 export function getDesktopUpdaterBridge(): {
   isElectron?: boolean;
   version?: string;
+  checkNativeRelease?: () => Promise<DesktopNativeReleaseResult>;
   installExeUpdate?: (exeUrl: string) => Promise<{ ok: boolean; error?: string }>;
   openExternalSafe?: (url: string) => Promise<boolean>;
 } | null {
@@ -73,6 +86,7 @@ export function getDesktopUpdaterBridge(): {
       desktopApp?: {
         isElectron?: boolean;
         version?: string;
+        checkNativeRelease?: () => Promise<DesktopNativeReleaseResult>;
         installExeUpdate?: (exeUrl: string) => Promise<{ ok: boolean; error?: string }>;
         openExternalSafe?: (url: string) => Promise<boolean>;
       };
@@ -120,15 +134,19 @@ function isValidGithubRepo(raw?: string): string | undefined {
   return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed) ? trimmed : undefined;
 }
 
+const DEFAULT_GITHUB_REPO = 'jahagir980096-beep/MY-SCHOOL-APP';
+
 function getKnownGithubRepo(): string | undefined {
   const injected =
     typeof __APP_GITHUB_REPO__ !== 'undefined' ? isValidGithubRepo(__APP_GITHUB_REPO__) : undefined;
   if (injected) return injected;
   try {
-    return isValidGithubRepo(localStorage.getItem(GITHUB_REPO_STORAGE_KEY) || undefined);
+    const stored = isValidGithubRepo(localStorage.getItem(GITHUB_REPO_STORAGE_KEY) || undefined);
+    if (stored) return stored;
   } catch {
-    return undefined;
+    // ignore storage errors
   }
+  return DEFAULT_GITHUB_REPO;
 }
 
 function saveKnownGithubRepo(repo?: string): void {
@@ -320,6 +338,56 @@ export async function checkForAppUpdateNow(options?: {
     status: 'checking',
     message: 'Checking for updates...',
   });
+
+  // Desktop EXE (Electron): use main-process native GitHub Releases checker first (no CORS / no Cloudflare dependency)
+  const desk = getDesktopUpdaterBridge();
+  if (desk?.isElectron && typeof desk.checkNativeRelease === 'function') {
+    try {
+      const nativeRes = await desk.checkNativeRelease();
+      if (nativeRes && nativeRes.ok) {
+        const nativeCur = (nativeRes.currentVersion || curVer || desk.version || '').trim();
+        const nativeLatest = (nativeRes.latestVersion || nativeCur).trim();
+        const nativeBuild = (nativeRes.buildNumber || nativeLatest).trim();
+        const nativeExeUrl = sanitizeHttpsUrl(nativeRes.exeUrl || undefined);
+        const nativeApkUrl = sanitizeHttpsUrl(nativeRes.apkUrl || undefined);
+        const nativeReleaseUrl = sanitizeHttpsUrl(nativeRes.releaseUrl || undefined);
+        if (nativeRes.updateAvailable) {
+          lastManifest = {
+            version: nativeLatest,
+            buildNumber: nativeBuild,
+            exeUrl: nativeExeUrl,
+            apkUrl: nativeApkUrl,
+            releaseUrl: nativeReleaseUrl,
+          };
+          return emitState({
+            status: 'update-available',
+            currentVersion: nativeCur || curVer,
+            remoteVersion: nativeLatest,
+            remoteBuild: nativeBuild,
+            releaseUrl: nativeReleaseUrl,
+            apkUrl: nativeApkUrl,
+            exeUrl: nativeExeUrl,
+            lastCheckedAt: Date.now(),
+            message: `New version v${nativeLatest} is available!`,
+          });
+        }
+        lastManifest = null;
+        return emitState({
+          status: 'up-to-date',
+          currentVersion: nativeCur || curVer,
+          remoteVersion: nativeLatest,
+          remoteBuild: nativeBuild,
+          releaseUrl: nativeReleaseUrl,
+          apkUrl: nativeApkUrl,
+          exeUrl: nativeExeUrl,
+          lastCheckedAt: Date.now(),
+          message: `App is up to date (v${nativeCur || nativeLatest}).`,
+        });
+      }
+    } catch {
+      // fall through to browser/GitHub check
+    }
+  }
 
   let data: RemoteVersionManifest | null = null;
   const canFetchOriginManifest =
