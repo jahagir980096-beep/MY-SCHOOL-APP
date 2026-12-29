@@ -7,7 +7,7 @@ import { spawn } from 'child_process';
 import { atomicWriteFileWithSync } from './silentBackupEngine.ts';
 
 export const APP_BRAND_NAME = 'MY SMART SCHOOL';
-export const DEFAULT_APP_VERSION = '1.1.10';
+export const DEFAULT_APP_VERSION = '1.1.11';
 
 export interface UpdateManifest {
   appName: string;
