@@ -530,6 +530,7 @@ export type ActiveView =
   | 'cdc-subject'
   | 'science-knowledge'
   | 'computer'
+  | 'git-github'
   | 'grammar'
   | 'dictionary'
   | 'urdu-qaida'

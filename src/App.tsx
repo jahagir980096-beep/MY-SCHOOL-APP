@@ -15,6 +15,7 @@ import {
   FileUp,
   FlaskConical,
   Gamepad2,
+  GitBranch,
   Globe,
   Hand,
   HardDrive,
@@ -71,6 +72,7 @@ import { StudentDashboard } from './components/StudentDashboard';
 import { CdcSubjectWorkspace } from './components/CdcSubjectWorkspace';
 import { ScienceKnowledgeView } from './components/ScienceKnowledgeView';
 import { ComputerSubjectView } from './components/ComputerSubjectView';
+import { GitGithubCodingLab } from './components/computer/GitGithubCodingLab';
 import { GamesArcadeView } from './components/GamesArcadeView';
 import { HelloEnglishView } from './components/HelloEnglishView';
 import { AllInOneBookView } from './components/AllInOneBookView';
@@ -497,7 +499,14 @@ function WorkspaceShell() {
       label: tr('कम्प्युटर, कोडिङ र टाइपिङ (१–१०)', 'Computer, Coding & Typing (1–10)', 'کمپیوٹر، کوڈنگ اور ٹائپنگ'),
       icon: Monitor,
       group: 'subjects',
-      keywords: 'computer coding typing कम्प्युटर',
+      keywords: 'computer coding typing git github कम्प्युटर कोडिङ',
+    },
+    {
+      id: 'git-github',
+      label: tr('Git, GitHub र कोडिङ (EN·ने)', 'Git, GitHub & Coding (EN·ने)', 'Git، GitHub اور کوڈنگ'),
+      icon: GitBranch,
+      group: 'subjects',
+      keywords: 'git github coding programming commit push pull branch merge rebase terminal interview गिट गिटहब कोडिङ',
     },
     {
       id: 'science-knowledge',
@@ -688,6 +697,11 @@ function WorkspaceShell() {
       'कम्प्युटर, कोडिङ र टाइपिङ स्टुडियो (कक्षा १–१०)',
       'Computer, Coding & Typing Studio (Class 1–10)',
       'کمپیوٹر، کوڈنگ اور ٹائپنگ اسٹوڈیو'
+    ),
+    'git-github': tr(
+      'Git, GitHub र कोडिङ पूर्ण गाइड (नेपाली + English · १५ पाना)',
+      'Git, GitHub & Coding Complete Guide (English + नेपाली · 15 Sheets)',
+      'Git، GitHub اور کوڈنگ مکمل گائیڈ'
     ),
     games: tr(
       `१,२००+ गणित र खेलकूद एरिना — ${currentClassLabel}`,
@@ -1694,6 +1708,15 @@ function WorkspaceShell() {
               {activeView === 'cdc-subject' && <CdcSubjectWorkspace />}
               {activeView === 'science-knowledge' && <ScienceKnowledgeView />}
               {activeView === 'computer' && <ComputerSubjectView initialTab={computerTab} />}
+              {activeView === 'git-github' && (
+                <GitGithubCodingLab
+                  initialLang={preferredLanguage === 'en' ? 'en' : 'ne'}
+                  onOpenCodingPlayground={() => {
+                    setComputerTab('coding');
+                    setActiveView('computer');
+                  }}
+                />
+              )}
               {activeView === 'games' && <GamesArcadeView />}
               {activeView === 'hello-english' && (
                 <HelloEnglishView
@@ -1895,7 +1918,9 @@ function WorkspaceShell() {
                 setActiveView('computer');
               }}
               className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] sm:text-[11px] font-semibold ${
-                activeView === 'computer' || activeView === 'science-knowledge'
+                activeView === 'computer' ||
+                activeView === 'git-github' ||
+                activeView === 'science-knowledge'
                   ? 'text-[#005F56] dark:text-[#7DD6C9]'
                   : 'text-[#45645F] dark:text-[#889390]'
               }`}

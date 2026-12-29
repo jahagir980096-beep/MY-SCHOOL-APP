@@ -9,6 +9,7 @@ import {
   Code2,
   Eye,
   FlaskConical,
+  GitBranch,
   HelpCircle,
   Image as ImageIcon,
   Keyboard,
@@ -46,8 +47,16 @@ import { ComputerVisualDiagram } from './computer/ComputerVisualDiagrams';
 import { ComputerPracticalLab } from './computer/ComputerPracticalLab';
 import { TypingMasterLab } from './computer/TypingMasterLab';
 import { CodingPlaygroundLab } from './computer/CodingPlaygroundLab';
+import { GitGithubCodingLab } from './computer/GitGithubCodingLab';
 
-export type ComputerWorkspaceTab = 'lessons' | 'coding' | 'labs' | 'typing' | 'test' | 'gallery';
+export type ComputerWorkspaceTab =
+  | 'lessons'
+  | 'coding'
+  | 'github'
+  | 'labs'
+  | 'typing'
+  | 'test'
+  | 'gallery';
 
 const GRADE_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 
@@ -388,6 +397,12 @@ export const ComputerSubjectView: React.FC<ComputerSubjectViewProps> = ({ initia
               ne: 'कोडिङ स्टुडियो (Blocks·Web·Python)',
               en: 'Coding Studio (Blocks·Web·Python)',
               icon: <Code2 className="h-4 w-4 shrink-0" />,
+            },
+            {
+              id: 'github',
+              ne: 'Git, GitHub र कोडिङ (EN·ने)',
+              en: 'Git, GitHub & Coding (EN·ने)',
+              icon: <GitBranch className="h-4 w-4 shrink-0" />,
             },
             {
               id: 'typing',
@@ -1064,6 +1079,16 @@ export const ComputerSubjectView: React.FC<ComputerSubjectViewProps> = ({ initia
           ===================================================================== */}
       {activeTab === 'coding' && (
         <CodingPlaygroundLab lang={lang} grade={selectedGrade} />
+      )}
+
+      {/* =====================================================================
+          TAB 2B: GIT, GITHUB & CODING BILINGUAL MASTERY (15 SHEETS + TERMINAL)
+          ===================================================================== */}
+      {activeTab === 'github' && (
+        <GitGithubCodingLab
+          initialLang={lang}
+          onOpenCodingPlayground={() => setActiveTab('coding')}
+        />
       )}
 
       {/* =====================================================================
