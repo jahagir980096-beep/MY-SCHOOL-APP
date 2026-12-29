@@ -38,12 +38,22 @@ let pendingShutdownResolver = null;
 let embeddedServerInstance = null;
 let embeddedBaseUrl = null;
 
+function parseBuildNumber(ver) {
+  const m = /-b(?:gh)?(\d+)/i.exec(String(ver || ''));
+  return m ? parseInt(m[1], 10) || 0 : 0;
+}
+
 function compareSemverLocal(a, b) {
-  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const sa = String(a || '0.0.0').replace(/^v/i, '');
+  const sb = String(b || '0.0.0').replace(/^v/i, '');
+  const pa = sa.split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = sb.split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
   for (let i = 0; i < 3; i++) {
     if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
   }
+  const ba = parseBuildNumber(sa);
+  const bb = parseBuildNumber(sb);
+  if (ba > 0 && bb > 0 && ba !== bb) return ba > bb ? 1 : -1;
   return 0;
 }
 
@@ -263,11 +273,9 @@ function createMainWindow() {
     }
   });
 
-  // Graceful fallback to local embedded bundle if Cloudflare is turned off or offline
-  let fellBackToLocal = false;
-  const fallbackToLocalApp = () => {
-    if (fellBackToLocal || !mainWindow || mainWindow.isDestroyed()) return;
-    fellBackToLocal = true;
+  // Load local packaged Desktop app directly (no web dependency!)
+  const loadLocalApp = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
     if (embeddedBaseUrl) {
       void mainWindow.loadURL(embeddedBaseUrl);
     } else {
@@ -279,17 +287,6 @@ function createMainWindow() {
       void mainWindow.loadFile(indexPath);
     }
   };
-  mainWindow.webContents.on('did-fail-load', (_event, errorCode, _errorDesc, validatedURL, isMainFrame) => {
-    if (!isMainFrame || fellBackToLocal || errorCode === -3) return;
-    if (validatedURL && validatedURL.startsWith(REMOTE_APP_URL)) {
-      fallbackToLocalApp();
-    }
-  });
-  mainWindow.webContents.on('did-navigate', (_event, url, httpResponseCode) => {
-    if (httpResponseCode >= 400 && url && url.startsWith(REMOTE_APP_URL)) {
-      fallbackToLocalApp();
-    }
-  });
 
   // Support F11 fullscreen toggle
   mainWindow.webContents.on('before-input-event', (event, input) => {
@@ -318,8 +315,7 @@ function createMainWindow() {
     });
   });
 
-  // Primary: load live Cloudflare deployment so EXE auto-updates online on every GitHub push
-  void mainWindow.loadURL(REMOTE_APP_URL);
+  loadLocalApp();
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -558,6 +554,8 @@ function isValidGithubRepoSlug(raw) {
   return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(s) ? s : null;
 }
 
+const DEFAULT_GITHUB_REPO = 'jahagir980096-beep/MY-SCHOOL-APP';
+
 function readKnownGithubRepo() {
   const repoMetaPath = path.join(app.getPath('userData'), 'update-repo.json');
   try {
@@ -584,7 +582,7 @@ function readKnownGithubRepo() {
       // ignore
     }
   }
-  return null;
+  return DEFAULT_GITHUB_REPO;
 }
 
 function saveKnownGithubRepo(rawRepo) {
@@ -634,10 +632,13 @@ async function fetchGithubDirectManifest(githubRepo) {
 
 ipcMain.handle('update:checkNativeRelease', async () => {
   const currentVersion = readBundledAppVersion() || app.getVersion() || '1.0.0';
+  const knownRepo = readKnownGithubRepo();
   let manifest = null;
   let primaryErr = null;
+
+  // Primary: check GitHub Public Releases directly (zero dependency on Cloudflare web host!)
   try {
-    manifest = await fetchJsonHttps(`${REMOTE_UPDATE_ORIGIN}/version.json?_ts=${Date.now()}`);
+    manifest = await fetchGithubDirectManifest(knownRepo);
     if (manifest && manifest.githubRepo) {
       saveKnownGithubRepo(manifest.githubRepo);
     }
@@ -645,13 +646,15 @@ ipcMain.handle('update:checkNativeRelease', async () => {
     primaryErr = err;
   }
 
-  // Independent fallback: if Cloudflare is off/unreachable or lacks installer links, check GitHub Releases directly
-  const knownRepo =
-    (manifest && isValidGithubRepoSlug(manifest.githubRepo)) || readKnownGithubRepo();
-  if ((!manifest || !manifest.exeUrl) && knownRepo) {
-    const ghManifest = await fetchGithubDirectManifest(knownRepo);
-    if (ghManifest && (!manifest || compareSemverLocal(ghManifest.version, manifest.version) >= 0)) {
-      manifest = ghManifest;
+  // Secondary fallback: only try Cloudflare manifest if GitHub Releases returned nothing
+  if (!manifest) {
+    try {
+      manifest = await fetchJsonHttps(`${REMOTE_UPDATE_ORIGIN}/version.json?_ts=${Date.now()}`);
+      if (manifest && manifest.githubRepo) {
+        saveKnownGithubRepo(manifest.githubRepo);
+      }
+    } catch (err) {
+      if (!primaryErr) primaryErr = err;
     }
   }
 
@@ -662,11 +665,12 @@ ipcMain.handle('update:checkNativeRelease', async () => {
       error:
         primaryErr instanceof Error
           ? primaryErr.message
-          : 'Could not check for desktop updates.',
+          : 'Could not check GitHub Releases for desktop updates.',
     };
   }
 
   const latestVersion = manifest.version ? String(manifest.version).trim() : currentVersion;
+  const latestWithBuild = manifest.buildNumber ? String(manifest.buildNumber).trim() : latestVersion;
   const exeUrl =
     typeof manifest.exeUrl === 'string' && validateHttpsUpdateUrl(manifest.exeUrl)
       ? manifest.exeUrl
@@ -678,8 +682,8 @@ ipcMain.handle('update:checkNativeRelease', async () => {
   const releaseUrl =
     typeof manifest.releaseUrl === 'string' && validateHttpsUpdateUrl(manifest.releaseUrl)
       ? manifest.releaseUrl
-      : null;
-  const updateAvailable = compareSemverLocal(latestVersion, currentVersion) > 0;
+      : `https://github.com/${knownRepo}/releases/latest`;
+  const updateAvailable = compareSemverLocal(latestWithBuild, currentVersion) > 0;
   return {
     ok: true,
     currentVersion,
@@ -703,14 +707,27 @@ ipcMain.handle('update:installExeFromUrl', async (_event, rawExeUrl) => {
   try {
     const targetPath = path.join(app.getPath('userData'), 'pending-update', 'MY-SMART-SCHOOL-Update.exe');
     await downloadVerifiedExeHttps(safeUrl.toString(), targetPath);
-    await runGuaranteedShutdownBackup('shutdown');
-    stopEmbeddedServer();
-    allowImmediateClose = true;
     const child = spawn(targetPath, ['/S'], {
       detached: true,
       stdio: 'ignore',
     });
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      child.once('error', (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      });
+      child.once('spawn', () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      });
+    });
     child.unref();
+    await runGuaranteedShutdownBackup('shutdown');
+    stopEmbeddedServer();
+    allowImmediateClose = true;
     app.quit();
     return { ok: true, filePath: targetPath };
   } catch (err) {
@@ -750,7 +767,7 @@ app.on('before-quit', (event) => {
   });
 });
 
-app.whenReady().then(async () => {
+if (gotTheLock) app.whenReady().then(async () => {
   // Start embedded Online-First Express backend on localhost (127.0.0.1)
   // Enables CDC/E-Pustakalaya online PDF downloads, Gemini Teacher, Voice TTS, Auth & Local Backup in EXE!
   await startEmbeddedOnlineServer();
